@@ -5,3 +5,11 @@
 
 pub mod capture;
 pub mod inspector;
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct Activity {
+    pub time_ms: u64,
+    pub app: String,
+    pub item: String,
+    pub activity: String,
+}

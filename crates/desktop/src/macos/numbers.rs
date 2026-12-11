@@ -1,0 +1,101 @@
+use super::{Demo, Result, context, observation};
+use agent_desktop_core::{Deadline, ObservationOps, WindowFilter};
+use agent_desktop_macos::MacOSAdapter;
+use carry_agent::{Context, PurchaseDesk, Request};
+use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_foundation::{NSAppleEventDescriptor, NSAppleScript, NSDictionary, NSPoint, NSString};
+use std::error::Error;
+
+pub(super) struct Numbers {
+    id: String,
+}
+
+fn script(operation: &str, id: &str) -> Result<String> {
+    let source = format!(
+        "set operation to \"{operation}\"\nset bookID to \"{id}\"\n{}",
+        include_str!("numbers.applescript")
+    );
+    let script =
+        NSAppleScript::initWithSource(NSAppleScript::alloc(), &NSString::from_str(&source))
+            .ok_or("Could not load Numbers script")?;
+    let mut error: Option<Retained<NSDictionary<NSString, AnyObject>>> = None;
+    let reply: Option<Retained<NSAppleEventDescriptor>> =
+        unsafe { msg_send![&*script, executeAndReturnError: &mut error] };
+    reply
+        .and_then(|r| r.stringValue())
+        .map(|s| s.to_string())
+        .ok_or_else(|| format!("Numbers {operation} failed: {error:?}").into())
+}
+
+impl Numbers {
+    pub(super) fn open() -> Result<Self> {
+        let id = script("create", "")?;
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+            return Err("Invalid Numbers document ID".into());
+        }
+        println!("Select C6 in the new Numbers sheet");
+        Ok(Self { id })
+    }
+}
+
+impl Demo for Numbers {
+    const APP: &'static str = "com.apple.Numbers";
+    const ACTION: &'static str = "D6 →";
+
+    fn observe(&self) -> Result<Option<(NSPoint, Context)>> {
+        let data = script("check", &self.id)?;
+        if data.is_empty() {
+            return Ok(None);
+        }
+        let filter = WindowFilter {
+            app: Some(Self::APP.into()),
+            focused_only: true,
+        };
+        let windows = MacOSAdapter::new().list_windows(&filter, Deadline::standard()?)?;
+        let Some(bounds) = windows.first().and_then(|w| w.bounds) else {
+            return Ok(None);
+        };
+        let anchor = NSPoint::new(
+            bounds.x + (bounds.width - 184.).min(724.),
+            bounds.y + (bounds.height - 56.).min(515.),
+        );
+        let cells = data.split('\t').collect::<Vec<_>>();
+        let (examples, remaining) = cells.as_chunks::<4>();
+        let [id, vendor, category] = remaining else {
+            return Err("Unexpected Numbers row".into());
+        };
+        let demonstration = examples
+            .iter()
+            .map(|[item, supplier, kind, queue]| {
+                observation("Numbers", item, format!("{supplier}, {kind} → {queue}"))
+            })
+            .collect();
+        let recent = observation(
+            "Numbers",
+            id,
+            format!(
+                "{vendor}, {category}. Selected the completed category in C6 on the Intake sheet. A blank Queue cell means the request is in Intake. D6 is blank and ready for routing."
+            ),
+        );
+        Ok(Some((anchor, context(demonstration, recent))))
+    }
+}
+
+impl PurchaseDesk for Numbers {
+    type Error = Box<dyn Error>;
+
+    fn move_if_current(&mut self, expected: &Request, destination: &str) -> Result<bool> {
+        Ok(expected.id == "P-104"
+            && expected.queue == "Intake"
+            && destination == "Vendor review"
+            && script("fill", &self.id)? == "filled")
+    }
+
+    fn read_request(&mut self, id: &str) -> Result<Option<Request>> {
+        let queue = script("read", &self.id)?;
+        Ok((id == "P-104" && !queue.is_empty()).then(|| Request {
+            id: id.into(),
+            queue,
+        }))
+    }
+}
