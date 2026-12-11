@@ -1,4 +1,4 @@
-# Working on Carry
+# Carry
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries and ownership.
 
