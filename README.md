@@ -3,3 +3,45 @@
 A native macOS assistant for CSEE × OpenAI, designed to recognize recurring tasks and offer to complete them.
 
 [Architecture](ARCHITECTURE.md) · [Contributor guide](AGENTS.md)
+
+## Try Carry on macOS
+
+Set `OPENAI_API_KEY` and grant Accessibility to the app launching Carry. Rig uses `gpt-6-luna` by default. Override it with `CARRY_MODEL`.
+
+### Numbers
+
+```sh
+cargo run --locked -p carry-desktop -- --numbers
+```
+
+1. Allow Automation access to Numbers if macOS asks. Carry creates an unsaved document using the Blank template. Leave the sample at its default zoom (125% on the test Mac).
+2. Select **C6** (“New vendor”). Carry reads the four completed examples and the selected request from the sample table. It sends these observations to OpenAI to decide whether to offer **D6 → Vendor review**.
+3. Press **Tab** while the suggestion is visible. Carry rechecks the document, sheet, selection, sample values and blank destination, then fills D6. A checkmark means it read the value back from Numbers. Close the sample without saving when finished.
+
+This is a single workflow with a fixed destination. The model decides when to suggest it. The adapter only targets the generated sample. The panel position assumes the default table layout. Carry embeds Agent Desktop for window bounds and uses in-process AppleScript for Numbers cells.
+
+### Finder
+
+```sh
+cargo run --locked -p carry-desktop
+```
+
+Select `P-104.txt` in the newly opened Intake folder in Finder list view. **Tab** moves the sample to Vendor review after Carry rechecks its selection and contents. Carry uses the embedded Agent Desktop adapter to confirm Finder selected the destination file, then reads it back. The temporary folders remain available for inspection.
+
+Both demos run once. **Esc**, another key, a click, scrolling or leaving the app dismisses the suggestion. It expires after 15 seconds. Only the sample observations go to the model. A clarification is printed in the terminal and ends the run.
+
+## Replay a decision
+
+```sh
+cargo run --locked -p carry-agent --example replay < crates/agent/tests/fixtures/purchase.json
+```
+
+The command reads one context and prints one JSON decision. Supply the recorded demonstration and recent observations oldest first. The desktop UI can call `carry_agent::decide` directly and match the result.
+
+- `Wait` keeps the UI quiet.
+- `Ask { question }` requests a clarification. Record the question and its answer together in the next observation, then decide again.
+- `Offer` identifies the selected request, its source queue and the destination. Hold the returned offer while visible. Drop it on dismissal or call `offer.accept(&mut desk)` on acceptance.
+
+On a decision error, clear the visible offer and report the provider or parsing failure. Keep the offer in the desktop process until acceptance or dismissal. The native adapter implements `PurchaseDesk` to conditionally move the selected request and read it back by ID. Display success only for `Outcome::Verified`. An `Unverified` result means the adapter reported a move but Carry could not confirm it on a fresh read. Inspect the desk before retrying.
+
+Run `cargo test --locked -p carry-agent` to exercise the handoff offline with a scripted model response.

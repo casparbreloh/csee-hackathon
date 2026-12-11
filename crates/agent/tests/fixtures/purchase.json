@@ -1,0 +1,11 @@
+{
+  "demonstration": [
+    {"time_ms": 1000, "app": "Mail", "item": "P-103", "activity": "Read request for a new vendor"},
+    {"time_ms": 2000, "app": "Purchase desk", "item": "P-103", "activity": "Moved from Intake to Vendor review"}
+  ],
+  "recent": [
+    {"time_ms": 3000, "app": "Mail", "item": "P-104", "activity": "Finished reading request for a new vendor"},
+    {"time_ms": 4000, "app": "Purchase desk", "item": "P-104", "activity": "Selected request in Intake"}
+  ],
+  "selected": {"id": "P-104", "queue": "Intake"}
+}
