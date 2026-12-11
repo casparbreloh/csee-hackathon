@@ -21,6 +21,19 @@ cargo run --quiet --locked --offline -p carry-observation --example purchase_tri
 - After the match: exactly one decision names `P-104`, `P-104.txt`, and the two selection events (`purchase-match:3` and `purchase-match:6`). Nothing is edited or moved.
 - This command reads normalized Observation NDJSON, not the [standalone Marble import output](marble-purchase.md). No apps, permissions, model calls, or network access are needed to run it with cached build dependencies.
 
+## Opt-in diagnostics
+
+- Call `PurchaseTrigger::ingest_with_diagnostics` once per observation instead of `ingest`. It returns `Triggered(PurchaseDecision)`, `Held(PurchaseHold)`, or `Ignored`. A hold never emits a decision. `ingest` and the replay CLI still emit decisions only.
+- A hold carries a typed `reason`, an `observation_event_id` for the event that caused it, and `evidence_event_ids` for earlier events (empty if none apply). The consumer owns display and repeat suppression.
+
+| Serialized reason | When reported | Earlier evidence |
+| --- | --- | --- |
+| `unknown_selection` | Unknown in the Numbers request window or in Finder intake during a pending handoff | Pending Numbers request for Finder only |
+| `already_selected_matching_file` | The matching file is the first readable baseline or is already selected | Numbers request and prior Finder baseline, if any |
+| `id_mismatch` | A new Finder file doesn't match the pending request | Numbers request and prior Finder baseline |
+| `expired_request` | A Finder intake selection arrives outside the handoff window | Numbers request |
+| `stream_gap` | A supported event has a missing, repeated, or out-of-order sequence | Last accepted event in the session, if distinct |
+
 ## Live check
 
 1. Open [Carry Observation Requests.csv](../tests/fixtures/purchase/demo/Carry%20Observation%20Requests.csv) in Numbers and the [Carry Observation Intake](../tests/fixtures/purchase/demo/Carry%20Observation%20Intake) folder in Finder. Use List view (⌘2).

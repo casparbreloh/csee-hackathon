@@ -1,6 +1,8 @@
 use carry_observation::{
     capture::{Change, Observation, Selection},
-    purchase_trigger::{PurchaseDecision, PurchaseTrigger},
+    purchase_trigger::{
+        PurchaseDecision, PurchaseHold, PurchaseHoldReason, PurchaseOutcome, PurchaseTrigger,
+    },
 };
 
 const MATCH: &str = include_str!("fixtures/purchase/match.ndjson");
@@ -42,7 +44,7 @@ impl Replay {
         }
     }
 
-    fn decisions(self) -> Vec<PurchaseDecision> {
+    fn decisions(&self) -> Vec<PurchaseDecision> {
         let mut rule = PurchaseTrigger::default();
         self.0
             .iter()
@@ -51,7 +53,7 @@ impl Replay {
     }
 
     #[track_caller]
-    fn should_hold(self) {
+    fn should_hold(&self) {
         assert!(self.decisions().is_empty());
     }
 
@@ -65,6 +67,39 @@ impl Replay {
                 evidence_event_ids: ["purchase-match:3".into(), "purchase-match:6".into()],
             }]
         );
+    }
+
+    fn should_explain_hold(
+        &self,
+        observation: usize,
+        reason: PurchaseHoldReason,
+        evidence: &[usize],
+    ) {
+        let event = &self.0[observation];
+        let mut diagnostic = PurchaseTrigger::default();
+        let mut legacy = PurchaseTrigger::default();
+        for input in &self.0 {
+            let outcome = diagnostic.ingest_with_diagnostics(input);
+            let decision = legacy.ingest(input);
+            if input.event_id == event.event_id {
+                assert_eq!(
+                    outcome,
+                    PurchaseOutcome::Held(PurchaseHold {
+                        reason,
+                        observation_event_id: event.event_id.clone(),
+                        evidence_event_ids: evidence
+                            .iter()
+                            .map(|&index| self.0[index].event_id.clone())
+                            .collect(),
+                    })
+                );
+                assert!(decision.is_none());
+            }
+            match outcome {
+                PurchaseOutcome::Triggered(actual) => assert_eq!(decision, Some(actual)),
+                _ => assert!(decision.is_none()),
+            }
+        }
     }
 }
 
@@ -89,7 +124,10 @@ fn matching_new_file_selection_triggers_once_with_both_selection_events() {
 
 #[test]
 fn selecting_a_different_file_holds() {
-    Replay::load(MISMATCH).should_hold();
+    let replay = Replay::load(MISMATCH);
+
+    replay.should_explain_hold(5, PurchaseHoldReason::IdMismatch, &[2, 4]);
+    replay.should_hold();
 }
 
 #[test]
@@ -97,6 +135,8 @@ fn a_preselected_matching_file_is_not_a_new_selection() {
     let mut replay = Replay::load(MATCH);
     replay.0[4].change = replay.0[5].change.clone();
 
+    replay.should_explain_hold(4, PurchaseHoldReason::AlreadySelectedMatchingFile, &[2]);
+    replay.should_explain_hold(5, PurchaseHoldReason::AlreadySelectedMatchingFile, &[2, 4]);
     replay.should_hold();
 }
 
@@ -113,6 +153,7 @@ fn unreadable_finder_snapshot_clears_the_previous_baseline() {
     let mut replay = Replay::load(MATCH);
     replay.insert_selection(5, Selection::Unknown);
 
+    replay.should_explain_hold(5, PurchaseHoldReason::UnknownSelection, &[2]);
     replay.should_hold();
 }
 
@@ -129,18 +170,36 @@ fn ambiguous_numbers_selection_clears_the_request() {
     let mut replay = Replay::load(MATCH);
     replay.insert_selection(3, Selection::Unknown);
 
+    replay.should_explain_hold(3, PurchaseHoldReason::UnknownSelection, &[]);
     replay.should_hold();
 }
 
 #[test]
-fn stale_or_missing_evidence_holds() {
-    let mut delayed = Replay::load(MATCH);
-    for event in &mut delayed.0[3..] {
-        event.observed_at_ms += 31_000;
-    }
-    delayed.should_hold();
+fn an_expired_request_cannot_trigger_on_a_new_matching_file() {
+    let mut replay = Replay::load(MATCH);
+    replay.0[5].observed_at_ms += 31_000;
+    replay.0[5].captured_at_ms += 31_000;
 
-    let mut gap = Replay::load(MATCH);
-    gap.0.remove(4);
-    gap.should_hold();
+    replay.should_explain_hold(5, PurchaseHoldReason::ExpiredRequest, &[2]);
+    replay.should_hold();
+}
+
+#[test]
+fn a_stream_gap_clears_the_request_and_baseline() {
+    let mut replay = Replay::load(MATCH);
+    replay.insert_selection(5, Selection::Empty);
+    replay.0.remove(5);
+
+    replay.should_explain_hold(5, PurchaseHoldReason::StreamGap, &[4]);
+    replay.should_hold();
+}
+
+#[test]
+fn a_mismatch_does_not_prevent_a_later_match() {
+    let mut replay = Replay::load(MATCH);
+    replay.set_selection(4, Selection::Empty);
+    replay.insert_selection(5, Selection::Selected("P-105.txt".into()));
+
+    replay.should_explain_hold(5, PurchaseHoldReason::IdMismatch, &[2, 4]);
+    assert_eq!(replay.decisions().len(), 1);
 }
