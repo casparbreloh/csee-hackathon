@@ -1,5 +1,5 @@
 use super::*;
-use crate::capture::{AppIdentity, FocusedElement};
+use crate::capture::{AppIdentity, FocusedElement, Selection};
 
 fn app(pid: u32) -> AppIdentity {
     AppIdentity {
@@ -114,7 +114,7 @@ fn selection_events_require_an_active_authorized_app() {
     let selection = Change::SelectionChanged {
         app: app(1),
         window_title: Some("Carry Observation Requests".into()),
-        value: Some("P-104".into()),
+        selection: Selection::Selected("P-104".into()),
     };
 
     let delivered = send(&mut session, selection.clone()).unwrap();

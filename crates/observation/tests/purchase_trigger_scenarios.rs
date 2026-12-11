@@ -1,5 +1,5 @@
 use carry_observation::{
-    capture::{Change, Observation},
+    capture::{Change, Observation, Selection},
     purchase_trigger::{PurchaseDecision, PurchaseTrigger},
 };
 
@@ -16,6 +16,22 @@ impl Replay {
                 .map(|line| serde_json::from_str(line).unwrap())
                 .collect(),
         )
+    }
+
+    fn set_selection(&mut self, index: usize, state: Selection) {
+        let Change::SelectionChanged { selection, .. } = &mut self.0[index].change else {
+            panic!("expected a selection event at index {index}");
+        };
+        *selection = state;
+    }
+
+    fn insert_selection(&mut self, index: usize, state: Selection) {
+        self.0.insert(index, self.0[index - 1].clone());
+        self.set_selection(index, state);
+        for (index, event) in self.0.iter_mut().enumerate() {
+            event.sequence = index as u64 + 1;
+            event.event_id = format!("{}:{}", event.session_id, event.sequence);
+        }
     }
 
     fn decisions(self) -> Vec<PurchaseDecision> {
@@ -63,16 +79,33 @@ fn a_preselected_matching_file_is_not_a_new_selection() {
 }
 
 #[test]
+fn unreadable_finder_snapshot_does_not_establish_a_baseline() {
+    let mut replay = Replay::load(MATCH);
+    replay.set_selection(4, Selection::Unknown);
+
+    replay.should_hold();
+}
+
+#[test]
+fn unreadable_finder_snapshot_clears_the_previous_baseline() {
+    let mut replay = Replay::load(MATCH);
+    replay.insert_selection(5, Selection::Unknown);
+
+    replay.should_hold();
+}
+
+#[test]
+fn confirmed_empty_finder_selection_establishes_a_baseline() {
+    let mut replay = Replay::load(MATCH);
+    replay.set_selection(4, Selection::Empty);
+
+    assert_eq!(replay.decisions().len(), 1);
+}
+
+#[test]
 fn ambiguous_numbers_selection_clears_the_request() {
     let mut replay = Replay::load(MATCH);
-    let mut cleared = replay.0[2].clone();
-    if let Change::SelectionChanged { value, .. } = &mut cleared.change {
-        *value = None;
-    }
-    replay.0.insert(3, cleared);
-    for (index, event) in replay.0.iter_mut().enumerate() {
-        event.sequence = index as u64 + 1;
-    }
+    replay.insert_selection(3, Selection::Unknown);
 
     replay.should_hold();
 }

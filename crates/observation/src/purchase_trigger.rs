@@ -1,4 +1,4 @@
-use crate::capture::{AppIdentity, Change, Observation};
+use crate::capture::{AppIdentity, Change, Observation, Selection};
 
 const REQUEST_WINDOW: &str = "Carry Observation Requests";
 const INTAKE_WINDOW: &str = "Carry Observation Intake";
@@ -39,7 +39,7 @@ pub struct PurchaseTrigger {
     granted: bool,
     app: Option<AppIdentity>,
     request: Option<RequestSelection>,
-    finder_baseline: Option<Option<String>>,
+    finder_baseline: Option<Selection>,
 }
 
 impl PurchaseTrigger {
@@ -83,19 +83,21 @@ impl PurchaseTrigger {
             Change::SelectionChanged {
                 app,
                 window_title,
-                value,
+                selection,
             } if self.granted && self.app.as_ref() == Some(app) => match app_kind(app) {
                 App::Numbers => {
                     self.request = None;
                     let title = window_title.as_deref()?;
-                    let id = value.as_deref()?;
+                    let Selection::Selected(id) = selection else {
+                        return None;
+                    };
                     if title.strip_suffix(".csv").unwrap_or(title) == REQUEST_WINDOW
                         && id.strip_prefix("P-").is_some_and(|digits| {
                             digits.len() == 3 && digits.bytes().all(|byte| byte.is_ascii_digit())
                         })
                     {
                         self.request = Some(RequestSelection {
-                            id: id.into(),
+                            id: id.clone(),
                             event_id: event.event_id.clone(),
                             at_ms: event.observed_at_ms,
                         });
@@ -114,11 +116,17 @@ impl PurchaseTrigger {
                         self.request = None;
                         return None;
                     };
-                    let previous = self.finder_baseline.replace(value.clone())?;
-                    if &previous == value {
+                    if *selection == Selection::Unknown {
+                        self.finder_baseline = None;
                         return None;
                     }
-                    let filename = value.as_ref()?;
+                    let previous = self.finder_baseline.replace(selection.clone())?;
+                    if &previous == selection {
+                        return None;
+                    }
+                    let Selection::Selected(filename) = selection else {
+                        return None;
+                    };
                     if filename.strip_suffix(".txt") == Some(request.id.as_str()) {
                         let request = self.request.take()?;
                         return Some(PurchaseDecision {

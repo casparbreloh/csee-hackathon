@@ -3,6 +3,20 @@ import ApplicationServices
 import Foundation
 
 // Native-only transport. Rust owns normalization, context and session identity.
+enum CapturedSelection: Equatable {
+    case unknown
+    case empty
+    case selected(String)
+
+    var payload: [String: String] {
+        switch self {
+        case .unknown: return ["state": "unknown"]
+        case .empty: return ["state": "empty"]
+        case .selected(let value): return ["state": "selected", "value": value]
+        }
+    }
+}
+
 final class Collector {
     var workspaceToken: NSObjectProtocol?
     var observer: AXObserver?
@@ -13,7 +27,7 @@ final class Collector {
     let purchaseSelections = CommandLine.arguments.contains("--purchase-selections")
     var selectionSampled = false
     var selectedWindow: String?
-    var selectedValue: String?
+    var lastSelection = CapturedSelection.unknown
 
     func emit(_ kind: String, _ fields: [String: Any] = [:]) {
         var payload = fields
@@ -214,9 +228,14 @@ final class Collector {
         return values.count == 1 ? values[0] : nil
     }
 
-    func finderFilename(_ focus: AXUIElement) -> String? {
-        guard stringAttribute(focus, kAXRoleAttribute) == "AXOutline",
-              limitedElements(focus, "AXSelectedRows", 2).count == 1 else { return nil }
+    func finderSelection(_ focus: AXUIElement) -> CapturedSelection {
+        guard stringAttribute(focus, kAXRoleAttribute) == "AXOutline" else { return .unknown }
+        var selectedRows: CFIndex = 0
+        guard AXUIElementGetAttributeValueCount(focus, "AXSelectedRows" as CFString, &selectedRows) == .success else {
+            return .unknown
+        }
+        if selectedRows == 0 { return .empty }
+        guard selectedRows == 1 else { return .unknown }
         let names = limitedElements(focus, "AXSelectedCells", 8).flatMap {
             limitedElements($0, kAXChildrenAttribute, 4)
         }.compactMap { child -> String? in
@@ -226,7 +245,7 @@ final class Collector {
                   isPurchaseId(String(name.dropLast(4))) else { return nil }
             return name
         }
-        return names.count == 1 ? names[0] : nil
+        return names.count == 1 ? .selected(names[0]) : .unknown
     }
 
     func refreshPurchaseSelection() {
@@ -249,19 +268,23 @@ final class Collector {
         AXUIElementSetMessagingTimeout(root, 0.2)
         let window = elementAttribute(root, kAXFocusedWindowAttribute).1
         let title = window.flatMap { stringAttribute($0, kAXTitleAttribute) }.flatMap { allowedTitles.contains($0) ? $0 : nil }
-        var value: String?
+        var selection = CapturedSelection.unknown
         if title != nil, let focus = elementAttribute(root, kAXFocusedUIElementAttribute).1 {
-            value = app.bundleIdentifier == "com.apple.finder" ? finderFilename(focus) : numbersRequest(focus)
+            if app.bundleIdentifier == "com.apple.finder" {
+                selection = finderSelection(focus)
+            } else if let id = numbersRequest(focus) {
+                selection = .selected(id)
+            }
         }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-              !selectionSampled || title != selectedWindow || value != selectedValue else { return }
+              !selectionSampled || title != selectedWindow || selection != lastSelection else { return }
         selectionSampled = true
         selectedWindow = title
-        selectedValue = value
+        lastSelection = selection
         emit("selection_changed", [
             "app": identity(app),
             "window_title": title as Any? ?? NSNull(),
-            "value": value as Any? ?? NSNull()
+            "selection": selection.payload
         ])
     }
 
