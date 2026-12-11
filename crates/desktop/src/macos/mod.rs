@@ -120,9 +120,16 @@ pub(super) async fn run() -> Result<()> {
 
 fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
     let numbers = Numbers::open()?;
-    thread::sleep(Duration::from_secs(2));
-    let Some((cell, method)) = numbers.d6()? else {
-        return Err("No focused Numbers window. Check Accessibility.".into());
+    println!("Click the Numbers sheet to focus it");
+    let start = Instant::now();
+    let (cell, method) = loop {
+        if let Some(found) = numbers.d6()? {
+            break found;
+        }
+        if start.elapsed() >= Duration::from_secs(30) {
+            return Err("No focused Numbers window. Check Accessibility.".into());
+        }
+        thread::sleep(Duration::from_millis(300));
     };
     println!(
         "D6 via {method}: x {:.0}, y {:.0}, {:.0} × {:.0}",

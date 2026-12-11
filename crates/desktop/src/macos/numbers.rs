@@ -134,12 +134,10 @@ impl Numbers {
             return Ok(Some((cell, "accessibility")));
         }
         Ok(window.bounds.map(|bounds| {
-            let x = bounds.x + (bounds.width - 184.).min(724.);
-            let y = bounds.y + (bounds.height - 56.).min(515.);
             let cell = Area {
-                x: x - 119.,
-                y: y - 55.,
-                width: 238.,
+                x: bounds.x + 633.,
+                y: bounds.y + 443.,
+                width: 237.,
                 height: 55.,
             };
             (cell, "layout estimate")
