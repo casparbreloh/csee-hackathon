@@ -2,6 +2,8 @@
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries and ownership.
 
+- Keep Rust source free of comments, including doc comments. Put explanations in Markdown documentation.
+
 Project references
 
 - [Marble brief and traces](https://github.com/marble-company/make-it-hackathon)
