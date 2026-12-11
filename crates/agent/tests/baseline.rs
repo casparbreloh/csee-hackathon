@@ -93,7 +93,9 @@ async fn accept_rechecks_the_selection_and_reads_back_the_move() {
             },
             readable,
         };
-        let Decision::Offer(offer) = decision(&context, json!({"kind":"offer","reason":"New vendor"})).await else {
+        let Decision::Offer(offer) =
+            decision(&context, json!({"kind":"offer","reason":"New vendor"})).await
+        else {
             panic!("expected an offer")
         };
         assert_eq!(offer.accept(&mut desk).unwrap(), expected);
@@ -124,7 +126,11 @@ async fn ask_and_wait_are_distinct_ui_decisions() {
         json!({"kind":"ask","question":"Is this a new vendor?"})
     );
     assert!(matches!(
-        decision(&context, json!({"kind":"ask","question":"  ","options":["Yes"]})).await,
+        decision(
+            &context,
+            json!({"kind":"ask","question":"  ","options":["Yes"]})
+        )
+        .await,
         Decision::Wait
     ));
 }

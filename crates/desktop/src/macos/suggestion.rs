@@ -1,3 +1,4 @@
+use carry_agent::{Plan, Proposal, Question};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
@@ -8,7 +9,6 @@ use objc2_app_kit::{
     NSView, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString};
-use carry_agent::{Plan, Proposal, Question};
 use std::{
     cell::Cell,
     error::Error,
@@ -102,7 +102,14 @@ fn rgb(red: f64, green: f64, blue: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.)
 }
 
-fn label(view: &NSView, text: &str, frame: NSRect, size: f64, color: &NSColor, mtm: MainThreadMarker) {
+fn label(
+    view: &NSView,
+    text: &str,
+    frame: NSRect,
+    size: f64,
+    color: &NSColor,
+    mtm: MainThreadMarker,
+) {
     let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
     label.setTextColor(Some(color));
@@ -141,7 +148,14 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
     };
     let muted = rgb(0.64, 0.67, 0.74);
     let top = height - 34.;
-    label(&view, "✦", NSRect::new(NSPoint::new(15., top), NSSize::new(22., 22.)), 18., &accent, mtm);
+    label(
+        &view,
+        "✦",
+        NSRect::new(NSPoint::new(15., top), NSSize::new(22., 22.)),
+        18.,
+        &accent,
+        mtm,
+    );
     label(
         &view,
         &clip(&card.title, TITLE_CHARS),

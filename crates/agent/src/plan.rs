@@ -11,9 +11,9 @@ pub enum Action {
 impl Action {
     pub fn item(&self) -> &str {
         match self {
-            Action::Route { item, .. } | Action::FollowUp { item, .. } | Action::Remind { item, .. } => {
-                item
-            }
+            Action::Route { item, .. }
+            | Action::FollowUp { item, .. }
+            | Action::Remind { item, .. } => item,
         }
     }
 
