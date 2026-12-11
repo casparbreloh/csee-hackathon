@@ -3,12 +3,12 @@
 version = 4
 
 [[package]]
-name = "csee-core"
+name = "carry-core"
 version = "0.1.0"
 
 [[package]]
-name = "csee-desktop"
+name = "carry-desktop"
 version = "0.1.0"
 dependencies = [
- "csee-core",
+ "carry-core",
 ]
