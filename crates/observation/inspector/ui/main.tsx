@@ -1,6 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { Badge, Button, MantineProvider, createTheme } from '@mantine/core';
-import { IconActivity } from '@tabler/icons-react';
+import { Button, MantineProvider, createTheme } from '@mantine/core';
 import { EventList } from './event-list';
 import { EventFilters } from './event-filters';
 import { EventDetails } from './event-details';
@@ -14,13 +13,8 @@ function Inspector() {
   const kinds = state.events.map(event => event.kind);
   return <>
     <a className="sr-only focus:not-sr-only" href="#inspector">Skip to event inspector</a>
-    <main id="inspector" className="mx-auto min-h-screen max-w-450 px-4 pb-8 text-ink lg:px-9">
-      <header className="flex h-16 items-center justify-between border-b border-line">
-        <div className="flex items-center gap-3 text-sm text-muted"><span className="grid size-8 place-items-center rounded-lg bg-ink text-white"><IconActivity size={21}/></span><strong className="text-xl tracking-tight text-ink">carry</strong><span aria-hidden>/</span><span>observation</span></div>
-        <Badge variant="outline" color="gray" size="sm">LOCAL CAPTURE</Badge>
-      </header>
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-7 pb-6">
-        <div><p className="mb-1 text-[10px] font-semibold tracking-widest text-muted">DEVELOPER TOOLS</p><h1 className="text-2xl font-semibold tracking-tight lg:text-[27px]">Event inspector</h1></div>
+    <main id="inspector" aria-label="Observation events" className="mx-auto min-h-screen max-w-450 px-4 pb-8 text-ink lg:px-9">
+      <div className="flex justify-end pt-4 pb-3">
         <StreamStatus connection={state.connection} paused={state.paused} failed={state.captureError !== null}/>
       </div>
       <EventFilters filters={state.filters} apps={apps} kinds={kinds} onChange={state.setFilters}/>
