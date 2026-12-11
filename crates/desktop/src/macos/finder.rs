@@ -122,6 +122,7 @@ impl Target for Finder {
         Change {
             app: "Finder".into(),
             summary: format!("Move {FILE} to {destination}"),
+            value: None,
         }
     }
 

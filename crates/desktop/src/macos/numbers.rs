@@ -85,6 +85,7 @@ impl Target for Numbers {
         Change {
             app: "Numbers".into(),
             summary: format!("Set {}'s queue to {destination}", request.id),
+            value: Some(destination.into()),
         }
     }
 

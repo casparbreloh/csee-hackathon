@@ -1,4 +1,6 @@
+use crate::Context;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "branch", rename_all = "snake_case")]
@@ -30,6 +32,8 @@ impl Action {
 pub struct Change {
     pub app: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -56,4 +60,36 @@ pub enum Proposal {
     Wait,
     Ask(Question),
     Offer(Plan),
+}
+
+impl Plan {
+    pub fn in_place(&self) -> Option<(&Change, Vec<&Change>)> {
+        let ghost = self
+            .changes
+            .iter()
+            .position(|change| change.value.is_some())?;
+        let also = self
+            .changes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != ghost)
+            .map(|(_, change)| change)
+            .collect();
+        Some((&self.changes[ghost], also))
+    }
+}
+
+impl Context {
+    pub fn runs_to(&self, destination: &str) -> usize {
+        let destination = destination.trim().to_lowercase();
+        if destination.is_empty() {
+            return 0;
+        }
+        self.demonstration
+            .iter()
+            .filter(|event| event.activity.trim().to_lowercase().ends_with(&destination))
+            .map(|event| event.item.as_str())
+            .collect::<HashSet<_>>()
+            .len()
+    }
 }

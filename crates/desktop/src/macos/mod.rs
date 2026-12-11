@@ -142,6 +142,7 @@ async fn run_demo<D: Demo>(
         return Ok(());
     };
     let (request, destination) = (offer.request().clone(), offer.destination().to_owned());
+    plan.runs = context.runs_to(&destination);
     plan.changes = std::iter::once(desk.change(&request, &destination))
         .chain(
             more.iter()
