@@ -16,7 +16,7 @@ export type MockupPage = {
 // Register pages here; the toolbar derives its controls and preview URL from this list.
 export const mockupPages: MockupPage[] = [
   {
-    id: 'event-inspector', label: 'Event inspector', path: '/event-inspector/', revision: '1', status: 'in-review',
+    id: 'event-inspector', label: 'Event inspector', path: '/event-inspector/', revision: '1', status: 'approved', approvedVariant: 'default',
     variants: [{ value: 'default', label: 'Default' }],
     states: [{ value: 'normal', label: 'Normal' }, { value: 'empty', label: 'Empty' }, { value: 'error', label: 'Error' }],
     toggles: [],
