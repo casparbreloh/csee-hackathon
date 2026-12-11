@@ -18,7 +18,7 @@ Rust is comment-free, doc comments included. The [`no-comments`](lint/rules/no-c
 
 ## Verification
 
-Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust changes.
+Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust changes. CI repeats clippy, tests and docs on macOS, where `carry-desktop` compiles; on Linux it is a stub.
 
 ```sh
 cargo fmt --all --check
