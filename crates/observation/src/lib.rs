@@ -6,3 +6,11 @@
 pub mod capture;
 pub mod inspector;
 pub mod loan_trigger;
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct Activity {
+    pub time_ms: u64,
+    pub app: String,
+    pub item: String,
+    pub activity: String,
+}

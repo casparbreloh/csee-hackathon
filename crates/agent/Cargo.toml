@@ -3,3 +3,15 @@ name = "carry-agent"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+carry-observation = { path = "../observation" }
+rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+rig-http = { version = "0.47.2", features = ["test-utils"] }
+tokio = { version = "1", features = ["macros", "rt"] }
