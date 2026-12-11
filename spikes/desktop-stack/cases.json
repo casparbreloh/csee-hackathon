@@ -1,0 +1,49 @@
+[
+  {
+    "name": "approved item",
+    "events": [
+      { "kind": "ready", "window": "tracker", "item": "INV-101" },
+      { "kind": "accept" },
+      { "kind": "execute", "window": "tracker", "item": "INV-101" }
+    ],
+    "expected": ["offer", "approved", "execute"]
+  },
+  {
+    "name": "unrelated app",
+    "events": [
+      { "kind": "focusChanged" },
+      { "kind": "accept" }
+    ],
+    "expected": ["silent", "blocked"]
+  },
+  {
+    "name": "focus changes before action",
+    "events": [
+      { "kind": "ready", "window": "tracker", "item": "INV-101" },
+      { "kind": "accept" },
+      { "kind": "focusChanged" },
+      { "kind": "execute", "window": "tracker", "item": "INV-101" }
+    ],
+    "expected": ["offer", "approved", "silent", "blocked"]
+  },
+  {
+    "name": "record changes in the same window",
+    "events": [
+      { "kind": "ready", "window": "tracker", "item": "INV-101" },
+      { "kind": "accept" },
+      { "kind": "execute", "window": "tracker", "item": "INV-102" },
+      { "kind": "execute", "window": "tracker", "item": "INV-101" }
+    ],
+    "expected": ["offer", "approved", "blocked", "blocked"]
+  },
+  {
+    "name": "approval is single use",
+    "events": [
+      { "kind": "ready", "window": "tracker", "item": "INV-102" },
+      { "kind": "accept" },
+      { "kind": "execute", "window": "tracker", "item": "INV-102" },
+      { "kind": "execute", "window": "tracker", "item": "INV-102" }
+    ],
+    "expected": ["offer", "approved", "execute", "blocked"]
+  }
+]
