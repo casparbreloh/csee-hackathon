@@ -30,6 +30,17 @@ Select `P-104.txt` in the newly opened Intake folder in Finder list view. **Tab*
 
 Both demos run once. **Esc**, another key, a click, scrolling or leaving the app dismisses the suggestion. It expires after 15 seconds. Only the sample observations go to the model. A clarification is printed in the terminal and ends the run.
 
+## Preview the offer card
+
+```sh
+cargo run --locked -p carry-desktop -- --preview crates/agent/tests/fixtures/invoice.json
+cargo run --locked -p carry-desktop -- --preview crates/agent/tests/fixtures/invoice-partial.json
+```
+
+Shows the card for a scenario's expected proposal for six seconds, without a model call, Accessibility access or a target app. The file holds a `context` and an `expected` proposal, or only a proposal.
+
+The UI renders a `Proposal`: `wait`, `ask` (`question` and up to three `options`) or `offer` (a `Plan`). A plan names the `action` with its `branch` (`route`, `follow_up` or `remind`) and parameters, a `reason` quoting the observed text, `runs` (distinct items in the demonstration) and an optional `alternative`. When a plan has an alternative, **⌥Tab** picks it. `Decision::proposal()` converts a live decision. The invoice fixtures are Marble's two recorded runs with the reply text and the result added, plus a new case to decide; they are not yet wired to a native adapter.
+
 ## Replay a decision
 
 ```sh
@@ -39,8 +50,8 @@ cargo run --locked -p carry-agent --example replay < crates/agent/tests/fixtures
 The command reads one context and prints one JSON decision. Supply the recorded demonstration and recent observations oldest first. The desktop UI can call `carry_agent::decide` directly and match the result.
 
 - `Wait` keeps the UI quiet.
-- `Ask { question }` requests a clarification. Record the question and its answer together in the next observation, then decide again.
-- `Offer` identifies the selected request, its source queue and the destination. Hold the returned offer while visible. Drop it on dismissal or call `offer.accept(&mut desk)` on acceptance.
+- `Ask` requests a clarification with up to three short answers. Record the question and its answer together in the next observation, then decide again.
+- `Offer` identifies the selected request, its source queue and the destination, with the model's reason and the number of matched runs. Hold the returned offer while visible. Drop it on dismissal or call `offer.accept(&mut desk)` on acceptance.
 
 On a decision error, clear the visible offer and report the provider or parsing failure. Keep the offer in the desktop process until acceptance or dismissal. The native adapter implements `PurchaseDesk` to conditionally move the selected request and read it back by ID. Display success only for `Outcome::Verified`. An `Unverified` result means the adapter reported a move but Carry could not confirm it on a fresh read. Inspect the desk before retrying.
 
