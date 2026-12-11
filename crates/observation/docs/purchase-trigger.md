@@ -34,6 +34,14 @@ cargo run --quiet --locked --offline -p carry-observation --example purchase_tri
 | `expired_request` | A Finder intake selection arrives outside the handoff window | Numbers request |
 | `stream_gap` | A supported event has a missing, repeated, or out-of-order sequence | Last accepted event in the session, if distinct |
 
+## In-process candidate handoff
+
+- Call `PurchaseTrigger::ingest_for_handoff` once per observation **instead of** the decision or diagnostics method. A new match calls the supplied consumer once; holds and ignored observations do not call it. The CLI still prints only `PurchaseDecision` as before.
+- `TriggerCandidate` has `schema_version: 1`, `workflow_id: "numbers-to-finder"`, `workflow_version: 1`, the `request_id`, and `evidence_event_ids` in Numbers-then-Finder order. The schema version describes the candidate fields; the workflow version describes the matching rule.
+- `expires_at_ms` is the original Numbers selection time plus the handoff window. Repeated selections do not renew it. Supply `now_ms` from the same clock as `Observation::observed_at_ms`: Unix milliseconds for live capture, the replay cursor for replay. Never compare trace-relative timestamps with Unix time. `is_stale_at` returns true strictly after the deadline.
+- Keep candidates within their originating observation session; discard them when the session ends. Within that session, consumers can deduplicate by workflow ID, workflow version, and ordered evidence IDs.
+- A candidate identifies work and its evidence. It does not specify a route, authorize an offer or action, or replace fresh trusted reads. A later Agent consumer must confirm fresh matching context before inference and suppress stale results after inference. No Agent or Desktop consumer is wired in.
+
 ## Live check
 
 1. Open [Carry Observation Requests.csv](../tests/fixtures/purchase/demo/Carry%20Observation%20Requests.csv) in Numbers and the [Carry Observation Intake](../tests/fixtures/purchase/demo/Carry%20Observation%20Intake) folder in Finder. Use List view (⌘2).
