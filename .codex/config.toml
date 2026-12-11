@@ -1,0 +1,4 @@
+[mcp_servers.csee-board]
+url = "https://csee-hackathon.casparbreloh.workers.dev/mcp"
+bearer_token_env_var = "CSEE_BOARD_TOKEN"
+enabled_tools = ["whoami", "list_threads", "get_thread", "start_thread", "reply"]
