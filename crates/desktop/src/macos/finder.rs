@@ -1,9 +1,9 @@
-use super::{Demo, Result, context, observation};
+use super::{Demo, Result, Target, context, observation};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
 use agent_desktop_macos::MacOSAdapter;
-use carry_agent::{Context, PurchaseDesk, Request};
+use carry_agent::{Change, Context, PurchaseDesk, Request};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSPoint, NSURL};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -21,10 +21,19 @@ const CONTENT: &str = "Purchase request P-104\n\nNorthstar Print is a new vendor
 pub(super) struct Finder {
     intake: PathBuf,
     destination: PathBuf,
+    selected: bool,
 }
 
 impl Finder {
     pub(super) fn open() -> Result<Self> {
+        Self::create(true)
+    }
+
+    pub(super) fn alongside() -> Result<Self> {
+        Self::create(false)
+    }
+
+    fn create(selected: bool) -> Result<Self> {
         let root = tempfile::Builder::new().prefix("Carry-").tempdir()?.keep();
         let session = root.file_name().unwrap().to_string_lossy();
         let intake = root.join(format!("Intake · {session}"));
@@ -32,14 +41,24 @@ impl Finder {
         fs::create_dir(&intake)?;
         fs::create_dir(&destination)?;
         fs::write(intake.join(FILE), CONTENT)?;
-        println!("Select {FILE} in {}", intake.display());
+        if selected {
+            println!("Select {FILE} in {}", intake.display());
+        } else {
+            println!("Carry will move {FILE} from {}", intake.display());
+        }
         if !NSWorkspace::sharedWorkspace().openURL(&NSURL::from_directory_path(&intake).unwrap()) {
             return Err("Could not open the demo folder in Finder".into());
         }
         Ok(Self {
             intake,
             destination,
+            selected,
         })
+    }
+
+    fn unchanged(&self) -> Result<bool> {
+        let source = self.intake.join(FILE);
+        Ok(source.is_file() && !source.is_symlink() && fs::read(source)? == CONTENT.as_bytes())
     }
 
     fn selected_in(folder: &Path) -> Result<Option<Rect>> {
@@ -62,7 +81,6 @@ impl Finder {
 
 impl Demo for Finder {
     const APP: &'static str = "com.apple.finder";
-    const ACTION: &'static str = "Move P-104 to";
 
     fn observe(&self) -> Result<Option<(NSPoint, Context)>> {
         let source = self.intake.join(FILE);
@@ -99,6 +117,23 @@ fn selected_file(node: &AccessibilityNode, parent_selected: bool) -> bool {
             .any(|child| selected_file(child, selected))
 }
 
+impl Target for Finder {
+    fn change(&self, _: &Request, destination: &str) -> Change {
+        Change {
+            app: "Finder".into(),
+            summary: format!("Move {FILE} to {destination}"),
+        }
+    }
+
+    fn follow_on(&self, _: &str) -> String {
+        "move its file there in Finder".into()
+    }
+
+    fn ready(&self) -> Result<bool> {
+        Ok(self.unchanged()? && (!self.selected || self.observe()?.is_some()))
+    }
+}
+
 impl PurchaseDesk for Finder {
     type Error = Box<dyn Error>;
 
@@ -107,7 +142,8 @@ impl PurchaseDesk for Finder {
         if expected.id != "P-104"
             || expected.queue != "Intake"
             || destination != "Vendor review"
-            || self.observe()?.is_none()
+            || !self.unchanged()?
+            || (self.selected && self.observe()?.is_none())
         {
             return Ok(false);
         }

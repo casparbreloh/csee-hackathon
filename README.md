@@ -28,18 +28,27 @@ cargo run --locked -p carry-desktop
 
 Select `P-104.txt` in the newly opened Intake folder in Finder list view. **Tab** moves the sample to Vendor review after Carry rechecks its selection and contents. Carry uses the embedded Agent Desktop adapter to confirm Finder selected the destination file, then reads it back. The temporary folders remain available for inspection.
 
-Both demos run once. **Esc**, another key, a click, scrolling or leaving the app dismisses the suggestion. It expires after 15 seconds. Only the sample observations go to the model. A clarification is printed in the terminal and ends the run.
+### Numbers and Finder together
+
+```sh
+cargo run --locked -p carry-desktop -- --both
+```
+
+Carry opens a temporary Intake folder holding `P-104.txt` in Finder, then the Numbers sample. Select **C6** as in the Numbers demo. The card offers **Set P-104’s queue to Vendor review and move its file there in Finder** and lists one line per change. On **Tab**, Carry first rechecks the Numbers selection and the file’s contents and location. If either changed, it does nothing. Otherwise it fills D6, reads it back, then moves the file and confirms Finder shows it in Vendor review. The result card shows ✓ for each change a fresh read confirmed. It stops at the first change that fails, names it, and marks later changes as not attempted. Agent scenarios for this are in `crates/agent/tests/changes.rs`.
+
+These demos run once. **Esc**, another key, a click, scrolling or leaving the app dismisses the suggestion. It expires after 15 seconds. Only the sample observations go to the model. A clarification shows on the card and in the terminal, then ends the run.
 
 ## Preview the offer card
 
 ```sh
 cargo run --locked -p carry-desktop -- --preview crates/agent/tests/fixtures/invoice.json
 cargo run --locked -p carry-desktop -- --preview crates/agent/tests/fixtures/invoice-partial.json
+cargo run --locked -p carry-desktop -- --preview crates/agent/tests/fixtures/p104-two-changes.json
 ```
 
 Shows the card for a scenario's expected proposal for six seconds, without a model call, Accessibility access or a target app. The file holds a `context` and an `expected` proposal, or only a proposal.
 
-The UI renders a `Proposal`: `wait`, `ask` (`question` and up to three `options`) or `offer` (a `Plan`). A plan names the `action` with its `branch` (`route`, `follow_up` or `remind`) and parameters, a `reason` quoting the observed text, `runs` (distinct items in the demonstration) and an optional `alternative`. When a plan has an alternative, **⌥Tab** picks it. `Decision::proposal()` converts a live decision. The invoice fixtures are Marble's two recorded runs with the reply text and the result added, plus a new case to decide; they are not yet wired to a native adapter.
+The UI renders a `Proposal`: `wait`, `ask` (`question` and up to three `options`) or `offer` (a `Plan`). A plan names the `action` with its `branch` (`route`, `follow_up` or `remind`) and parameters, a `reason` quoting the observed text, `runs` (distinct items in the demonstration), an optional `alternative`, and `changes`, one `{app, summary}` per app it will touch, in order. When a plan has an alternative, **⌥Tab** picks it. `Decision::proposal()` converts a live decision. The invoice fixtures are Marble's two recorded runs with the reply text and the result added, plus a new case to decide; they are not yet wired to a native adapter.
 
 ## Replay a decision
 

@@ -8,7 +8,7 @@ use self::{
     suggestion::{Card, Pick},
 };
 use carry_agent::{
-    Context, Decision, OpenAI, Outcome, Proposal, PurchaseDesk, Request, decide, model_name,
+    Change, Context, Decision, OpenAI, Proposal, PurchaseDesk, Request, decide, model_name,
 };
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
@@ -22,9 +22,14 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-trait Demo: PurchaseDesk<Error = Box<dyn Error>> {
+trait Target: PurchaseDesk<Error = Box<dyn Error>> {
+    fn change(&self, request: &Request, destination: &str) -> Change;
+    fn follow_on(&self, destination: &str) -> String;
+    fn ready(&self) -> Result<bool>;
+}
+
+trait Demo: Target {
     const APP: &'static str;
-    const ACTION: &'static str;
 
     fn observe(&self) -> Result<Option<(NSPoint, Context)>>;
 }
@@ -55,6 +60,7 @@ fn context(mut demonstration: Vec<Activity>, mut recent: Activity) -> Context {
 enum Mode {
     Finder,
     Numbers,
+    Both,
     Preview(Proposal),
 }
 
@@ -72,35 +78,44 @@ pub(super) async fn run() -> Result<()> {
     let mode = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => Mode::Finder,
         ["--numbers"] => Mode::Numbers,
+        ["--both"] => Mode::Both,
         ["--preview", path] => Mode::Preview(load_proposal(path)?),
-        _ => return Err("Usage: carry-desktop [--numbers | --preview <scenario.json>]".into()),
+        _ => {
+            return Err(
+                "Usage: carry-desktop [--numbers | --both | --preview <scenario.json>]".into(),
+            );
+        }
     };
     objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())?;
     let mtm = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
-    let numbers = match mode {
-        Mode::Preview(proposal) => {
-            suggestion::preview(&proposal, mtm);
-            return Ok(());
-        }
-        Mode::Numbers => true,
-        Mode::Finder => false,
-    };
+    if let Mode::Preview(proposal) = &mode {
+        suggestion::preview(proposal, mtm);
+        return Ok(());
+    }
     let client = OpenAI::from_env()?;
-    if numbers {
-        run_demo(Numbers::open()?, client, mtm).await
-    } else {
-        run_demo(Finder::open()?, client, mtm).await
+    match mode {
+        Mode::Numbers => run_demo(Numbers::open()?, vec![], client, mtm).await,
+        Mode::Both => {
+            let finder: Box<dyn Target> = Box::new(Finder::alongside()?);
+            run_demo(Numbers::open()?, vec![finder], client, mtm).await
+        }
+        _ => run_demo(Finder::open()?, vec![], client, mtm).await,
     }
 }
 
-async fn run_demo<D: Demo>(mut desk: D, client: OpenAI, mtm: MainThreadMarker) -> Result<()> {
+async fn run_demo<D: Demo>(
+    mut desk: D,
+    mut more: Vec<Box<dyn Target>>,
+    client: OpenAI,
+    mtm: MainThreadMarker,
+) -> Result<()> {
     let start = Instant::now();
-    let context = loop {
-        if let Some((_, context)) = desk.observe()? {
-            break context;
+    let (first_anchor, context) = loop {
+        if let Some(observed) = desk.observe()? {
+            break observed;
         }
         if start.elapsed() >= Duration::from_secs(90) {
             return Err("Selection timed out. Check Accessibility and the demo selection.".into());
@@ -109,37 +124,60 @@ async fn run_demo<D: Demo>(mut desk: D, client: OpenAI, mtm: MainThreadMarker) -
     };
     let model = model_name();
     println!("Checking selection with {model}");
-    let offer = match decide(&client, &model, &context).await? {
-        Decision::Wait => return Ok(()),
-        Decision::Ask(question) => {
+    let decision = decide(&client, &model, &context).await?;
+    let (offer, mut plan) = match (decision.proposal(), decision) {
+        (Proposal::Offer(plan), Decision::Offer(offer)) => (offer, plan),
+        (Proposal::Ask(question), _) => {
             println!("{}", question.question);
             for (i, option) in question.options.iter().enumerate() {
                 println!("  {}. {option}", i + 1);
             }
+            suggestion::show(first_anchor, &Card::ask(&question), 6., mtm);
             return Ok(());
         }
-        Decision::Offer(offer) => offer,
+        _ => return Ok(()),
     };
     let Some((anchor, _)) = desk.observe()? else {
         println!("Selection changed while deciding");
         return Ok(());
     };
-    let plan = offer.plan();
+    let (request, destination) = (offer.request().clone(), offer.destination().to_owned());
+    plan.changes = std::iter::once(desk.change(&request, &destination))
+        .chain(
+            more.iter()
+                .map(|target| target.change(&request, &destination)),
+        )
+        .collect();
     let mut card = Card::offer(&plan);
-    card.title = format!("{} {}", D::ACTION, offer.destination());
+    card.title = more
+        .iter()
+        .map(|target| target.follow_on(&destination))
+        .fold(plan.changes[0].summary.clone(), |title, next| {
+            format!("{title} and {next}")
+        });
     println!("{} ({})", card.title, plan.reason);
     let pick = suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?;
     if pick != Some(Pick::Primary) {
         return Ok(());
     }
-    let outcome = offer.accept(&mut desk)?;
-    println!("{outcome:?}");
-    let message = match outcome {
-        Outcome::Verified => "Verified in Vendor review",
-        Outcome::ContextChanged => "Selection changed. Cancelled.",
-        Outcome::Unverified => "Check the result in the app",
-    };
-    let receipt = Card::receipt(message, outcome == Outcome::Verified);
-    suggestion::show(anchor, &receipt, 2.5, mtm);
+    let mut ready = desk.ready()?;
+    for target in &more {
+        ready = ready && target.ready()?;
+    }
+    if !ready {
+        let cancelled = Card::receipt("Something changed. Nothing was done.", false);
+        suggestion::show(anchor, &cancelled, 2.5, mtm);
+        return Ok(());
+    }
+    let mut desks: Vec<&mut dyn PurchaseDesk<Error = Box<dyn Error>>> = vec![&mut desk];
+    desks.extend(
+        more.iter_mut()
+            .map(|target| &mut **target as &mut dyn PurchaseDesk<Error = Box<dyn Error>>),
+    );
+    let applied = offer.accept_each(&mut desks);
+    for (change, result) in plan.changes.iter().zip(&applied) {
+        println!("{}: {result:?}", change.app);
+    }
+    suggestion::show(anchor, &Card::applied(&plan.changes, &applied), 3., mtm);
     Ok(())
 }

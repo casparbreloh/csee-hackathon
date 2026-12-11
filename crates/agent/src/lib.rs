@@ -1,8 +1,10 @@
 mod decision;
+mod execute;
 mod plan;
 
 pub use decision::{Context, DecisionError, decide};
-pub use plan::{Action, Plan, Proposal, Question};
+pub use execute::Applied;
+pub use plan::{Action, Change, Plan, Proposal, Question};
 pub use rig_core::providers::openai::OpenAI;
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +46,7 @@ impl Decision {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Offer {
     request: Request,
     destination: &'static str,
@@ -88,6 +90,7 @@ impl Offer {
             reason: self.reason.clone(),
             runs: self.runs,
             alternative: None,
+            changes: Vec::new(),
         }
     }
 

@@ -72,6 +72,7 @@ async fn offer_uses_the_selected_request_and_the_workflow_destination() {
             reason: "New vendor, like P-103".into(),
             runs: 1,
             alternative: None,
+            changes: vec![],
         })
     );
 }

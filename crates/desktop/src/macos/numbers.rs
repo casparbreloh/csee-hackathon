@@ -1,7 +1,7 @@
-use super::{Demo, Result, context, observation};
+use super::{Demo, Result, Target, context, observation};
 use agent_desktop_core::{Deadline, ObservationOps, WindowFilter};
 use agent_desktop_macos::MacOSAdapter;
-use carry_agent::{Context, PurchaseDesk, Request};
+use carry_agent::{Change, Context, PurchaseDesk, Request};
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleScript, NSDictionary, NSPoint, NSString};
 use std::error::Error;
@@ -40,7 +40,6 @@ impl Numbers {
 
 impl Demo for Numbers {
     const APP: &'static str = "com.apple.Numbers";
-    const ACTION: &'static str = "D6 →";
 
     fn observe(&self) -> Result<Option<(NSPoint, Context)>> {
         let data = script("check", &self.id)?;
@@ -78,6 +77,23 @@ impl Demo for Numbers {
             ),
         );
         Ok(Some((anchor, context(demonstration, recent))))
+    }
+}
+
+impl Target for Numbers {
+    fn change(&self, request: &Request, destination: &str) -> Change {
+        Change {
+            app: "Numbers".into(),
+            summary: format!("Set {}'s queue to {destination}", request.id),
+        }
+    }
+
+    fn follow_on(&self, destination: &str) -> String {
+        format!("set its queue to {destination} in Numbers")
+    }
+
+    fn ready(&self) -> Result<bool> {
+        Ok(self.observe()?.is_some())
     }
 }
 
