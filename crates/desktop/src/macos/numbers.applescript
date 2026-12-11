@@ -42,7 +42,9 @@ tell application id "com.apple.Numbers"
         tell table "Purchase requests" of sheet "Intake" of book
             if operation is "read" then
                 set queueValue to value of cell "D6"
-                if value of cell "A6" is "P-104" and queueValue is not missing value then return queueValue
+                considering case
+                    if value of cell "A6" is "P-104" and queueValue is not missing value then return queueValue
+                end considering
                 return ""
             end if
             if name of selection range is not "C6:C6" then return ""
