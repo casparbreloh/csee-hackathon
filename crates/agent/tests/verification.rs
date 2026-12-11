@@ -1,7 +1,7 @@
 mod support;
 
 use carry_agent::Outcome::{ContextChanged, Unverified, Verified};
-use carry_agent::{Decision, Offer, PurchaseDesk, Request};
+use carry_agent::{Applied, Decision, Offer, PurchaseDesk, Request};
 use serde_json::json;
 use support::{context, decision};
 
@@ -24,7 +24,7 @@ async fn offer() -> Offer {
 
 struct Desk {
     current: Result<Request, &'static str>,
-    readback: Result<Option<Request>, &'static str>,
+    reads: std::vec::IntoIter<Result<Option<Request>, &'static str>>,
     calls: Vec<&'static str>,
 }
 
@@ -45,7 +45,7 @@ impl PurchaseDesk for Desk {
     fn read_request(&mut self, id: &str) -> Result<Option<Request>, Self::Error> {
         self.calls.push("read");
         assert_eq!(id, "P-104");
-        self.readback.clone()
+        self.reads.next().expect("unexpected read")
     }
 }
 
@@ -59,7 +59,7 @@ async fn changed_selection_or_move_error_stops_before_readback() {
     ] {
         let mut desk = Desk {
             current,
-            readback: Ok(Some(request("P-104", "Purchasing"))),
+            reads: vec![].into_iter(),
             calls: vec![],
         };
         assert_eq!(offer().await.accept(&mut desk), expected);
@@ -82,10 +82,41 @@ async fn only_a_fresh_read_of_the_promised_item_and_destination_verifies() {
     ] {
         let mut desk = Desk {
             current: Ok(request("P-104", "Intake")),
-            readback,
+            reads: vec![readback].into_iter(),
             calls: vec![],
         };
         assert_eq!(offer().await.accept(&mut desk), Ok(expected));
         assert_eq!(desk.calls, ["move", "read"]);
+    }
+}
+
+#[tokio::test]
+async fn each_earlier_desk_must_still_match_even_after_a_failed_confirmation() {
+    let moved = Ok(Some(request("P-104", "Purchasing")));
+    for confirmation in [
+        Ok(Some(request("P-104", "Intake"))),
+        Ok(Some(request("p-104", "Purchasing"))),
+        Ok(Some(request("P-104", "Purchasing "))),
+        Ok(None),
+        Err("read failed"),
+    ] {
+        let desk = |reads: Vec<_>| Desk {
+            current: Ok(request("P-104", "Intake")),
+            reads: reads.into_iter(),
+            calls: vec![],
+        };
+        let mut first = desk(vec![moved.clone(), confirmation]);
+        let mut second = desk(vec![moved.clone(), Ok(None)]);
+        let mut last = desk(vec![moved.clone()]);
+        let results = offer()
+            .await
+            .accept_each(&mut [&mut first, &mut second, &mut last]);
+        assert_eq!(
+            results,
+            [Unverified, Unverified, Verified].map(Applied::Outcome)
+        );
+        assert_eq!(first.calls, ["move", "read", "read"]);
+        assert_eq!(second.calls, first.calls);
+        assert_eq!(last.calls, ["move", "read"]);
     }
 }

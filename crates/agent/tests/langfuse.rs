@@ -11,7 +11,7 @@ use carry_agent::{
 use rig_core::providers::openai::OpenAIConfig;
 use rig_http::test_utils::RecordingHttpClient;
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::{sync::mpsc, time::Duration};
 use tokio::net::TcpListener;
 
 async fn collector(router: Router) -> Langfuse {
@@ -56,27 +56,10 @@ async fn exports_redacted_nested_spans_and_linked_scores() {
                     );
                     assert_eq!(spans[1]["traceId"], trace_id);
                     assert_eq!(spans[1]["parentSpanId"], spans[0]["spanId"]);
-                    let text = body.to_string();
-                    for private in [
-                        "Private question",
-                        "P-104",
-                        "Mail",
-                        "Vendor review",
-                        "Intake",
-                    ] {
-                        assert!(!text.contains(private));
-                    }
-                    let attributes = spans[1]["attributes"].as_array().unwrap();
-                    let usage = attributes
-                        .iter()
-                        .find(|a| a["key"] == "langfuse.observation.usage_details")
-                        .unwrap();
+                    assert_redacted(&body);
                     assert_eq!(
-                        serde_json::from_str::<Value>(
-                            usage["value"]["stringValue"].as_str().unwrap()
-                        )
-                        .unwrap(),
-                        json!({"input":42,"output":5})
+                        attribute(&spans[1], "usage_details"),
+                        Some(json!({"input":42,"output":5}))
                     );
                     Json(json!({}))
                 },
@@ -137,82 +120,243 @@ async fn partial_writes_fail_without_retry() {
     ));
 }
 
+#[derive(Clone, Copy)]
+enum Behaviour {
+    Works,
+    Reversed,
+    ReadError,
+    MoveError,
+    Changed,
+}
+
 struct Desk {
-    queue: String,
-    readable: bool,
+    behaviour: Behaviour,
+    moves: usize,
+    reads: usize,
 }
 
 impl PurchaseDesk for Desk {
-    type Error = String;
+    type Error = &'static str;
 
-    fn move_if_current(&mut self, expected: &Request, destination: &str) -> Result<bool, String> {
-        let current = self.queue == expected.queue;
-        if current {
-            self.queue = destination.into();
+    fn move_if_current(&mut self, _: &Request, _: &str) -> Result<bool, Self::Error> {
+        self.moves += 1;
+        std::thread::sleep(Duration::from_millis(1));
+        match self.behaviour {
+            Behaviour::MoveError => Err("Private move"),
+            Behaviour::Changed => Ok(false),
+            _ => Ok(true),
         }
-        Ok(current)
     }
 
-    fn read_request(&mut self, id: &str) -> Result<Option<Request>, String> {
-        Ok(self.readable.then(|| Request {
+    fn read_request(&mut self, id: &str) -> Result<Option<Request>, Self::Error> {
+        self.reads += 1;
+        std::thread::sleep(Duration::from_millis(1));
+        let queue = match self.behaviour {
+            Behaviour::ReadError => return Err("Private read"),
+            Behaviour::Reversed if self.reads == 2 => "Intake",
+            _ => "Vendor review",
+        };
+        Ok(Some(Request {
             id: id.into(),
-            queue: self.queue.clone(),
+            queue: queue.into(),
         }))
     }
 }
 
-#[tokio::test]
-async fn a_change_that_cannot_be_confirmed_fails_verification_for_the_whole_offer() {
+fn assert_redacted(body: &Value) {
+    let text = body.to_string();
+    for private in [
+        "Private",
+        "P-104",
+        "P-103",
+        "Mail",
+        "Vendor review",
+        "Intake",
+    ] {
+        assert!(!text.contains(private));
+    }
+}
+
+fn attribute(span: &Value, key: &str) -> Option<Value> {
+    let name = format!("langfuse.observation.{key}");
+    let attr = span["attributes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == name)?;
+    Some(serde_json::from_str(attr["value"]["stringValue"].as_str().unwrap()).unwrap())
+}
+
+async fn check_execution<const N: usize>(
+    behaviours: [Behaviour; N],
+    expected: [Applied<&str>; N],
+    calls: [(usize, usize); N],
+    outcome: &str,
+) {
+    let mut desks = behaviours.map(|behaviour| Desk {
+        behaviour,
+        moves: 0,
+        reads: 0,
+    });
     let reply = support::response(json!({"kind":"offer","source_id":"P-103"}));
-    let client = OpenAIConfig::new("test").connect(RecordingHttpClient::new(reply.to_string()));
+    let http = RecordingHttpClient::new(reply.to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
     let (result, mut trace) = Trace::decide(&client, "test-model", &support::context()).await;
     let Ok(Decision::Offer(offer)) = result else {
         panic!("expected an offer");
     };
-    let mut numbers = Desk {
-        queue: "Intake".into(),
-        readable: true,
-    };
-    let mut finder = Desk {
-        queue: "Intake".into(),
-        readable: false,
-    };
-    assert_eq!(
-        trace.accept_each(offer, &mut [&mut numbers, &mut finder]),
-        [
-            Applied::Outcome(Outcome::Verified),
-            Applied::Outcome(Outcome::Unverified)
-        ]
-    );
-    let received = Arc::new(Mutex::new(Vec::new()));
-    let scores = received.clone();
-    let router = Router::new()
-        .route(
-            "/api/public/otel/v1/traces",
-            post(|| async { Json(json!({})) }),
-        )
-        .route(
-            "/api/public/scores",
-            post(move |Json(batch): Json<Vec<Value>>| async move {
-                scores.lock().unwrap().extend(batch);
-                StatusCode::ACCEPTED
-            }),
+    if let [desk] = &mut desks[..] {
+        let result = trace.accept(offer, desk);
+        assert_eq!(
+            vec![result.map_or_else(Applied::Failed, Applied::Outcome)],
+            expected
         );
+    } else {
+        let mut targets: Vec<_> = desks
+            .iter_mut()
+            .map(|d| d as &mut dyn PurchaseDesk<Error = _>)
+            .collect();
+        assert_eq!(trace.accept_each(offer, &mut targets), expected);
+    }
+
+    assert_eq!(http.requests().len(), 1);
+    assert_eq!(desks.map(|d| (d.moves, d.reads)), calls);
+    let (tx, rx) = mpsc::channel();
+    let capture = post(move |Json(body): Json<Value>| async move { tx.send(body).unwrap() });
+    let router = Router::new()
+        .route("/api/public/otel/v1/traces", capture.clone())
+        .route("/api/public/scores", capture);
     collector(router)
         .await
         .export(&trace, None, &[])
         .await
         .unwrap();
-    let scores = received.lock().unwrap();
-    let score = |name: &str| {
-        scores
-            .iter()
-            .find(|s| s["name"] == name)
-            .map(|s| s["value"].clone())
-    };
-    assert_eq!(score("accepted"), Some(json!(1.0)));
-    assert_eq!(score("verified_completion"), Some(json!(0.0)));
-    assert_eq!(score("context_changed"), Some(json!(0.0)));
+    let body = rx.try_recv().unwrap();
+    let scores = rx.try_recv().unwrap();
+    assert_redacted(&body);
+    assert_redacted(&scores);
+    let scores = scores.as_array().unwrap();
+    for (name, value) in [
+        ("accepted", true),
+        ("verified_completion", outcome == "verified"),
+        ("context_changed", outcome == "context_changed"),
+    ] {
+        let score = scores.iter().find(|s| s["name"] == name).unwrap();
+        assert_eq!(score["value"], f64::from(value), "{name}");
+    }
+    let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        .as_array()
+        .unwrap();
+    assert_eq!(spans.len(), 3);
+    let tool = &spans[2];
+    assert_eq!(tool["name"], "move-and-verify");
+    assert_eq!(tool["parentSpanId"], spans[0]["spanId"]);
+    for span in [&spans[0], tool] {
+        assert_eq!(attribute(span, "output").unwrap()["outcome"], outcome);
+    }
+    assert_timings(tool, &calls);
+}
+
+fn assert_timings(tool: &Value, expected: &[(usize, usize)]) {
+    let effects = attribute(tool, "metadata.effects").expect("missing per-effect timings");
+    let effects = effects.as_array().unwrap();
+    assert_eq!(effects.len(), expected.len());
+    let mut total_ms = 0.;
+    for name in ["move_if_current", "read_request"] {
+        let mut calls = 0;
+        let mut elapsed = 0.;
+        for (effect, &(moves, reads)) in effects.iter().zip(expected) {
+            let count = if name == "move_if_current" {
+                moves
+            } else {
+                reads
+            };
+            assert_eq!(effect[format!("{name}_calls")], count);
+            let ms = effect
+                .get(format!("{name}_ms"))
+                .map(|v| v.as_f64().unwrap());
+            assert_eq!(ms.is_some(), count > 0);
+            assert!(ms.unwrap_or_default() >= count as f64);
+            calls += count;
+            elapsed += ms.unwrap_or_default();
+        }
+        assert_eq!(
+            attribute(tool, &format!("metadata.{name}_calls")),
+            Some(json!(calls))
+        );
+        let total = attribute(tool, &format!("metadata.{name}_ms"));
+        assert_eq!(total.is_some(), calls > 0);
+        if let Some(total) = total {
+            assert!((total.as_f64().unwrap() - elapsed).abs() < 1e-6);
+        }
+        total_ms += elapsed;
+    }
+    let nanos = |key: &str| tool[key].as_str().unwrap().parse::<u64>().unwrap();
+    let duration = nanos("endTimeUnixNano") - nanos("startTimeUnixNano");
+    assert!((total_ms * 1e6).round() <= duration as f64);
+}
+
+#[tokio::test]
+async fn no_effects_cannot_verify_completion() {
+    check_execution([], [], [], "no_effects").await;
+}
+
+#[tokio::test]
+async fn a_reversal_during_a_later_move_invalidates_joint_success() {
+    check_execution(
+        [Behaviour::Reversed, Behaviour::Works],
+        [Outcome::Unverified, Outcome::Verified].map(Applied::Outcome),
+        [(1, 2), (1, 1)],
+        "unverified",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn one_tool_accounts_for_every_read_including_confirmations() {
+    check_execution(
+        [Behaviour::Works],
+        [Applied::Outcome(Outcome::Verified)],
+        [(1, 1)],
+        "verified",
+    )
+    .await;
+    check_execution(
+        [Behaviour::Works; 3],
+        [Outcome::Verified; 3].map(Applied::Outcome),
+        [(1, 2), (1, 2), (1, 1)],
+        "verified",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_confirmed_fails_verification_for_the_whole_offer() {
+    check_execution(
+        [Behaviour::Works, Behaviour::ReadError],
+        [Outcome::Verified, Outcome::Unverified].map(Applied::Outcome),
+        [(1, 1), (1, 1)],
+        "unverified",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_moves_count_once_and_skipped_desks_have_no_timings() {
+    check_execution(
+        [Behaviour::MoveError, Behaviour::Works],
+        [Applied::Failed("Private move"), Applied::Skipped],
+        [(1, 0), (0, 0)],
+        "move_error",
+    )
+    .await;
+    check_execution(
+        [Behaviour::Changed],
+        [Applied::Outcome(Outcome::ContextChanged)],
+        [(1, 0)],
+        "context_changed",
+    )
+    .await;
 }
 
 #[test]
