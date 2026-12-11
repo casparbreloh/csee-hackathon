@@ -1,0 +1,11 @@
+id: no-suppressions
+valid:
+  - '#[derive(Debug)] struct Allowed;'
+  - '#[cfg(target_os = "macos")] mod platform;'
+  - 'fn allow() {}'
+  - 'const NAME: &str = "#[allow(dead_code)]";'
+invalid:
+  - '#[allow(dead_code)] fn unused() {}'
+  - '#![allow(clippy::all)]'
+  - '#[expect(clippy::too_many_arguments)] fn wide() {}'
+  - '#[cfg_attr(test, allow(unused))] fn quiet() {}'
