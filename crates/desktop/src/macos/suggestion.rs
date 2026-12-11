@@ -1,4 +1,4 @@
-use carry_agent::{Plan, Proposal, Question};
+use carry_agent::{Applied, Change, Outcome, Plan, Proposal, Question};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
@@ -25,6 +25,7 @@ pub(super) enum Tone {
 
 pub(super) struct Card {
     pub(super) title: String,
+    pub(super) items: Vec<String>,
     pub(super) lines: Vec<String>,
     pub(super) badge: String,
     pub(super) tone: Tone,
@@ -36,9 +37,43 @@ pub(super) enum Pick {
     Alternative,
 }
 
-const WIDTH: f64 = 380.;
-const TITLE_CHARS: usize = 40;
-const LINE_CHARS: usize = 58;
+const WIDTH: f64 = 420.;
+const TITLE_CHARS: usize = 44;
+const LINE_CHARS: usize = 64;
+const TITLE_ROWS: usize = 2;
+
+fn wrap(text: &str, limit: usize, rows: usize) -> Vec<String> {
+    let mut wrapped: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match wrapped.last_mut() {
+            Some(row) if row.chars().count() + 1 + word.chars().count() <= limit => {
+                row.push(' ');
+                row.push_str(word);
+            }
+            _ => wrapped.push(word.to_owned()),
+        }
+    }
+    if wrapped.len() > rows {
+        let rest = wrapped.split_off(rows - 1).join(" ");
+        wrapped.push(clip(&rest, limit));
+    }
+    wrapped
+}
+
+fn listed(change: &Change) -> String {
+    format!("{} · {}", change.app, change.summary)
+}
+
+fn applied_line<E: std::fmt::Display>(change: &Change, applied: &Applied<E>) -> String {
+    let item = listed(change);
+    match applied {
+        Applied::Outcome(Outcome::Verified) => format!("✓ {item}"),
+        Applied::Outcome(Outcome::ContextChanged) => format!("✗ {item}: changed, nothing done"),
+        Applied::Outcome(Outcome::Unverified) => format!("! {item}: not confirmed, check it"),
+        Applied::Failed(error) => format!("✗ {item}: {error}"),
+        Applied::Skipped => format!("– {item}: not attempted"),
+    }
+}
 
 fn clip(text: &str, limit: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -68,6 +103,7 @@ impl Card {
         lines.push(keys);
         Self {
             title: plan.action.title(),
+            items: plan.changes.iter().map(listed).collect(),
             lines,
             badge: "Tab ⇥".into(),
             tone: Tone::Offer,
@@ -77,6 +113,7 @@ impl Card {
     pub(super) fn ask(question: &Question) -> Self {
         Self {
             title: question.question.clone(),
+            items: Vec::new(),
             lines: question
                 .options
                 .iter()
@@ -88,9 +125,41 @@ impl Card {
         }
     }
 
+    pub(super) fn applied<E: std::fmt::Display>(
+        changes: &[Change],
+        applied: &[Applied<E>],
+    ) -> Self {
+        let verified = applied
+            .iter()
+            .all(|result| matches!(result, Applied::Outcome(Outcome::Verified)));
+        let failed = changes
+            .iter()
+            .zip(applied)
+            .find(|(_, result)| !matches!(result, Applied::Outcome(Outcome::Verified)));
+        let title = match (verified, failed, changes.len()) {
+            (true, _, 1) => "Verified in the app".to_owned(),
+            (true, _, 2) => "Both changes verified".to_owned(),
+            (true, _, n) => format!("All {n} changes verified"),
+            (false, Some((change, _)), _) => format!("Stopped at the {} change", change.app),
+            (false, None, _) => "Check the result in the app".to_owned(),
+        };
+        Self {
+            title,
+            items: changes
+                .iter()
+                .zip(applied)
+                .map(|(change, result)| applied_line(change, result))
+                .collect(),
+            lines: Vec::new(),
+            badge: if verified { "✓" } else { "!" }.into(),
+            tone: if verified { Tone::Done } else { Tone::Problem },
+        }
+    }
+
     pub(super) fn receipt(message: &str, verified: bool) -> Self {
         Self {
             title: message.into(),
+            items: Vec::new(),
             lines: Vec::new(),
             badge: if verified { "✓" } else { "!" }.into(),
             tone: if verified { Tone::Done } else { Tone::Problem },
@@ -117,8 +186,107 @@ fn label(
     view.addSubview(&label);
 }
 
+pub(super) struct Area {
+    pub(super) x: f64,
+    pub(super) y: f64,
+    pub(super) width: f64,
+    pub(super) height: f64,
+}
+
+fn overlay(area: &Area, mtm: MainThreadMarker) -> Retained<NSPanel> {
+    let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
+    let origin = NSPoint::new(area.x, screen - area.y - area.height);
+    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+        NSPanel::alloc(mtm),
+        NSRect::new(origin, NSSize::new(area.width, area.height)),
+        NSWindowStyleMask::NonactivatingPanel,
+        NSBackingStoreType::Buffered,
+        false,
+    );
+    panel.setLevel(NSFloatingWindowLevel);
+    panel.setHidesOnDeactivate(false);
+    panel.setIgnoresMouseEvents(true);
+    panel.setOpaque(false);
+    panel.setBackgroundColor(Some(&NSColor::clearColor()));
+    panel.contentView().unwrap().setWantsLayer(true);
+    panel
+}
+
+pub(super) fn ghost(
+    cell: &Area,
+    value: &str,
+    chip: &[String],
+    mtm: MainThreadMarker,
+) -> Vec<Retained<NSPanel>> {
+    let indigo = rgb(79. / 255., 70. / 255., 229. / 255.);
+    let tint = NSColor::colorWithSRGBRed_green_blue_alpha(238. / 255., 240. / 255., 1., 0.94);
+    let ghost = overlay(cell, mtm);
+    let view = ghost.contentView().unwrap();
+    let layer: Retained<objc2_quartz_core::CALayer> = view.layer().unwrap();
+    layer.setBackgroundColor(Some(&tint.CGColor()));
+    layer.setBorderWidth(2.);
+    layer.setBorderColor(Some(&indigo.CGColor()));
+    let size = (cell.height * 0.34).clamp(11., 24.);
+    label(
+        &view,
+        value,
+        NSRect::new(
+            NSPoint::new(8., (cell.height - size * 1.3) / 2.),
+            NSSize::new(cell.width - 12., size * 1.3),
+        ),
+        size,
+        &indigo,
+        mtm,
+    );
+    ghost.orderFrontRegardless();
+    let width = chip
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as f64
+        * 6.6
+        + 24.;
+    let height = 12. + 17. * chip.len() as f64;
+    let area = Area {
+        x: cell.x,
+        y: cell.y + cell.height + 6.,
+        width: width.max(cell.width),
+        height,
+    };
+    let note = overlay(&area, mtm);
+    note.setHasShadow(true);
+    let view = note.contentView().unwrap();
+    let layer: Retained<objc2_quartz_core::CALayer> = view.layer().unwrap();
+    layer.setCornerRadius(8.);
+    let dark = NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.1, 0.14, 0.96);
+    layer.setBackgroundColor(Some(&dark.CGColor()));
+    let muted = rgb(0.78, 0.8, 0.86);
+    for (i, line) in chip.iter().enumerate() {
+        let color = if i == 0 {
+            NSColor::whiteColor()
+        } else {
+            muted.clone()
+        };
+        label(
+            &view,
+            line,
+            NSRect::new(
+                NSPoint::new(12., height - 6. - 17. * (i + 1) as f64),
+                NSSize::new(area.width - 18., 16.),
+            ),
+            11.5,
+            &color,
+            mtm,
+        );
+    }
+    note.orderFrontRegardless();
+    vec![ghost, note]
+}
+
 fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPanel> {
-    let height = 46. + 18. * card.lines.len() as f64;
+    let title = wrap(&card.title, TITLE_CHARS, TITLE_ROWS);
+    let rows = title.len().max(1) - 1 + card.items.len() + card.lines.len();
+    let height = 46. + 18. * rows as f64;
     let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
     let origin = NSPoint::new(anchor.x - WIDTH / 2., screen - anchor.y - height);
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
@@ -156,14 +324,19 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
         &accent,
         mtm,
     );
-    label(
-        &view,
-        &clip(&card.title, TITLE_CHARS),
-        NSRect::new(NSPoint::new(41., top), NSSize::new(WIDTH - 110., 20.)),
-        14.,
-        &NSColor::whiteColor(),
-        mtm,
-    );
+    for (i, row) in title.iter().enumerate() {
+        label(
+            &view,
+            row,
+            NSRect::new(
+                NSPoint::new(41., top - 18. * i as f64),
+                NSSize::new(WIDTH - 110., 20.),
+            ),
+            14.,
+            &NSColor::whiteColor(),
+            mtm,
+        );
+    }
     label(
         &view,
         &card.badge,
@@ -172,14 +345,23 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
         &accent,
         mtm,
     );
-    for (i, line) in card.lines.iter().enumerate() {
-        let y = top - 20. - 18. * i as f64;
+    let bright = rgb(0.88, 0.9, 0.95);
+    let first = top - 20. - 18. * (title.len().max(1) - 1) as f64;
+    let rows = card
+        .items
+        .iter()
+        .map(|item| (item, &bright))
+        .chain(card.lines.iter().map(|line| (line, &muted)));
+    for (i, (text, color)) in rows.enumerate() {
         label(
             &view,
-            &clip(line, LINE_CHARS),
-            NSRect::new(NSPoint::new(41., y), NSSize::new(WIDTH - 56., 17.)),
+            &clip(text, LINE_CHARS),
+            NSRect::new(
+                NSPoint::new(41., first - 18. * i as f64),
+                NSSize::new(WIDTH - 56., 17.),
+            ),
             12.,
-            &muted,
+            color,
             mtm,
         );
     }
@@ -189,6 +371,13 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
 
 fn tick(seconds: f64) {
     NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(seconds));
+}
+
+pub(super) fn linger(panels: Vec<Retained<NSPanel>>, seconds: f64) {
+    tick(seconds);
+    for panel in &panels {
+        panel.orderOut(None);
+    }
 }
 
 pub(super) fn show(anchor: NSPoint, card: &Card, seconds: f64, mtm: MainThreadMarker) {
@@ -211,12 +400,19 @@ pub(super) fn accept(
     alternative: bool,
     mtm: MainThreadMarker,
 ) -> Result<Option<Pick>, Box<dyn Error>> {
+    hold(app_id, vec![panel(anchor, card, mtm)], alternative)
+}
+
+pub(super) fn hold(
+    app_id: &str,
+    panels: Vec<Retained<NSPanel>>,
+    alternative: bool,
+) -> Result<Option<Pick>, Box<dyn Error>> {
     let accepted: Cell<Option<Option<Pick>>> = Cell::new(None);
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate
         | CGEventFlags::CGEventFlagShift;
-    let panel = panel(anchor, card, mtm);
     let result = CGEventTap::with_enabled(
         CGEventTapLocation::Session,
         CGEventTapPlacement::HeadInsertEventTap,
@@ -265,7 +461,9 @@ pub(super) fn accept(
             None
         },
     );
-    panel.orderOut(None);
+    for panel in &panels {
+        panel.orderOut(None);
+    }
     result.map_err(|_| "Allow Accessibility for Carry to handle Tab".into())
 }
 
@@ -277,8 +475,33 @@ pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
         Proposal::Ask(question) => show(anchor, &Card::ask(question), 6., mtm),
         Proposal::Offer(plan) => {
             show(anchor, &Card::offer(plan), 6., mtm);
-            let done = format!("Done: {}", plan.action.title());
-            show(anchor, &Card::receipt(&done, true), 2.5, mtm);
+            if let Some((change, also)) = plan.in_place() {
+                let cell = Area {
+                    x: anchor.x - 119.,
+                    y: anchor.y,
+                    width: 238.,
+                    height: 55.,
+                };
+                let mut chip = vec!["Tab accept · Esc dismiss".to_owned()];
+                chip.extend(
+                    also.iter()
+                        .map(|other| format!("+ also: {} in {}", other.summary, other.app)),
+                );
+                chip.push(format!("like {} past runs", plan.runs));
+                let value = change.value.clone().unwrap_or_default();
+                linger(ghost(&cell, &value, &chip, mtm), 6.);
+            }
+            let receipt = if plan.changes.is_empty() {
+                Card::receipt(&format!("Done: {}", plan.action.title()), true)
+            } else {
+                let verified: Vec<Applied<String>> = plan
+                    .changes
+                    .iter()
+                    .map(|_| Applied::Outcome(Outcome::Verified))
+                    .collect();
+                Card::applied(&plan.changes, &verified)
+            };
+            show(anchor, &receipt, 2.5, mtm);
         }
     }
 }

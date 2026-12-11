@@ -1,0 +1,23 @@
+{
+  "expected": {
+    "kind": "offer",
+    "action": {
+      "branch": "route",
+      "item": "P-104",
+      "destination": "Vendor review"
+    },
+    "reason": "Northstar Print is a new vendor, like P-103",
+    "runs": 2,
+    "changes": [
+      {
+        "app": "Numbers",
+        "summary": "Set P-104's queue to Vendor review",
+        "value": "Vendor review"
+      },
+      {
+        "app": "Finder",
+        "summary": "Move P-104.txt to Vendor review"
+      }
+    ]
+  }
+}

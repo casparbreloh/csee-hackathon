@@ -1,12 +1,14 @@
 mod credentials;
 mod decision;
+mod execute;
 mod langfuse;
 mod plan;
 mod trace;
 
 pub use credentials::{openai_client, project_openai_config};
+pub use execute::Applied;
 pub use langfuse::{ExportError, Langfuse};
-pub use plan::{Action, Plan, Proposal, Question};
+pub use plan::{Action, Change, Plan, Proposal, Question};
 pub use trace::Trace;
 use trace::Usage;
 
@@ -60,7 +62,7 @@ impl Decision {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Offer {
     request: Request,
     destination: String,
@@ -104,6 +106,7 @@ impl Offer {
             reason: self.reason.clone(),
             runs: self.runs,
             alternative: None,
+            changes: Vec::new(),
         }
     }
 

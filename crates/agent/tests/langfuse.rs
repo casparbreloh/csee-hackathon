@@ -5,10 +5,13 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use carry_agent::{Decision, ExportError, Langfuse, Trace};
+use carry_agent::{
+    Applied, Decision, ExportError, Langfuse, Outcome, PurchaseDesk, Request, Trace,
+};
 use rig_core::providers::openai::OpenAIConfig;
 use rig_http::test_utils::RecordingHttpClient;
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
 async fn collector(router: Router) -> Langfuse {
@@ -132,6 +135,84 @@ async fn partial_writes_fail_without_retry() {
         collector(router).await.export(&trace, None, &[]).await,
         Err(ExportError::Rejected("scores", StatusCode::MULTI_STATUS))
     ));
+}
+
+struct Desk {
+    queue: String,
+    readable: bool,
+}
+
+impl PurchaseDesk for Desk {
+    type Error = String;
+
+    fn move_if_current(&mut self, expected: &Request, destination: &str) -> Result<bool, String> {
+        let current = self.queue == expected.queue;
+        if current {
+            self.queue = destination.into();
+        }
+        Ok(current)
+    }
+
+    fn read_request(&mut self, id: &str) -> Result<Option<Request>, String> {
+        Ok(self.readable.then(|| Request {
+            id: id.into(),
+            queue: self.queue.clone(),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_confirmed_fails_verification_for_the_whole_offer() {
+    let reply = support::response(json!({"kind":"offer","source_id":"P-103"}));
+    let client = OpenAIConfig::new("test").connect(RecordingHttpClient::new(reply.to_string()));
+    let (result, mut trace) = Trace::decide(&client, "test-model", &support::context()).await;
+    let Ok(Decision::Offer(offer)) = result else {
+        panic!("expected an offer");
+    };
+    let mut numbers = Desk {
+        queue: "Intake".into(),
+        readable: true,
+    };
+    let mut finder = Desk {
+        queue: "Intake".into(),
+        readable: false,
+    };
+    assert_eq!(
+        trace.accept_each(offer, &mut [&mut numbers, &mut finder]),
+        [
+            Applied::Outcome(Outcome::Verified),
+            Applied::Outcome(Outcome::Unverified)
+        ]
+    );
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let scores = received.clone();
+    let router = Router::new()
+        .route(
+            "/api/public/otel/v1/traces",
+            post(|| async { Json(json!({})) }),
+        )
+        .route(
+            "/api/public/scores",
+            post(move |Json(batch): Json<Vec<Value>>| async move {
+                scores.lock().unwrap().extend(batch);
+                StatusCode::ACCEPTED
+            }),
+        );
+    collector(router)
+        .await
+        .export(&trace, None, &[])
+        .await
+        .unwrap();
+    let scores = received.lock().unwrap();
+    let score = |name: &str| {
+        scores
+            .iter()
+            .find(|s| s["name"] == name)
+            .map(|s| s["value"].clone())
+    };
+    assert_eq!(score("accepted"), Some(json!(1.0)));
+    assert_eq!(score("verified_completion"), Some(json!(0.0)));
+    assert_eq!(score("context_changed"), Some(json!(0.0)));
 }
 
 #[test]
