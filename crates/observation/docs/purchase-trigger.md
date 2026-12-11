@@ -1,0 +1,19 @@
+# Numbers → Finder purchase trigger
+
+- Observation emits one decision when a Numbers request is followed directly by a new matching Finder selection within 30 seconds. The first readable selection in Finder establishes the baseline without triggering. The decision gives both observation IDs; it does not call the agent, edit the sheet or move the file.
+- Finder selections are `empty` (Accessibility confirms zero selected rows), `selected` (one identified file), or `unknown` (unavailable, ambiguous, or unsupported). Unknown clears the baseline; the next readable selection only establishes a new one.
+- The opt-in capture mode samples only the named demo windows every 250 ms, without tracking global keys or ordinary editable field values. It reads a single text selection from the English Numbers selection summary and a single selected row's filename from Finder List view. Unknown layouts yield no selection. Pause briefly after selecting so the sampler can observe it.
+- Replay fixtures are trimmed and de-identified versions of the live sequences. Run `cargo test --locked -p carry-observation --test purchase_trigger_scenarios`.
+
+## Live check
+
+1. Open [Carry Observation Requests.csv](../tests/fixtures/purchase/demo/Carry%20Observation%20Requests.csv) in Numbers and the [Carry Observation Intake](../tests/fixtures/purchase/demo/Carry%20Observation%20Intake) folder in Finder. Use List view (⌘2).
+2. Run from the repository root:
+
+   ```sh
+   cargo run --locked -p carry-observation --example capture -- --purchase-selections --duration-seconds 90 \
+     | cargo run --locked -p carry-observation --example purchase_trigger
+   ```
+
+3. Select `P-105.txt` in Finder. Select Numbers cell A2 (`P-104`), switch directly to Finder, wait a second, then select `P-104.txt`. Expect one JSON line in the terminal.
+4. Repeat from Numbers A2 but select `P-105.txt` in Finder. Expect no new output. If nothing is printed for the match, run just the capture command (before `|`) and inspect `selection_changed` entries. The inspector runs a separate, general capture and doesn’t show these decisions.

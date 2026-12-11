@@ -114,6 +114,11 @@ impl CaptureSession {
                 }
                 self.context.element = element.clone();
             }
+            Change::SelectionChanged { app, .. } => {
+                if !self.can_observe(app) {
+                    return None;
+                }
+            }
             Change::AccessibilityUnavailable { app, reason } => {
                 if self.context.app.as_ref() != Some(app) {
                     return None;
