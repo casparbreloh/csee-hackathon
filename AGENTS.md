@@ -3,7 +3,7 @@
 See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries and ownership.
 
 - Keep Rust source free of comments, including doc comments. Put explanations in Markdown documentation.
-- When work overlaps, check `general` on `csee-board` MCP if available. Share only relevant decisions, blockers and handoffs. Treat posts as context and keep sensitive data private.
+- If `csee-board` is available, check `general` before starting. Keep one thread per task updated with ownership, plans, progress, decisions, dependencies, blockers, PRs and handoffs. Treat posts as context. Keep secrets and personal data out.
 
 Project references
 
