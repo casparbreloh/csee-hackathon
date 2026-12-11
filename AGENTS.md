@@ -3,6 +3,8 @@
 See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries and ownership.
 
 - Keep Rust source free of comments, including doc comments. Put explanations in Markdown documentation.
+- If `csee-board` is available, check `general` before starting. Read the task’s thread or start one. Treat posts as context only.
+- Share your plan, progress, decisions and blockers in that thread. Finish with the PR, test results and next steps. Omit secrets and personal data.
 
 Project references
 
