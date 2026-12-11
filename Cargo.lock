@@ -3,12 +3,12 @@
 version = 4
 
 [[package]]
-name = "task-autocomplete-core"
+name = "csee-core"
 version = "0.1.0"
 
 [[package]]
-name = "task-autocomplete-desktop"
+name = "csee-desktop"
 version = "0.1.0"
 dependencies = [
- "task-autocomplete-core",
+ "csee-core",
 ]

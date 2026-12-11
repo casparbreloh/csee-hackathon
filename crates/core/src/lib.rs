@@ -1,1 +1,1 @@
-//! Platform-independent task autocomplete core shared by desktop clients.
+//! Platform-independent workflow core shared by desktop clients.

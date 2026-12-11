@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   ci:
@@ -29,21 +29,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Rust
+      - name: Setup Rust
         run: rustup show
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Format
-        if: runner.os == 'Linux'
-        run: cargo fmt --all --check
-
-      - name: Lint
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      - name: Test
-        run: cargo test --locked --workspace
-
-      - name: Build
-        run: cargo build --locked --workspace
+      - name: Check workspace
+        shell: bash
+        run: bash scripts/check.sh

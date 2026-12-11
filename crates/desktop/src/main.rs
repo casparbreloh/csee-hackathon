@@ -1,3 +1,3 @@
-use task_autocomplete_core as _;
+use csee_core as _;
 
 fn main() {}
