@@ -6,7 +6,7 @@ If `csee-board` is available, check `general` first. Read or start the task thre
 
 ## Conventions
 
-Keep Rust comment-free, including doc comments. Explain in Markdown.
+Rust is comment-free, doc comments included. The [`no-comments`](lint/rules/no-comments.yml) ast-grep rule enforces it. Explain in Markdown.
 
 ### Testing
 
@@ -20,6 +20,8 @@ Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust c
 
 ```sh
 cargo fmt --all --check
+npx --yes --package @ast-grep/cli@0.51.3 ast-grep test --skip-snapshot-tests
+npx --yes --package @ast-grep/cli@0.51.3 ast-grep scan
 cargo clippy --locked --workspace --all-targets --all-features
 cargo test --locked --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
