@@ -1,0 +1,27 @@
+# Capture internals
+
+## Pipeline
+
+- Swift observes app activation and Accessibility focus changes, reads an initial snapshot, and listens for value changes where supported. No screenshots, UI-tree traversal or keyboard hooks.
+- Native transport parses NDJSON with a 1 MiB event limit. Malformed events and helper failures terminate the stream explicitly.
+- `CaptureSession` normalizes events and owns current `Context`, clearing stale focus after app/window changes, permission loss or unavailable data. Background focus events are ignored.
+- `MacosCapture` exposes a pull-based stream and `context()`, without an unbounded history buffer. Drop stops/reaps the helper; parent exit also stops it.
+
+## Event contract
+
+- Schema version 1 includes session/event IDs, delivery sequence, source (`live_macos`), observed/captured Unix milliseconds and a typed change.
+- Sequence defines delivery order; wall clocks may move backwards. Missing titles, labels, bundle IDs and values are not inferred.
+- Ordinary editable values are retained; secure text-field values are never requested. Protect redirected recordings: output is local, unredacted and unencrypted.
+
+## Development and limitations
+
+- Omit `--duration-seconds` to stream until Ctrl-C; `--max-events N` limits output. Permission checks do not prompt unless `--request-permission` is supplied.
+- Accessibility support varies by app. Unsupported subscriptions are reported and retried on app activation; there is no polling fallback.
+- The build compiles a Swift helper into Cargo's output directory. Distribution and macOS cross-compilation are not covered. Non-macOS platforms support processing tests, not live capture.
+- Historical import/replay, inferred signals and inspector UI remain separate slices.
+
+## Live verification
+
+- Switch between two apps and focus an ordinary text field containing fictional text; expect app/window/element events and its value where exposed.
+- Deny Accessibility access: expect permission-required status and continued app observation. Grant access and restart: expect focus events.
+- [Acceptance scenarios](../tests/capture_scenarios.rs) exercise processing, not OS delivery or permission prompts. Unit tests cover parsing, context clearing, stale events and source failure/cleanup.
