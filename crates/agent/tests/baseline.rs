@@ -57,6 +57,7 @@ async fn unsupported_and_missing_examples_cannot_authorize_an_offer() {
 #[tokio::test]
 async fn malformed_and_incomplete_model_answers_are_errors() {
     for invalid in [
+        json!({"kind":"ask","options":["Yes", "No"]}),
         json!({"kind":"offer"}),
         json!({"kind":"offer","source_id":-1}),
         json!({"kind":"offer","source_id":"P-103","id":"P-999","destination":"Approved"}),
@@ -85,24 +86,46 @@ async fn ask_and_wait_are_distinct_ui_decisions() {
         decision(&context, json!({"kind":"wait"})).await,
         Decision::Wait
     ));
-    let ask = json!({"kind":"ask","question":" Is this a new vendor? ","options":["Yes", " ", "No", "Unsure", "Later"]});
-    assert_eq!(
-        serde_json::to_value(decision(&context, ask).await).unwrap(),
-        json!({"kind":"ask","question":"Is this a new vendor?","options":["Yes", "No", "Unsure"]})
-    );
-    let bare = json!({"kind":"ask","question":"Is this a new vendor?","options":[]});
-    assert_eq!(
-        serde_json::to_value(decision(&context, bare).await).unwrap(),
-        json!({"kind":"ask","question":"Is this a new vendor?"})
-    );
-    assert!(matches!(
-        decision(
-            &context,
-            json!({"kind":"ask","question":"  ","options":["Yes"]})
-        )
-        .await,
-        Decision::Wait
-    ));
+    for (options, expected) in [
+        (vec!["mW", "MW"], vec!["mW", "MW"]),
+        (
+            vec![" A.txt", "a.txt ", " New  file "],
+            vec!["A.txt", "a.txt", "New  file"],
+        ),
+    ] {
+        let ask = json!({"kind":"ask","question":" Which label? ","options":options});
+        assert_eq!(
+            serde_json::to_value(decision(&context, ask).await).unwrap(),
+            json!({"kind":"ask","question":"Which label?","options":expected})
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_questions_do_not_interrupt() {
+    let context = context();
+    let question = "Is this a new vendor?";
+    for (question, options) in [
+        ("  ", vec!["Yes", "No"]),
+        ("\u{200b}", vec!["Yes", "No"]),
+        (question, vec![]),
+        (question, vec!["Yes"]),
+        (question, vec!["Yes", " ", "No"]),
+        (question, vec!["Yes", "\u{200d}\u{2060}\u{feff}"]),
+        (question, vec!["Yes", "Yes"]),
+        (question, vec!["Yes", "Ye\u{200b}s"]),
+        (question, vec!["Yes", "\u{2800}"]),
+        (question, vec!["Yes", "No", " Yes "]),
+        (question, vec!["New vendor", "New \t\u{a0}vendor"]),
+        (question, vec!["Yes", "No", "Unsure", "Later"]),
+    ] {
+        let ask = json!({"kind":"ask","question":question,"options":options});
+        let reply = decision(&context, ask).await;
+        assert!(
+            matches!(reply, Decision::Wait),
+            "{question:?} {options:?} → {reply:?}"
+        );
+    }
 }
 
 #[tokio::test]

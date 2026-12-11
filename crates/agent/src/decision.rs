@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use carry_observation::Activity;
+use icu_properties::{CodePointSetData, props::DefaultIgnorableCodePoint};
 use rig_core::{
     completion::{CompletionRequest, message::StopReason},
     providers::openai::OpenAI,
@@ -85,6 +86,27 @@ enum Choice {
     },
 }
 
+fn valid_question(question: &str, options: &[String]) -> bool {
+    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    let key = |text: &str| {
+        text.chars()
+            .filter(|&c| {
+                !ignorable.contains(c) && c != '\u{2800}' && (!c.is_control() || c.is_whitespace())
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut seen = HashSet::new();
+    (2..=3).contains(&options.len())
+        && !key(question).is_empty()
+        && options.iter().all(|option| {
+            let option = key(option);
+            !option.is_empty() && seen.insert(option)
+        })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DecisionError {
     #[error(transparent)]
@@ -121,15 +143,12 @@ pub(crate) async fn decide_inner(
     let answer: Answer = serde_json::from_str(&reply.text())?;
     Ok(match answer.decision {
         Choice::Wait => Decision::Wait,
-        Choice::Ask { question, options } if !question.trim().is_empty() => {
+        Choice::Ask { question, options } if valid_question(&question, &options) => {
             Decision::Ask(Question {
                 question: question.trim().to_owned(),
                 options: options
                     .iter()
-                    .map(|option| option.trim())
-                    .filter(|option| !option.is_empty())
-                    .take(3)
-                    .map(str::to_owned)
+                    .map(|option| option.trim().to_owned())
                     .collect(),
             })
         }
