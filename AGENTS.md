@@ -36,6 +36,13 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-de
 
 Show the evidence in the PR with the [template](.github/pull_request_template.md). Reviewers read artifacts first and code second.
 
+## Shipping
+
+- Open a ready PR into `main` with the template filled in. The [factory](.github/factory/README.md) merges it when CI passes on Linux and macOS, the branch is up to date with `main`, and the PR touches no review path and edits no existing test. Otherwise its comment says what is missing.
+- When the factory reports the branch behind `main`, rebase and push. When CI fails, fix the cause.
+- Never merge, approve or relabel PRs, and never edit a review path to avoid review.
+- Keep each PR to one theme. Add tests in new files or append them, and put review-path changes in their own PR, so the rest merges on its own.
+
 ## References
 
 - [Marble brief and traces](https://github.com/marble-company/make-it-hackathon)

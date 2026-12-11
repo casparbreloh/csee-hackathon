@@ -50,6 +50,9 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --all-features --no-deps
 
+      - name: Factory scenarios
+        run: python3 .github/factory/test_factory.py
+
   macos:
     name: macOS
     runs-on: macos-latest
