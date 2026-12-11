@@ -8,10 +8,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(test)]
-#[path = "app_tests.rs"]
-mod tests;
-
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
 pub struct MacosCapture {

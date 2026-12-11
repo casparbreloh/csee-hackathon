@@ -1,0 +1,13 @@
+id: no-unit-tests
+valid:
+  - '#[cfg(target_os = "macos")] mod platform;'
+  - '#[path = "test_support.rs"] mod support;'
+  - 'const NAME: &str = "#[test]";'
+  - 'pub fn test() {}'
+  - '#[derive(Debug)] struct Tested;'
+invalid:
+  - '#[test] fn one_is_one() {}'
+  - '#[cfg(test)] mod tests {}'
+  - '#[tokio::test] async fn waits() {}'
+  - '#[cfg(all(test, unix))] fn unix_only() {}'
+  - '#![cfg(test)]'

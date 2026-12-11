@@ -11,7 +11,7 @@ Rust is comment-free, doc comments included. The [`no-comments`](lint/rules/no-c
 ### Testing
 
 - **Use TDD for features and fixes.** Write or extend a scenario first. Confirm it fails for the expected reason. Make the smallest change that passes, then refactor while keeping tests green.
-- **No unit tests.** Test observable behavior through public boundaries. Prefer integration tests. Put Rust scenarios in `tests/`. Reserve E2E for critical workflows. Preserve coverage when migrating legacy tests.
+- **No unit tests.** The [`no-unit-tests`](lint/rules/no-unit-tests.yml) ast-grep rule rejects test attributes under `src/`; its ignores list may only shrink. Test observable behavior through public boundaries. Prefer integration tests. Put Rust scenarios in `tests/`. Reserve E2E for critical workflows. Preserve coverage when migrating legacy tests.
 - Each case must catch a distinct failure. Keep tests isolated, deterministic and offline. Use fictional data and bounded waits.
 
 ## Verification
