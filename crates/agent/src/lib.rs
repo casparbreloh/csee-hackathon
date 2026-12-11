@@ -109,17 +109,4 @@ impl Offer {
             changes: Vec::new(),
         }
     }
-
-    pub fn accept<D: PurchaseDesk>(self, desk: &mut D) -> Result<Outcome, D::Error> {
-        if !desk.move_if_current(&self.request, &self.destination)? {
-            return Ok(Outcome::ContextChanged);
-        }
-        let verified = matches!(desk.read_request(&self.request.id),
-            Ok(Some(row)) if row.id == self.request.id && row.queue == self.destination);
-        Ok(if verified {
-            Outcome::Verified
-        } else {
-            Outcome::Unverified
-        })
-    }
 }

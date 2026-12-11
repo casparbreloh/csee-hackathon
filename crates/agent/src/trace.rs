@@ -1,6 +1,6 @@
 use crate::{
-    Context, Decision, DecisionError, ExportError, Langfuse, Offer, OpenAI, Outcome, PurchaseDesk,
-    decision,
+    Context, Decision, DecisionError, ExportError, Langfuse, OpenAI, Outcome, decision,
+    execute::Effect,
 };
 use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
@@ -34,6 +34,7 @@ pub(crate) struct Execution {
     pub start: SystemTime,
     pub duration: Duration,
     pub outcome: Option<Outcome>,
+    pub effects: Vec<Effect>,
 }
 
 impl Trace {
@@ -95,21 +96,5 @@ impl Trace {
 
     pub fn dismiss(&mut self) {
         self.feedback = Feedback::Dismissed;
-    }
-
-    pub fn accept<D: PurchaseDesk>(
-        &mut self,
-        offer: Offer,
-        desk: &mut D,
-    ) -> Result<Outcome, D::Error> {
-        let start = SystemTime::now();
-        let timer = Instant::now();
-        let result = offer.accept(desk);
-        self.feedback = Feedback::Accepted(Execution {
-            start,
-            duration: timer.elapsed(),
-            outcome: result.as_ref().ok().copied(),
-        });
-        result
     }
 }

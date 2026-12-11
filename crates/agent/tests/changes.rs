@@ -1,8 +1,6 @@
-use carry_agent::{
-    Applied, Context, Decision, Offer, Outcome, Proposal, PurchaseDesk, Request, decide,
-};
-use rig_core::providers::openai::OpenAIConfig;
-use rig_http::test_utils::RecordingHttpClient;
+mod support;
+
+use carry_agent::{Applied, Decision, Offer, Outcome, Proposal, PurchaseDesk, Request};
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
 
@@ -65,15 +63,8 @@ impl PurchaseDesk for Desk {
 }
 
 async fn offer() -> Offer {
-    let context: Context = serde_json::from_str(include_str!("fixtures/purchase.json")).unwrap();
     let choice = json!({"kind": "offer", "source_id": "P-103"});
-    let response = json!({
-        "id": "resp_test", "model": "gpt-5.2", "status": "completed",
-        "output": [{"type":"message", "id":"msg_test", "role":"assistant", "status":"completed",
-            "content":[{"type":"output_text","text":json!({"decision":choice}).to_string(),"annotations":[]}]}]
-    });
-    let client = OpenAIConfig::new("test").connect(RecordingHttpClient::new(response.to_string()));
-    match decide(&client, "gpt-5.2", &context).await.unwrap() {
+    match support::decision(&support::context(), choice).await {
         Decision::Offer(offer) => offer,
         other => panic!("expected an offer, got {other:?}"),
     }
@@ -119,7 +110,13 @@ async fn each_change_is_made_in_order_and_verified_by_its_own_read() {
     );
     assert_eq!(
         calls,
-        ["Numbers move", "Numbers read", "Finder move", "Finder read"]
+        [
+            "Numbers move",
+            "Numbers read",
+            "Finder move",
+            "Finder read",
+            "Numbers read"
+        ]
     );
 }
 
@@ -135,7 +132,11 @@ async fn a_changed_first_item_stops_before_the_second_app_is_touched() {
 
 #[tokio::test]
 async fn an_unconfirmed_change_is_reported_against_its_own_app() {
-    let (applied, _) = run(Behaviour::Works, Behaviour::Unreadable).await;
+    let (applied, calls) = run(Behaviour::Works, Behaviour::Unreadable).await;
+    assert_eq!(
+        calls,
+        ["Numbers move", "Numbers read", "Finder move", "Finder read"]
+    );
     assert_eq!(
         applied,
         [
@@ -153,7 +154,8 @@ async fn an_unconfirmed_change_is_reported_against_its_own_app() {
 
 #[tokio::test]
 async fn an_adapter_error_is_kept_with_the_change_that_failed() {
-    let (applied, _) = run(Behaviour::Works, Behaviour::Broken).await;
+    let (applied, calls) = run(Behaviour::Works, Behaviour::Broken).await;
+    assert_eq!(calls, ["Numbers move", "Numbers read", "Finder move"]);
     assert_eq!(
         applied,
         [

@@ -8,6 +8,8 @@ Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each ex
 
 A confirmed move requires an exact match on both ID and queue from a fresh read. A stale selection stops before the move. A missing, failed or mismatched read after a move means `Unverified`. Never automatically repeat a move to fix missing evidence.
 
+For multiple desks, the first move or read that fails to verify stops later moves. If every desk initially verifies, Carry reads each earlier desk once more in order. The last desk already has a fresh read. A failed confirmation marks only that desk `Unverified`. These sequential checks cannot guarantee an atomic snapshot across apps.
+
 ## Run the evaluation
 
 From the repository root, run the offline suite with no credentials. It exercises the schema, decision guards, simulated desk, scoring and a loopback Langfuse receiver.
@@ -44,6 +46,8 @@ The desktop and replay example export after the interaction. An export failure l
 
 - `decision_correct` counts errors as failures. `wrong_offer` measures incorrect offers among offers. `unwanted_interruption` counts both questions and offers on quiet cases.
 - `accepted` records a pick or dismissal. `verified_completion` and `context_changed` apply to accepted offers. `outcome_correct` compares the actual outcome to the expected one on simulated accepts.
+- `verified_completion` is 1 only when at least one effect ran and all effects verified. An empty acceptance reports `no_effects`.
+- The `move-and-verify` tool span records `move_if_current_calls` and `read_request_calls`, including failures and confirmations. Each method’s `_ms` field sums elapsed milliseconds and is absent for zero calls. The ordered `effects` metadata repeats these fields per desk, with zero calls for skipped desks.
 - `latency_ms` measures successful model decisions before interaction or export. Generation spans include model and available token counts.
 
 The [OTLP exporter](https://langfuse.com/integrations/native/opentelemetry) sends counts, decision kind, destination index, timings, model usage, outcome and static evaluation labels. [Scores](https://langfuse.com/docs/evaluation/evaluation-methods/scores-via-sdk) link by trace ID. Raw activities, request IDs, queue names, questions and credentials stay out of telemetry. OpenAI still receives the decision context. Use fictional data.

@@ -1,4 +1,8 @@
-use crate::{Outcome, Trace, trace::Feedback};
+use crate::{
+    Outcome, Trace,
+    execute::{Effect, Timing},
+    trace::Feedback,
+};
 use reqwest::{Client, StatusCode, Url, redirect};
 use serde_json::{Value, json};
 use std::{
@@ -166,6 +170,32 @@ fn nanos(time: SystemTime) -> String {
         .to_string()
 }
 
+fn add_timings(attrs: &mut Vec<Value>, effects: &[Effect]) {
+    let mut rows = vec![json!({}); effects.len()];
+    let mut record = |name: &str, select: fn(&Effect) -> &Timing| {
+        let mut calls = 0;
+        let mut elapsed = Duration::ZERO;
+        for (row, timing) in rows.iter_mut().zip(effects.iter().map(select)) {
+            row[format!("{name}_calls")] = json!(timing.calls);
+            if timing.calls > 0 {
+                row[format!("{name}_ms")] = json!(timing.elapsed.as_secs_f64() * 1000.);
+                calls += timing.calls;
+                elapsed += timing.elapsed;
+            }
+        }
+        attrs.push(attribute(&format!("metadata.{name}_calls"), calls));
+        if calls > 0 {
+            attrs.push(attribute(
+                &format!("metadata.{name}_ms"),
+                elapsed.as_secs_f64() * 1000.,
+            ));
+        }
+    };
+    record("move_if_current", |effect| &effect.movement);
+    record("read_request", |effect| &effect.readback);
+    attrs.push(attribute("metadata.effects", Value::Array(rows)));
+}
+
 fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
     let span_id = |index: u8| format!("{}{}", &trace.id()[..15], index);
     let span = |index, name: &str, start: SystemTime, end: SystemTime, mut attrs: Vec<Value>| {
@@ -209,12 +239,17 @@ fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
     let mut error = trace.decision == "error";
     if let Feedback::Accepted(execution) = &trace.feedback {
         end = execution.start + execution.duration;
-        output["outcome"] = execution.outcome.map_or(json!("move_error"), |o| json!(o));
+        output["outcome"] = match execution.outcome {
+            Some(outcome) => json!(outcome),
+            None if execution.effects.is_empty() => json!("no_effects"),
+            None => json!("move_error"),
+        };
         let mut attrs = vec![
             attribute("type", "tool"),
             attribute("input", decision),
             attribute("output", &output),
         ];
+        add_timings(&mut attrs, &execution.effects);
         if execution.outcome.is_none() {
             attrs.push(attribute("level", "ERROR"));
             error = true;
