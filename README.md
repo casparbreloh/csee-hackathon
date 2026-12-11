@@ -6,7 +6,9 @@ A native macOS assistant for CSEE × OpenAI, designed to recognize recurring tas
 
 ## Try Carry on macOS
 
-Set `OPENAI_API_KEY` and grant Accessibility to the app launching Carry. Rig uses `gpt-6-luna` by default. Override it with `CARRY_MODEL`.
+Set `OPENAI_API_KEY` in your shell or in the main checkout’s ignored `.env`. Carry reads that key from linked Git worktrees too. The shell takes precedence. Set `CARRY_MODEL` in your shell to override `gpt-6-luna`. A custom `OPENAI_BASE_URL` requires an explicit shell key.
+
+Use a dedicated Mac desktop session for interactive tests. Grant Accessibility to the app launching Carry. The [agent evaluation](crates/agent/README.md) runs without focusing apps or sending input.
 
 ### Numbers
 
@@ -18,7 +20,7 @@ cargo run --locked -p carry-desktop -- --numbers
 2. Select **C6** (“New vendor”). Carry reads the four completed examples and the selected request from the sample table. It sends these observations to OpenAI to decide whether to offer **D6 → Vendor review**.
 3. Press **Tab** while the suggestion is visible. Carry rechecks the document, sheet, selection, sample values and blank destination, then fills D6. A checkmark means it read the value back from Numbers. Close the sample without saving when finished.
 
-This is a single workflow with a fixed destination. The model decides when to suggest it. The adapter only targets the generated sample. The panel position assumes the default table layout. Carry embeds Agent Desktop for window bounds and uses in-process AppleScript for Numbers cells.
+The model matches the selection to completed examples. This sample adapter supports only Vendor review. The adapter only targets the generated sample. The panel position assumes the default table layout. Carry embeds Agent Desktop for window bounds and uses in-process AppleScript for Numbers cells.
 
 ### Finder
 
@@ -39,7 +41,7 @@ cargo run --locked -p carry-desktop -- --preview crates/agent/tests/fixtures/inv
 
 Shows the card for a scenario's expected proposal for six seconds, without a model call, Accessibility access or a target app. The file holds a `context` and an `expected` proposal, or only a proposal.
 
-The UI renders a `Proposal`: `wait`, `ask` (`question` and up to three `options`) or `offer` (a `Plan`). A plan names the `action` with its `branch` (`route`, `follow_up` or `remind`) and parameters, a `reason` quoting the observed text, `runs` (distinct items in the demonstration) and an optional `alternative`. When a plan has an alternative, **⌥Tab** picks it. `Decision::proposal()` converts a live decision. The invoice fixtures are Marble's two recorded runs with the reply text and the result added, plus a new case to decide; they are not yet wired to a native adapter.
+The UI renders a `Proposal`: `wait`, `ask` (`question` and up to three `options`) or `offer` (a `Plan`). A plan names the `action` with its `branch` (`route`, `follow_up` or `remind`) and parameters, a `reason` quoting the observed text, `runs` (cited examples) and an optional `alternative`. When a plan has an alternative, **⌥Tab** picks it. `Decision::proposal()` converts a live decision. The invoice fixtures are Marble's two recorded runs with the reply text and the result added, plus a new case to decide; they are not yet wired to a native adapter.
 
 ## Replay a decision
 
@@ -47,12 +49,12 @@ The UI renders a `Proposal`: `wait`, `ask` (`question` and up to three `options`
 cargo run --locked -p carry-agent --example replay < crates/agent/tests/fixtures/purchase.json
 ```
 
-The command reads one context and prints one JSON decision. Supply the recorded demonstration and recent observations oldest first. The desktop UI can call `carry_agent::decide` directly and match the result.
+The command reads one context and prints one JSON decision. Supply ordered demonstrations with their final results, recent observations oldest first, the selected request and supported destinations. The desktop UI can call `carry_agent::decide` directly and match the result.
 
 - `Wait` keeps the UI quiet.
 - `Ask` requests a clarification with up to three short answers. Record the question and its answer together in the next observation, then decide again.
-- `Offer` identifies the selected request, its source queue and the destination, with the model's reason and the number of matched runs. Hold the returned offer while visible. Drop it on dismissal or call `offer.accept(&mut desk)` on acceptance.
+- `Offer` identifies the selected request, its source queue and the destination, with a quote from the cited example. Hold the returned offer while visible. Drop it on dismissal or call `offer.accept(&mut desk)` on acceptance.
 
 On a decision error, clear the visible offer and report the provider or parsing failure. Keep the offer in the desktop process until acceptance or dismissal. The native adapter implements `PurchaseDesk` to conditionally move the selected request and read it back by ID. Display success only for `Outcome::Verified`. An `Unverified` result means the adapter reported a move but Carry could not confirm it on a fresh read. Inspect the desk before retrying.
 
-Run `cargo test --locked -p carry-agent` to exercise the handoff offline with a scripted model response.
+See [agent evaluation](crates/agent/README.md) for the eight-case replay suite, verification rules and optional Langfuse tracing.

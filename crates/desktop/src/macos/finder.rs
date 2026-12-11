@@ -1,4 +1,4 @@
-use super::{Demo, Result, context, observation};
+use super::{Demo, Result, context, demonstration, observation};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
@@ -16,7 +16,7 @@ use std::{
 };
 
 const FILE: &str = "P-104.txt";
-const CONTENT: &str = "Purchase request P-104\n\nNorthstar Print is a new vendor. Please route this purchase for vendor review.";
+const CONTENT: &str = "Purchase request P-104\n\nNorthstar Print is a new vendor.";
 
 pub(super) struct Finder {
     intake: PathBuf,
@@ -74,10 +74,9 @@ impl Demo for Finder {
         };
         let anchor = NSPoint::new(window.x + window.width / 2., window.y + 148.);
         let context = context(
-            vec![observation(
-                "Finder",
-                "P-103",
-                "Selected a new vendor request in Intake and moved it to Vendor review",
+            vec![demonstration(
+                observation("Finder", "P-103", "Selected a new vendor request in Intake"),
+                "Vendor review",
             )],
             observation("Finder", "P-104", format!("Selected in Intake. {CONTENT}")),
         );
@@ -132,6 +131,7 @@ impl PurchaseDesk for Finder {
         }
         let confirmed = id == "P-104"
             && !self.intake.join(FILE).try_exists()?
+            && self.destination.join(FILE).symlink_metadata()?.is_file()
             && fs::read(self.destination.join(FILE))? == CONTENT.as_bytes();
         Ok(confirmed.then(|| Request {
             id: id.into(),
