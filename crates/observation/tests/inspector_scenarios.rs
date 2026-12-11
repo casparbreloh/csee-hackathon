@@ -28,6 +28,56 @@ fn normalized_capture_events_reach_a_standalone_browser() {
 }
 
 #[test]
+fn purchase_mode_delivers_the_match_with_its_original_observation_and_evidence() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.connect();
+    inspector.publish_matching_purchase();
+
+    inspector.should_report_capture_running();
+    inspector.should_announce_purchase_mode();
+    inspector.should_report_only_purchase_diagnostics(&[(
+        6,
+        "triggered",
+        None,
+        &["purchase-match:3", "purchase-match:6"],
+    )]);
+}
+
+#[test]
+fn purchase_mode_emits_changed_holds_but_not_repeated_reasons() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.connect();
+    inspector.publish_mismatching_purchase_with_repeated_reason();
+
+    inspector.should_report_capture_running();
+    inspector.should_announce_purchase_mode();
+    inspector.should_report_only_purchase_diagnostics(&[
+        (
+            5,
+            "held",
+            Some("already_selected_matching_file"),
+            &["purchase-mismatch:3"],
+        ),
+        (
+            6,
+            "held",
+            Some("id_mismatch"),
+            &["purchase-mismatch:3", "purchase-mismatch:5"],
+        ),
+    ]);
+}
+
+#[test]
+fn standard_mode_does_not_evaluate_the_purchase_trigger() {
+    let mut inspector = InspectorDriver::start();
+    inspector.connect();
+    inspector.publish_matching_purchase();
+
+    inspector.should_report_capture_running();
+    inspector.should_report_only_purchase_diagnostics(&[]);
+}
+
+#[test]
 fn the_inspector_can_load_inside_an_external_iframe() {
     let mut inspector = InspectorDriver::start();
 

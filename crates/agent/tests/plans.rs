@@ -1,9 +1,16 @@
-use carry_agent::{Action, Context, Proposal};
+use carry_agent::{Action, Proposal};
+use carry_observation::Activity;
 use serde::Deserialize;
+use std::collections::HashSet;
+
+#[derive(Deserialize)]
+struct PreviewContext {
+    demonstration: Vec<Activity>,
+}
 
 #[derive(Deserialize)]
 struct Scenario {
-    context: Context,
+    context: PreviewContext,
     expected: Proposal,
 }
 
@@ -17,7 +24,13 @@ fn invoice_offer_names_the_branch_reason_and_alternative() {
     let Proposal::Offer(plan) = case.expected else {
         panic!("expected an offer")
     };
-    assert_eq!(plan.runs, case.context.runs());
+    let items: HashSet<_> = case
+        .context
+        .demonstration
+        .iter()
+        .map(|event| &event.item)
+        .collect();
+    assert_eq!(plan.runs, items.len());
     assert_eq!(
         plan.action.title(),
         "Schedule follow-up for INV-311 on 2026-12-17"

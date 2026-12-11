@@ -85,10 +85,10 @@ impl Context {
         if destination.is_empty() {
             return 0;
         }
-        self.demonstration
+        self.demonstrations
             .iter()
-            .filter(|event| event.activity.trim().to_lowercase().ends_with(&destination))
-            .map(|event| event.item.as_str())
+            .filter(|example| example.result.queue.trim().to_lowercase() == destination)
+            .map(|example| example.result.id.as_str())
             .collect::<HashSet<_>>()
             .len()
     }

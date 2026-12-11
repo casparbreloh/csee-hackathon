@@ -8,7 +8,8 @@ use self::{
     suggestion::{Area, Card, Pick},
 };
 use carry_agent::{
-    Change, Context, Decision, OpenAI, Proposal, PurchaseDesk, Request, decide, model_name,
+    Change, Context, Decision, Demonstration, OpenAI, Proposal, PurchaseDesk, Request, Trace,
+    model_name, openai_client,
 };
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
@@ -48,12 +49,20 @@ fn observation(app: &str, item: &str, activity: impl Into<String>) -> Activity {
     }
 }
 
-fn context(mut demonstration: Vec<Activity>, mut recent: Activity) -> Context {
-    for (i, event) in demonstration.iter_mut().chain([&mut recent]).enumerate() {
-        event.time_ms = i as u64 * 1000;
+fn demonstration(event: Activity, queue: &str) -> Demonstration {
+    Demonstration {
+        result: Request {
+            id: event.item.clone(),
+            queue: queue.into(),
+        },
+        events: vec![event],
     }
+}
+
+fn context(demonstrations: Vec<Demonstration>, recent: Activity) -> Context {
     Context {
-        demonstration,
+        demonstrations,
+        destinations: vec!["Vendor review".into()],
         selected: Some(Request {
             id: recent.item.clone(),
             queue: "Intake".into(),
@@ -107,7 +116,7 @@ pub(super) async fn run() -> Result<()> {
     if let Mode::ProbeD6 = mode {
         return probe_d6(mtm);
     }
-    let client = OpenAI::from_env()?;
+    let client = openai_client()?;
     match mode {
         Mode::Numbers { card } => run_demo(Numbers::open()?, vec![], card, client, mtm).await,
         Mode::Both { card } => {
@@ -163,7 +172,33 @@ async fn run_demo<D: Demo>(
     };
     let model = model_name();
     println!("Checking selection with {model}");
-    let decision = decide(&client, &model, &context).await?;
+    let (decision, mut trace) = Trace::decide(&client, &model, &context).await;
+    let result = decision.map_err(Into::into).and_then(|decision| {
+        present(
+            &mut desk,
+            &mut more,
+            card_only,
+            (first_anchor, &context),
+            decision,
+            &mut trace,
+            mtm,
+        )
+    });
+    if let Err(error) = trace.export_if_configured().await {
+        eprintln!("{error}");
+    }
+    result
+}
+
+fn present<D: Demo>(
+    desk: &mut D,
+    more: &mut [Box<dyn Target>],
+    card_only: bool,
+    (first_anchor, context): (NSPoint, &Context),
+    decision: Decision,
+    trace: &mut Trace,
+    mtm: MainThreadMarker,
+) -> Result<()> {
     let (offer, mut plan) = match (decision.proposal(), decision) {
         (Proposal::Offer(plan), Decision::Offer(offer)) => (offer, plan),
         (Proposal::Ask(question), _) => {
@@ -176,7 +211,10 @@ async fn run_demo<D: Demo>(
         }
         _ => return Ok(()),
     };
-    let Some((mut anchor, _)) = desk.observe()? else {
+    let Some((mut anchor, _)) = desk.observe()?.filter(|(_, now)| {
+        now.selected.as_ref() == Some(offer.request())
+            && now.destinations.iter().any(|d| d == offer.destination())
+    }) else {
         println!("Selection changed while deciding");
         return Ok(());
     };
@@ -219,10 +257,11 @@ async fn run_demo<D: Demo>(
         None => suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?,
     };
     if pick != Some(Pick::Primary) {
+        trace.dismiss();
         return Ok(());
     }
     let mut ready = desk.ready()?;
-    for target in &more {
+    for target in more.iter() {
         ready = ready && target.ready()?;
     }
     if !ready {
@@ -230,12 +269,12 @@ async fn run_demo<D: Demo>(
         suggestion::show(anchor, &cancelled, 2.5, mtm);
         return Ok(());
     }
-    let mut desks: Vec<&mut dyn PurchaseDesk<Error = Box<dyn Error>>> = vec![&mut desk];
+    let mut desks: Vec<&mut dyn PurchaseDesk<Error = Box<dyn Error>>> = vec![desk];
     desks.extend(
         more.iter_mut()
             .map(|target| &mut **target as &mut dyn PurchaseDesk<Error = Box<dyn Error>>),
     );
-    let applied = offer.accept_each(&mut desks);
+    let applied = trace.accept_each(offer, &mut desks);
     for (change, result) in plan.changes.iter().zip(&applied) {
         println!("{}: {result:?}", change.app);
     }

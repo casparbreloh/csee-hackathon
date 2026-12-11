@@ -1,15 +1,15 @@
 import { useEffect, useReducer, useState } from 'react';
-import { appName, isObservation, record, type Observation } from './observation';
+import { appName, isObservation, isPurchaseObservation, record, type BufferedEvent } from './observation';
 
 export const capacity = 250;
 export type Filters = { search: string; app: string | null; kind: string | null; source: string | null };
 export const emptyFilters: Filters = { search: '', app: null, kind: null, source: null };
-type State = { events: Observation[]; snapshot: Observation[] | null; selected: string | null };
-type Action = { type: 'receive'; event: Observation } | { type: 'select'; id: string } | { type: 'toggle' } | { type: 'clear' };
+type State = { events: BufferedEvent[]; snapshot: BufferedEvent[] | null; selected: string | null };
+type Action = { type: 'receive'; event: BufferedEvent } | { type: 'select'; id: string } | { type: 'toggle' } | { type: 'clear' };
 const initial: State = { events: [], snapshot: null, selected: null };
 
-function retainSelection(events: Observation[], selected: string | null) {
-  return events.some(event => event.event_id === selected) ? selected : null;
+function retainSelection(events: BufferedEvent[], selected: string | null) {
+  return events.some(({ observation }) => observation.event_id === selected) ? selected : null;
 }
 function reducer(state: State, action: Action): State {
   switch (action.type) {
@@ -31,6 +31,7 @@ export function useInspector() {
   const [connection, setConnection] = useState<Connection>('connecting');
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [gap, setGap] = useState(false);
+  const [purchaseMode, setPurchaseMode] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const stream = new EventSource('/api/events');
@@ -39,7 +40,21 @@ export function useInspector() {
     stream.addEventListener('observation', event => {
       try {
         const value: unknown = JSON.parse(event.data);
-        if (isObservation(value)) dispatch({ type: 'receive', event: value });
+        if (isObservation(value)) dispatch({ type: 'receive', event: { observation: value } });
+        else setGap(true);
+      } catch { setGap(true); }
+    });
+    stream.addEventListener('purchase_observation', event => {
+      try {
+        const value: unknown = JSON.parse(event.data);
+        if (isPurchaseObservation(value)) dispatch({ type: 'receive', event: value });
+        else setGap(true);
+      } catch { setGap(true); }
+    });
+    stream.addEventListener('purchase_mode', event => {
+      try {
+        const value: unknown = JSON.parse(event.data);
+        if (record(value) && Object.keys(value).length === 0) setPurchaseMode(true);
         else setGap(true);
       } catch { setGap(true); }
     });
@@ -57,16 +72,16 @@ export function useInspector() {
 
   const events = state.snapshot ?? state.events;
   const query = filters.search.trim().toLowerCase();
-  const visible = events.filter(event =>
-    (!filters.app || appName(event) === filters.app) && (!filters.kind || event.kind === filters.kind)
-    && (!filters.source || event.source === filters.source) && (!query || JSON.stringify(event).toLowerCase().includes(query)));
+  const visible = events.filter(({ observation }) =>
+    (!filters.app || appName(observation) === filters.app) && (!filters.kind || observation.kind === filters.kind)
+    && (!filters.source || observation.source === filters.source) && (!query || JSON.stringify(observation).toLowerCase().includes(query)));
   return {
-    events, visible, connection, captureError, gap, filters, setFilters,
+    events, visible, connection, captureError, gap, purchaseMode, filters, setFilters,
     paused: state.snapshot !== null,
-    selected: visible.find(event => event.event_id === state.selected),
+    selected: visible.find(({ observation }) => observation.event_id === state.selected),
     select: (id: string) => dispatch({ type: 'select', id }),
     togglePause: () => dispatch({ type: 'toggle' }),
     clear: () => dispatch({ type: 'clear' }),
-    reconnect: () => { setConnection('connecting'); setGap(true); setAttempt(value => value + 1); },
+    reconnect: () => { setConnection('connecting'); setGap(true); setPurchaseMode(false); setAttempt(value => value + 1); },
   };
 }

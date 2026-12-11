@@ -5,7 +5,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use carry_observation::{
-    capture::{CaptureSession, Change, NativeEvent, Observation},
+    capture::{CaptureSession, Change, NativeEvent, Observation, Selection},
     inspector::Inspector,
 };
 use http_body_util::BodyExt;
@@ -25,11 +25,20 @@ pub struct InspectorDriver {
     cursor: usize,
     publication: Option<std::thread::JoinHandle<()>>,
     cross_origin_status: Option<StatusCode>,
+    replay: Vec<Observation>,
     _assets: TempDir,
 }
 
 impl InspectorDriver {
     pub fn start() -> Self {
+        Self::with_publisher(Inspector::new())
+    }
+
+    pub fn start_purchase() -> Self {
+        Self::with_publisher(Inspector::purchase())
+    }
+
+    fn with_publisher(publisher: Inspector) -> Self {
         let runtime = Runtime::new().unwrap();
         let assets = tempfile::tempdir().unwrap();
         std::fs::write(assets.path().join("index.html"), "<script type=\"module\" src=\"/assets/index-test.js\"></script><link rel=\"stylesheet\" href=\"/assets/index-test.css\">").unwrap();
@@ -37,7 +46,6 @@ impl InspectorDriver {
         std::fs::write(assets.path().join("assets/index-test.js"), "export {};\n").unwrap();
         std::fs::write(assets.path().join("assets/index-test.css"), "body {}\n").unwrap();
         let listener = runtime.block_on(Inspector::listen(0)).unwrap();
-        let publisher = Inspector::new();
         let service = publisher.router(
             listener.local_addr().unwrap(),
             assets.path().to_owned(),
@@ -52,6 +60,7 @@ impl InspectorDriver {
             cursor: 0,
             publication: None,
             cross_origin_status: None,
+            replay: Vec::new(),
             _assets: assets,
         }
     }
@@ -271,6 +280,70 @@ impl InspectorDriver {
         assert_eq!(self.observation().session_id, "lag-fixture");
     }
 
+    pub fn publish_matching_purchase(&mut self) {
+        self.publish_replay(purchase_observations(include_str!(
+            "../fixtures/purchase/match.ndjson"
+        )));
+    }
+
+    pub fn publish_mismatching_purchase_with_repeated_reason(&mut self) {
+        let mut events =
+            purchase_observations(include_str!("../fixtures/purchase/mismatch.ndjson"));
+        let mut repeated = events.last().unwrap().clone();
+        repeated.sequence += 1;
+        repeated.event_id = format!("{}:{}", repeated.session_id, repeated.sequence);
+        repeated.observed_at_ms += 100;
+        repeated.captured_at_ms += 100;
+        let Change::SelectionChanged { selection, .. } = &mut repeated.change else {
+            panic!("expected the last fixture observation to select a Finder file");
+        };
+        *selection = Selection::Selected("P-106.txt".into());
+        events.push(repeated);
+        self.publish_replay(events);
+    }
+
+    fn publish_replay(&mut self, events: Vec<Observation>) {
+        for event in &events {
+            self.publisher.publish(event.clone());
+        }
+        self.replay = events;
+    }
+
+    #[track_caller]
+    pub fn should_announce_purchase_mode(&mut self) {
+        assert_eq!(
+            self.message(),
+            ("purchase_mode".to_owned(), serde_json::json!({}))
+        );
+    }
+
+    #[track_caller]
+    pub fn should_report_only_purchase_diagnostics(
+        &mut self,
+        annotated: &[(u64, &str, Option<&str>, &[&str])],
+    ) {
+        for event in self.replay.clone() {
+            let (kind, payload) = self.message();
+            if let Some((_, status, reason, evidence)) =
+                annotated.iter().find(|row| row.0 == event.sequence)
+            {
+                let mut diagnostic =
+                    serde_json::json!({"status": status, "evidence_event_ids": evidence});
+                if let Some(reason) = reason {
+                    diagnostic["reason"] = serde_json::json!(reason);
+                }
+                assert_eq!(kind, "purchase_observation");
+                assert_eq!(
+                    payload,
+                    serde_json::json!({"observation": event, "diagnostic": diagnostic})
+                );
+            } else {
+                assert_eq!(kind, "observation");
+                assert_eq!(payload, serde_json::to_value(event).unwrap());
+            }
+        }
+    }
+
     pub fn disconnect(&mut self) {
         self.stream = None;
     }
@@ -305,4 +378,11 @@ impl InspectorDriver {
             assert_eq!(payload["reason"], reason);
         }
     }
+}
+
+fn purchase_observations(ndjson: &str) -> Vec<Observation> {
+    ndjson
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
 }

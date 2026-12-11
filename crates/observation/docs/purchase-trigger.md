@@ -1,0 +1,48 @@
+# Numbers → Finder purchase trigger
+
+- Observation emits one decision when a Numbers request is followed directly by a new matching Finder selection within 30 seconds. The first readable selection in Finder establishes the baseline without triggering. The decision gives both observation IDs; it does not call the agent, edit the sheet or move the file.
+- Finder selections are `empty` (Accessibility confirms zero selected rows), `selected` (one identified file), or `unknown` (unavailable, ambiguous, or unsupported). Unknown clears the baseline; the next readable selection only establishes a new one.
+- The opt-in capture mode samples only the named demo windows every 250 ms, without tracking global keys or ordinary editable field values. It reads a single text selection from the English Numbers selection summary and a single selected row's filename from Finder List view. Unknown layouts yield no selection. Pause briefly after selecting so the sampler can observe it.
+- Replay fixtures are trimmed and de-identified versions of the live sequences. Run `cargo test --locked -p carry-observation --test purchase_trigger_scenarios`.
+
+## Offline replay
+
+From the repository root, replay the same fictional purchase before and after the matching Finder selection:
+
+```sh
+fixture=crates/observation/tests/fixtures/purchase/match.ndjson
+printf 'Before the match (through 1400 ms):\n'
+head -n 5 "$fixture" | cargo run --quiet --locked --offline -p carry-observation --example purchase_trigger
+printf 'After the match (through 1500 ms):\n'
+cargo run --quiet --locked --offline -p carry-observation --example purchase_trigger < "$fixture"
+```
+
+- Before the match: no decision is printed. Numbers shows `P-104`, but Finder has only selected `P-105.txt`.
+- After the match: exactly one decision names `P-104`, `P-104.txt`, and the two selection events (`purchase-match:3` and `purchase-match:6`). Nothing is edited or moved.
+- This command reads normalized Observation NDJSON, not the [standalone Marble import output](marble-purchase.md). No apps, permissions, model calls, or network access are needed to run it with cached build dependencies.
+
+## Opt-in diagnostics
+
+- Call `PurchaseTrigger::ingest_with_diagnostics` once per observation instead of `ingest`. It returns `Triggered(PurchaseDecision)`, `Held(PurchaseHold)`, or `Ignored`. A hold never emits a decision. `ingest` and the replay CLI still emit decisions only.
+- A hold carries a typed `reason`, an `observation_event_id` for the event that caused it, and `evidence_event_ids` for earlier events (empty if none apply). The consumer owns display and repeat suppression.
+
+| Serialized reason | When reported | Earlier evidence |
+| --- | --- | --- |
+| `unknown_selection` | Unknown in the Numbers request window or in Finder intake during a pending handoff | Pending Numbers request for Finder only |
+| `already_selected_matching_file` | The matching file is the first readable baseline or is already selected | Numbers request and prior Finder baseline, if any |
+| `id_mismatch` | A new Finder file doesn't match the pending request | Numbers request and prior Finder baseline |
+| `expired_request` | A Finder intake selection arrives outside the handoff window | Numbers request |
+| `stream_gap` | A supported event has a missing, repeated, or out-of-order sequence | Last accepted event in the session, if distinct |
+
+## Live check
+
+1. Open [Carry Observation Requests.csv](../tests/fixtures/purchase/demo/Carry%20Observation%20Requests.csv) in Numbers and the [Carry Observation Intake](../tests/fixtures/purchase/demo/Carry%20Observation%20Intake) folder in Finder. Use List view (⌘2).
+2. Run from the repository root:
+
+   ```sh
+   cargo run --locked -p carry-observation --example capture -- --purchase-selections --duration-seconds 90 \
+     | cargo run --locked -p carry-observation --example purchase_trigger
+   ```
+
+3. Select `P-105.txt` in Finder. Select Numbers cell A2 (`P-104`), switch directly to Finder, wait a second, then select `P-104.txt`. Expect one JSON line in the terminal.
+4. Repeat from Numbers A2 but select `P-105.txt` in Finder. Expect no new output. If nothing is printed for the match, run just the capture command (before `|`) and inspect `selection_changed` entries. To see the decision and hold evidence in one timeline instead, use the [inspector’s opt-in purchase mode](inspector.md#verify).

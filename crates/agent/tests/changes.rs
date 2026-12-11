@@ -66,7 +66,7 @@ impl PurchaseDesk for Desk {
 
 async fn offer() -> Offer {
     let context: Context = serde_json::from_str(include_str!("fixtures/purchase.json")).unwrap();
-    let choice = json!({"kind": "offer", "reason": "New vendor, like P-103"});
+    let choice = json!({"kind": "offer", "source_id": "P-103"});
     let response = json!({
         "id": "resp_test", "model": "gpt-5.2", "status": "completed",
         "output": [{"type":"message", "id":"msg_test", "role":"assistant", "status":"completed",

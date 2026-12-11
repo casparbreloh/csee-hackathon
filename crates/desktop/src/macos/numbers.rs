@@ -1,4 +1,4 @@
-use super::{Demo, Result, Target, context, observation, suggestion::Area};
+use super::{Demo, Result, Target, context, demonstration, observation, suggestion::Area};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
@@ -69,20 +69,23 @@ impl Demo for Numbers {
         let [id, vendor, category] = remaining else {
             return Err("Unexpected Numbers row".into());
         };
-        let demonstration = examples
+        let demonstrations = examples
             .iter()
             .map(|[item, supplier, kind, queue]| {
-                observation("Numbers", item, format!("{supplier}, {kind} → {queue}"))
+                demonstration(
+                    observation("Numbers", item, format!("{supplier}, {kind}")),
+                    queue,
+                )
             })
             .collect();
         let recent = observation(
             "Numbers",
             id,
             format!(
-                "{vendor}, {category}. Selected the completed category in C6 on the Intake sheet. A blank Queue cell means the request is in Intake. D6 is blank and ready for routing."
+                "{vendor}, {category}. Selected the completed category in C6 on the Intake sheet. A blank Queue cell means the request is in Intake. D6 is blank."
             ),
         );
-        Ok(Some((anchor, context(demonstration, recent))))
+        Ok(Some((anchor, context(demonstrations, recent))))
     }
 }
 

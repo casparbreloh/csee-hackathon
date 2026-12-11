@@ -3,6 +3,20 @@ import ApplicationServices
 import Foundation
 
 // Native-only transport. Rust owns normalization, context and session identity.
+enum CapturedSelection: Equatable {
+    case unknown
+    case empty
+    case selected(String)
+
+    var payload: [String: String] {
+        switch self {
+        case .unknown: return ["state": "unknown"]
+        case .empty: return ["state": "empty"]
+        case .selected(let value): return ["state": "selected", "value": value]
+        }
+    }
+}
+
 final class Collector {
     var workspaceToken: NSObjectProtocol?
     var observer: AXObserver?
@@ -10,6 +24,10 @@ final class Collector {
     var focusedElement: AXUIElement?
     var currentApp: NSRunningApplication?
     var trusted = false
+    let purchaseSelections = CommandLine.arguments.contains("--purchase-selections")
+    var selectionSampled = false
+    var selectedWindow: String?
+    var lastSelection = CapturedSelection.unknown
 
     func emit(_ kind: String, _ fields: [String: Any] = [:]) {
         var payload = fields
@@ -52,6 +70,11 @@ final class Collector {
             self?.activate(app)
         }
         if let app = NSWorkspace.shared.frontmostApplication { activate(app) }
+        if purchaseSelections {
+            _ = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                self?.refreshPurchaseSelection()
+            }
+        }
     }
 
     func detach() {
@@ -66,7 +89,12 @@ final class Collector {
     func activate(_ app: NSRunningApplication) {
         detach()
         currentApp = app
+        selectionSampled = false
         emit("app_activated", ["app": identity(app)])
+        if purchaseSelections {
+            refreshPurchaseSelection()
+            return
+        }
         if AXIsProcessTrusted() != trusted { reportPermission() }
         guard trusted else { return }
         let element = AXUIElementCreateApplication(app.processIdentifier)
@@ -170,6 +198,94 @@ final class Collector {
             "label": label as Any? ?? NSNull(),
             "value": value as Any? ?? NSNull()
         ]])
+    }
+
+    func limitedElements(_ node: AXUIElement, _ key: String, _ limit: Int) -> [AXUIElement] {
+        var values: CFArray?
+        let status = AXUIElementCopyAttributeValues(node, key as CFString, 0, limit, &values)
+        guard status == .success else { return [] }
+        return values as? [AXUIElement] ?? []
+    }
+
+    func isPurchaseId(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        return bytes.count == 5 && text.hasPrefix("P-") && bytes.dropFirst(2).allSatisfy { (48...57).contains($0) }
+    }
+
+    func numbersRequest(_ focus: AXUIElement) -> String? {
+        guard stringAttribute(focus, kAXRoleAttribute) == "AXScrollArea",
+              let parent = elementAttribute(focus, kAXParentAttribute).1,
+              stringAttribute(parent, kAXRoleAttribute) == "AXSplitGroup" else { return nil }
+        let values = limitedElements(parent, kAXChildrenAttribute, 8).compactMap { sibling -> String? in
+            guard !CFEqual(sibling, focus), stringAttribute(sibling, kAXRoleAttribute) == "AXScrollArea" else { return nil }
+            let children = limitedElements(sibling, kAXChildrenAttribute, 3)
+            guard children.count == 2,
+                  children.allSatisfy({ stringAttribute($0, kAXRoleAttribute) == "AXStaticText" }),
+                  stringAttribute(children[0], kAXValueAttribute) == "Text",
+                  let value = stringAttribute(children[1], kAXValueAttribute), isPurchaseId(value) else { return nil }
+            return value
+        }
+        return values.count == 1 ? values[0] : nil
+    }
+
+    func finderSelection(_ focus: AXUIElement) -> CapturedSelection {
+        guard stringAttribute(focus, kAXRoleAttribute) == "AXOutline" else { return .unknown }
+        var selectedRows: CFIndex = 0
+        guard AXUIElementGetAttributeValueCount(focus, "AXSelectedRows" as CFString, &selectedRows) == .success else {
+            return .unknown
+        }
+        if selectedRows == 0 { return .empty }
+        guard selectedRows == 1 else { return .unknown }
+        let names = limitedElements(focus, "AXSelectedCells", 8).flatMap {
+            limitedElements($0, kAXChildrenAttribute, 4)
+        }.compactMap { child -> String? in
+            guard stringAttribute(child, kAXRoleAttribute) == "AXTextField",
+                  stringAttribute(child, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
+                  let name = stringAttribute(child, kAXValueAttribute), name.hasSuffix(".txt"),
+                  isPurchaseId(String(name.dropLast(4))) else { return nil }
+            return name
+        }
+        return names.count == 1 ? .selected(names[0]) : .unknown
+    }
+
+    func refreshPurchaseSelection() {
+        if AXIsProcessTrusted() != trusted {
+            reportPermission()
+            selectionSampled = false
+        }
+        guard trusted, let app = currentApp,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return }
+        let allowedTitles: [String]
+        switch app.bundleIdentifier {
+        case "com.apple.Numbers", "com.apple.iWork.Numbers":
+            allowedTitles = ["Carry Observation Requests", "Carry Observation Requests.csv"]
+        case "com.apple.finder":
+            allowedTitles = ["Carry Observation Intake"]
+        default:
+            return
+        }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.2)
+        let window = elementAttribute(root, kAXFocusedWindowAttribute).1
+        let title = window.flatMap { stringAttribute($0, kAXTitleAttribute) }.flatMap { allowedTitles.contains($0) ? $0 : nil }
+        var selection = CapturedSelection.unknown
+        if title != nil, let focus = elementAttribute(root, kAXFocusedUIElementAttribute).1 {
+            if app.bundleIdentifier == "com.apple.finder" {
+                selection = finderSelection(focus)
+            } else if let id = numbersRequest(focus) {
+                selection = .selected(id)
+            }
+        }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              !selectionSampled || title != selectedWindow || selection != lastSelection else { return }
+        selectionSampled = true
+        selectedWindow = title
+        lastSelection = selection
+        emit("selection_changed", [
+            "app": identity(app),
+            "window_title": title as Any? ?? NSNull(),
+            "selection": selection.payload
+        ])
     }
 
     deinit {

@@ -1,4 +1,4 @@
-use carry_agent::{Change, Context, Plan, Proposal};
+use carry_agent::{Change, Context, Demonstration, Plan, Proposal, Request};
 use carry_observation::Activity;
 
 fn plan() -> Plan {
@@ -10,12 +10,18 @@ fn plan() -> Plan {
     }
 }
 
-fn run(item: &str, activity: &str) -> Activity {
-    Activity {
-        time_ms: 0,
-        app: "Numbers".into(),
-        item: item.into(),
-        activity: activity.into(),
+fn run(item: &str, queue: &str) -> Demonstration {
+    Demonstration {
+        events: vec![Activity {
+            time_ms: 0,
+            app: "Numbers".into(),
+            item: item.into(),
+            activity: "Set the queue".into(),
+        }],
+        result: Request {
+            id: item.into(),
+            queue: queue.into(),
+        },
     }
 }
 
@@ -43,20 +49,17 @@ fn a_plan_that_fills_nothing_in_place_has_no_ghost() {
 #[test]
 fn only_demonstrated_runs_that_reached_the_destination_count() {
     let context = Context {
-        demonstration: vec![
-            run("P-100", "Atlas Paper, New vendor → Vendor review"),
-            run("P-101", "Studio West, Renewal → Purchasing"),
-            run("P-102", "Pacific Press, Renewal → Purchasing"),
-            run("P-103", "Beacon Labs, New vendor → Vendor review"),
-            run(
-                "P-103",
-                "Opened the request again, then moved it to vendor review",
-            ),
+        demonstrations: vec![
+            run("P-100", "Vendor review"),
+            run("P-101", "Purchasing"),
+            run("P-102", "Purchasing"),
+            run("P-103", "Vendor review"),
+            run("P-103", " vendor review "),
         ],
         recent: vec![],
         selected: None,
+        destinations: vec!["Vendor review".into(), "Purchasing".into()],
     };
-    assert_eq!(context.runs(), 4);
     assert_eq!(context.runs_to("Vendor review"), 2);
     assert_eq!(context.runs_to("Purchasing"), 2);
     assert_eq!(context.runs_to("Approved"), 0);

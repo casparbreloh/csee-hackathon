@@ -2,6 +2,7 @@ use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
+    sync::{Arc, Mutex},
 };
 
 use axum::Router;
@@ -12,10 +13,19 @@ use tokio::{
 
 use crate::capture::{CaptureOptions, MacosCapture, Observation};
 
+use super::purchase::{PurchaseDiagnostic, PurchaseDiagnostics};
+
 #[derive(Clone)]
 pub struct Inspector {
-    events: broadcast::Sender<Observation>,
+    events: broadcast::Sender<FeedEvent>,
     status: watch::Sender<CaptureStatus>,
+    purchase: Option<Arc<Mutex<PurchaseDiagnostics>>>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(super) struct FeedEvent {
+    pub observation: Observation,
+    pub diagnostic: Option<PurchaseDiagnostic>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -36,7 +46,19 @@ impl Inspector {
         Self {
             events: broadcast::channel(128).0,
             status: watch::channel(CaptureStatus::Running).0,
+            purchase: None,
         }
+    }
+
+    pub fn purchase() -> Self {
+        Self {
+            purchase: Some(Arc::default()),
+            ..Self::new()
+        }
+    }
+
+    pub(super) fn purchase_mode(&self) -> bool {
+        self.purchase.is_some()
     }
 
     pub async fn listen(port: u16) -> io::Result<TcpListener> {
@@ -52,8 +74,18 @@ impl Inspector {
         super::infra::router(self.clone(), address, assets, capture)
     }
 
-    pub fn publish(&self, event: Observation) {
-        let _ = self.events.send(event);
+    pub fn publish(&self, observation: Observation) {
+        let mut purchase = self
+            .purchase
+            .as_ref()
+            .map(|purchase| purchase.lock().expect("purchase diagnostics lock"));
+        let diagnostic = purchase
+            .as_mut()
+            .and_then(|purchase| purchase.ingest(&observation));
+        let _ = self.events.send(FeedEvent {
+            observation,
+            diagnostic,
+        });
     }
 
     pub fn capture_failed(&self, reason: String) {
@@ -63,7 +95,7 @@ impl Inspector {
     pub(super) fn subscribe(
         &self,
     ) -> (
-        broadcast::Receiver<Observation>,
+        broadcast::Receiver<FeedEvent>,
         watch::Receiver<CaptureStatus>,
     ) {
         (self.events.subscribe(), self.status.subscribe())

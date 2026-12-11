@@ -100,6 +100,7 @@ fn encode(name: &'static str, data: impl serde::Serialize) -> Event {
 async fn events(State(state): State<StreamState>) -> Response {
     let (mut observations, mut status) = state.inspector.subscribe();
     let initial = status.borrow_and_update().clone();
+    let purchase_mode = state.inspector.purchase_mode();
     if let Some(options) = state.capture {
         state
             .start
@@ -107,6 +108,9 @@ async fn events(State(state): State<StreamState>) -> Response {
     }
     let body = stream! {
         yield Ok::<_, Infallible>(encode("capture_status", initial));
+        if purchase_mode {
+            yield Ok(encode("purchase_mode", serde_json::json!({})));
+        }
         loop {
             tokio::select! {
                 changed = status.changed() => {
@@ -115,7 +119,8 @@ async fn events(State(state): State<StreamState>) -> Response {
                     yield Ok(encode("capture_status", current));
                 }
                 event = observations.recv() => match event {
-                    Ok(event) => yield Ok(encode("observation", event)),
+                    Ok(event) if event.diagnostic.is_some() => yield Ok(encode("purchase_observation", event)),
+                    Ok(event) => yield Ok(encode("observation", event.observation)),
                     Err(broadcast::error::RecvError::Lagged(missed)) => yield Ok(encode("gap", serde_json::json!({"missed": missed}))),
                     Err(broadcast::error::RecvError::Closed) => break,
                 }

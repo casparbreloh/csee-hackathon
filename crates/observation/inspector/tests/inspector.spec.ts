@@ -123,3 +123,107 @@ test('permission events have inspectable details without invented app metadata',
   await inspector.shouldShowDeniedPermissionWithoutApp();
   await inspector.shouldShowMatchingOverviewAndJson('fixture:1');
 });
+
+test('purchase mode is announced before any purchase observations arrive', async () => {
+  await inspector.open(true);
+
+  await inspector.shouldShowPurchaseMode(true);
+  await inspector.shouldShowWaitingForEvents();
+});
+
+test('ordinary selection changes remain inspectable without purchase mode', async () => {
+  await inspector.open();
+  await inspector.publishSelection('fixture:1');
+  await inspector.publishSelection('fixture:2', { state: 'empty' }, null);
+  await inspector.publishSelection('fixture:3', { state: 'unknown' });
+
+  await inspector.shouldShowEvents(['fixture:3', 'fixture:2', 'fixture:1']);
+  await inspector.shouldShowPurchaseMode(false);
+  await inspector.selectEvent('fixture:1');
+  await inspector.shouldShowSelection('Selected', 'P-104', 'Carry Observation Requests');
+  await inspector.selectEvent('fixture:2');
+  await inspector.shouldShowSelection('Empty', '—', '—');
+  await inspector.selectEvent('fixture:3');
+  await inspector.shouldShowSelection('Unknown', '—', 'Carry Observation Requests');
+});
+
+test('malformed selection observations disclose a possible gap without entering the buffer', async () => {
+  await inspector.open();
+  await inspector.publishSelection('fixture:1', { state: 'selected', value: 104 });
+  await inspector.publishSelection('fixture:2', { state: 'empty', value: 'P-104' });
+  await inspector.publishSelection('fixture:3', { state: 'indeterminate' });
+  await inspector.publishSelection('fixture:4', { state: 'selected' });
+
+  await inspector.shouldDisclosePossibleGap();
+  await inspector.shouldShowWaitingForEvents();
+});
+
+test('a held purchase decision shows its mismatch without decorating JSON', async () => {
+  await inspector.open(true);
+  await inspector.publishSelection('fixture:1');
+  await inspector.publishPurchaseDecision('fixture:2', 'held', ['fixture:1'], 'id_mismatch');
+
+  await inspector.shouldShowEvents(['fixture:2', 'fixture:1']);
+  await inspector.selectEvent('fixture:2');
+  await inspector.shouldShowDecision('fixture:2', 'Held', 'Request and file IDs differ');
+  await inspector.shouldShowExactObservationJson('fixture:2');
+});
+
+test('purchase evidence focuses a visible row without clearing filters', async () => {
+  await inspector.open(true);
+  await inspector.publishSelection('fixture:1');
+  await inspector.publishPurchaseDecision('fixture:2', 'triggered', ['fixture:1', 'fixture:2']);
+  await inspector.searchFor('P-104');
+  await inspector.selectEvent('fixture:2');
+  await inspector.shouldShowDecision('fixture:2', 'Triggered', 'Request and file IDs match');
+  await inspector.shouldLabelPurchaseEvidence();
+
+  await inspector.followEvidence('fixture:2');
+  await inspector.shouldFocusSelectedRow('fixture:2');
+  await inspector.followEvidence('fixture:1');
+  await inspector.shouldFocusSelectedRow('fixture:1');
+  await inspector.shouldSearchFor('P-104');
+});
+
+test('purchase evidence clears filters hiding a buffered row but never links to a missing row', async () => {
+  await inspector.open(true);
+  await inspector.publishSelection('fixture:1');
+  await inspector.publishPurchaseDecision('fixture:2', 'triggered', ['fixture:1', 'fixture:99']);
+  await inspector.searchFor('P-104.txt');
+  await inspector.shouldShowEvents(['fixture:2']);
+  await inspector.selectEvent('fixture:2');
+
+  await inspector.shouldShowUnavailableEvidence('fixture:99');
+  await inspector.followEvidence('fixture:1');
+  await inspector.shouldFocusSelectedRow('fixture:1');
+  await inspector.shouldSearchFor('');
+  await inspector.shouldShowEvents(['fixture:2', 'fixture:1']);
+});
+
+test('paused purchase diagnostics use the visible snapshot, including evidence later evicted from the live buffer', async () => {
+  await inspector.open(true);
+  await inspector.publishSelection('fixture:1');
+  await inspector.pause();
+  await inspector.publishPurchaseDecision('fixture:2', 'triggered', ['fixture:1', 'fixture:2']);
+  await inspector.shouldShowEvents(['fixture:1']);
+  await inspector.resume();
+  await inspector.selectEvent('fixture:2');
+  await inspector.shouldShowDecision('fixture:2', 'Triggered', 'Request and file IDs match');
+
+  await inspector.pause();
+  await inspector.publishThroughEvent(251, 3);
+  await inspector.followEvidence('fixture:1');
+  await inspector.shouldFocusSelectedRow('fixture:1');
+  await inspector.resume();
+  await inspector.shouldShowNoDetails();
+  await inspector.selectEvent('fixture:2');
+  await inspector.shouldShowUnavailableEvidence('fixture:1');
+
+  await inspector.pause();
+  await inspector.publishPurchaseDecision('fixture:252', 'held', ['fixture:1'], 'expired_request');
+  await inspector.clear();
+  await inspector.shouldShowPausedAndEmpty();
+  await inspector.resume();
+  await inspector.shouldShowWaitingForEvents();
+  await inspector.shouldShowPurchaseMode(true);
+});

@@ -1,20 +1,30 @@
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, MantineProvider, createTheme } from '@mantine/core';
+import { Badge, Button, MantineProvider, createTheme } from '@mantine/core';
 import { EventList } from './event-list';
 import { EventFilters } from './event-filters';
 import { EventDetails } from './event-details';
 import { appName } from './observation';
-import { useInspector } from './use-inspector';
+import { emptyFilters, useInspector } from './use-inspector';
 import './styles.css';
 
 function Inspector() {
   const state = useInspector();
-  const apps = state.events.flatMap(event => { const name = appName(event); return name ? [name] : []; });
-  const kinds = state.events.map(event => event.kind);
+  const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null);
+  const apps = state.events.flatMap(({ observation }) => { const name = appName(observation); return name ? [name] : []; });
+  const kinds = state.events.map(({ observation }) => observation.kind);
+  const buffered = new Map(state.events.map(({ observation }) => [observation.event_id, observation]));
+  function followEvidence(id: string) {
+    if (!buffered.has(id)) return;
+    if (!state.visible.some(({ observation }) => observation.event_id === id)) state.setFilters(emptyFilters);
+    state.select(id);
+    setFocusRequest({ id });
+  }
   return <>
     <a className="sr-only focus:not-sr-only" href="#inspector">Skip to event inspector</a>
     <main id="inspector" aria-label="Observation events" className="mx-auto min-h-screen max-w-450 px-4 pb-8 text-ink lg:px-9">
-      <div className="flex justify-end pt-4 pb-3">
+      <div className="flex items-center justify-end gap-3 pt-4 pb-3">
+        {state.purchaseMode && <Badge variant="light" color="gray" size="sm" tt="none">Purchase mode</Badge>}
         <StreamStatus connection={state.connection} paused={state.paused} failed={state.captureError !== null}/>
       </div>
       <EventFilters filters={state.filters} apps={apps} kinds={kinds} onChange={state.setFilters}/>
@@ -22,8 +32,8 @@ function Inspector() {
       {state.captureError !== null && <div role="alert" className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"><strong>Capture stopped. </strong><span>{state.captureError}</span><span> Restart the inspector to resume capture.</span></div>}
       {state.gap && <p role="status" className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">Some events may be missing.</p>}
       <div className="grid min-h-100 overflow-hidden rounded-lg border border-line bg-white shadow-xs lg:grid-cols-[minmax(0,1fr)_340px]">
-        <EventList visible={state.visible} total={state.events.length} selected={state.selected?.event_id} paused={state.paused} onSelect={state.select} onToggle={state.togglePause} onClear={state.clear}/>
-        <EventDetails event={state.selected}/>
+        <EventList visible={state.visible} total={state.events.length} selected={state.selected?.observation.event_id} paused={state.paused} focusRequest={focusRequest} onSelect={state.select} onToggle={state.togglePause} onClear={state.clear}/>
+        <EventDetails item={state.selected} buffered={buffered} onFollow={followEvidence}/>
       </div>
     </main>
   </>;
