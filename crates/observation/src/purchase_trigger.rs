@@ -1,7 +1,7 @@
-use crate::capture::{AppIdentity, Change, Observation, Selection};
-
-const REQUEST_WINDOW: &str = "Carry Observation Requests";
-const INTAKE_WINDOW: &str = "Carry Observation Intake";
+use crate::{
+    capture::{AppIdentity, Change, Observation, Selection},
+    request_profiles::{RequestApp, RequestProfiles},
+};
 const HANDOFF_MS: u64 = 30_000;
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -46,23 +46,9 @@ struct FinderSelection {
     event_id: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum App {
-    Numbers,
-    Finder,
-    Other,
-}
-
-fn app_kind(app: &AppIdentity) -> App {
-    match app.bundle_id.as_deref() {
-        Some("com.apple.Numbers" | "com.apple.iWork.Numbers") => App::Numbers,
-        Some("com.apple.finder") => App::Finder,
-        _ => App::Other,
-    }
-}
-
 #[derive(Default)]
 pub struct PurchaseTrigger {
+    profiles: RequestProfiles,
     session_id: String,
     sequence: u64,
     last_event_id: String,
@@ -73,6 +59,13 @@ pub struct PurchaseTrigger {
 }
 
 impl PurchaseTrigger {
+    pub fn with_profiles(profiles: RequestProfiles) -> Self {
+        Self {
+            profiles,
+            ..Self::default()
+        }
+    }
+
     pub fn ingest(&mut self, event: &Observation) -> Option<PurchaseDecision> {
         self.observe(event, |_, _| {})
     }
@@ -97,11 +90,11 @@ impl PurchaseTrigger {
         use PurchaseHoldReason::*;
 
         if event.schema_version != 1 {
-            *self = Self::default();
+            *self = Self::with_profiles(self.profiles.clone());
             return None;
         }
         if self.session_id != event.session_id {
-            *self = Self::default();
+            *self = Self::with_profiles(self.profiles.clone());
             self.session_id.clone_from(&event.session_id);
         }
         if self.sequence.checked_add(1) != Some(event.sequence) {
@@ -125,8 +118,9 @@ impl PurchaseTrigger {
                 self.finder_baseline = None;
             }
             Change::AppActivated { app } => {
-                if self.app.as_ref().map(app_kind) != Some(App::Numbers)
-                    || app_kind(app) != App::Finder
+                if self.app.as_ref().and_then(|app| self.profiles.app(app))
+                    != Some(RequestApp::Numbers)
+                    || self.profiles.app(app) != Some(RequestApp::Finder)
                 {
                     self.request = None;
                 }
@@ -141,31 +135,29 @@ impl PurchaseTrigger {
                 app,
                 window_title,
                 selection,
-            } if self.granted && self.app.as_ref() == Some(app) => match app_kind(app) {
-                App::Numbers => {
+            } if self.granted && self.app.as_ref() == Some(app) => match self.profiles.app(app) {
+                Some(RequestApp::Numbers) => {
                     self.request = None;
                     let title = window_title.as_deref()?;
-                    if title.strip_suffix(".csv").unwrap_or(title) != REQUEST_WINDOW {
+                    if !self.profiles.numbers_window(title) {
                         return None;
                     }
                     if *selection == Selection::Unknown {
                         hold(UnknownSelection, &[]);
                     }
-                    let Selection::Selected(id) = selection else {
-                        return None;
-                    };
-                    if id.strip_prefix("P-").is_some_and(|digits| {
-                        digits.len() == 3 && digits.bytes().all(|byte| byte.is_ascii_digit())
-                    }) {
+                    if let Some(id) = self.profiles.numbers_id(selection) {
                         self.request = Some(RequestSelection {
-                            id: id.clone(),
+                            id: id.to_owned(),
                             event_id: event.event_id.clone(),
                             at_ms: event.observed_at_ms,
                         });
                     }
                 }
-                App::Finder => {
-                    if window_title.as_deref() != Some(INTAKE_WINDOW) {
+                Some(RequestApp::Finder) => {
+                    if !window_title
+                        .as_deref()
+                        .is_some_and(|title| self.profiles.finder_window(title))
+                    {
                         if self.finder_baseline.take().is_some() {
                             self.request = None;
                         }
@@ -191,7 +183,7 @@ impl PurchaseTrigger {
                         return None;
                     };
                     let matches_request =
-                        filename.strip_suffix(".txt") == Some(request.id.as_str());
+                        self.profiles.finder_id(filename) == Some(request.id.as_str());
                     let Some(previous) = previous else {
                         if matches_request {
                             hold(AlreadySelectedMatchingFile, &[&request.event_id]);
@@ -216,7 +208,7 @@ impl PurchaseTrigger {
                         evidence_event_ids: [request.event_id, event.event_id.clone()],
                     });
                 }
-                App::Other => {}
+                Some(RequestApp::Mail) | None => {}
             },
             _ => {}
         }

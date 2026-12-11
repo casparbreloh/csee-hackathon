@@ -3,6 +3,7 @@ use carry_observation::{
     purchase_trigger::{
         PurchaseDecision, PurchaseHold, PurchaseHoldReason, PurchaseOutcome, PurchaseTrigger,
     },
+    request_profiles::RequestProfiles,
 };
 
 const MATCH: &str = include_str!("fixtures/purchase/match.ndjson");
@@ -45,7 +46,10 @@ impl Replay {
     }
 
     fn decisions(&self) -> Vec<PurchaseDecision> {
-        let mut rule = PurchaseTrigger::default();
+        self.decisions_with(PurchaseTrigger::default())
+    }
+
+    fn decisions_with(&self, mut rule: PurchaseTrigger) -> Vec<PurchaseDecision> {
         self.0
             .iter()
             .filter_map(|event| rule.ingest(event))
@@ -120,6 +124,28 @@ fn matching_new_file_selection_triggers_once_with_both_selection_events() {
     replay.0.push(repeated);
 
     replay.should_trigger_for_matching_request();
+}
+
+#[test]
+fn numbers_and_finder_follow_updated_profile_selectors() {
+    let profile = include_str!("../profiles/purchase.v1.json")
+        .replace("Carry Observation Requests", "Fictional Orders")
+        .replace(".txt", ".csv");
+    let input = MATCH
+        .replace("Carry Observation Requests", "Fictional Orders")
+        .replace(".txt", ".csv");
+    let replay = Replay::load(&input);
+    let rule = PurchaseTrigger::with_profiles(RequestProfiles::from_json(&profile).unwrap());
+
+    assert_eq!(
+        replay.decisions_with(rule),
+        [PurchaseDecision {
+            request_id: "P-104".into(),
+            filename: "P-104.csv".into(),
+            evidence_event_ids: ["purchase-match:3".into(), "purchase-match:6".into()],
+        }]
+    );
+    replay.should_hold();
 }
 
 #[test]

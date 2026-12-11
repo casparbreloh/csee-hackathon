@@ -2,7 +2,7 @@
 
 ## Pipeline
 
-- Swift observes app activation and Accessibility focus changes, reads an initial snapshot, and listens for value changes where supported. No screenshots, UI-tree traversal or keyboard hooks.
+- In general capture, Swift observes app activation and Accessibility focus changes, reads an initial snapshot, and listens for value changes where supported. No screenshots, UI-tree traversal or keyboard hooks.
 - Native transport parses NDJSON with a 1 MiB event limit. Malformed events and helper failures terminate the stream explicitly.
 - `CaptureSession` normalizes events and owns current `Context`, clearing stale focus after app/window changes, permission loss or unavailable data. Background focus events are ignored.
 - `MacosCapture` exposes a pull-based stream and `context()`, without an unbounded history buffer. Drop stops/reaps the helper; parent exit also stops it.
@@ -18,7 +18,7 @@
 - Omit `--duration-seconds` to stream until Ctrl-C; `--max-events N` limits output. Permission checks do not prompt unless `--request-permission` is supplied.
 - Accessibility support varies by app. Default capture reports unsupported subscriptions and retries on app activation; it has no polling fallback.
 - The build compiles a Swift helper into Cargo's output directory. Distribution and macOS cross-compilation are not covered. Non-macOS platforms support processing tests, not live capture.
-- The [event inspector](inspector.md) uses default capture. The [Numbers → Finder trigger](purchase-trigger.md) and [Mail → Numbers correlation](mail-numbers.md) can read recorded NDJSON or use their own opt-in capture modes.
+- The [event inspector](inspector.md) uses default capture. The [Numbers → Finder trigger](purchase-trigger.md) and [Mail → Numbers correlation](mail-numbers.md) can read recorded NDJSON or use opt-in capture with [shared request profiles](request-profiles.md).
 
 ## Live verification
 
