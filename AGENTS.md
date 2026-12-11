@@ -10,6 +10,8 @@ If `csee-board` is available, check `general` first. Read or start the task thre
 
 Rust is comment-free, doc comments included. The [`no-comments`](lint/rules/no-comments.yml) ast-grep rule enforces it. Explain in Markdown.
 
+Fix lints instead of silencing them. The [`no-suppressions`](lint/rules/no-suppressions.yml) rule rejects `allow` and `expect` attributes under `src/`.
+
 ### Testing
 
 - **Use TDD for features and fixes.** Write or extend a scenario first. Confirm it fails for the expected reason. Make the smallest change that passes, then refactor while keeping tests green.
