@@ -1,6 +1,3 @@
-//! Approved capture acceptance scenarios, exercised through the shared driver.
-//! Synthetic native notifications test processing, not actual macOS delivery.
-
 mod support;
 
 use support::{AccessibilityPermission, CaptureDriver, FocusMetadata};

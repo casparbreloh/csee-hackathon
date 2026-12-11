@@ -10,16 +10,12 @@ const MAX_EVENT_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, Default)]
 pub struct CaptureOptions {
-    /// False by default: checking permission must not open system UI.
     pub request_permission: bool,
-    /// Stop the native source after this duration. None streams until dropped.
     pub duration: Option<Duration>,
-    /// Emit permission status and exit without reading application content.
     pub permission_check_only: bool,
     pub purchase_selections: bool,
 }
 
-/// Native transport only; session state belongs to the application layer.
 pub(crate) struct MacosSource {
     child: Child,
     stdout: BufReader<ChildStdout>,

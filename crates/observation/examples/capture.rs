@@ -1,4 +1,3 @@
-//! Standalone NDJSON capture diagnostic, independent of desktop and agent.
 use carry_observation::capture::{CaptureOptions, MacosCapture};
 use std::{
     io::{self, Write},
