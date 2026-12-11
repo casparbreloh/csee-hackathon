@@ -3,7 +3,9 @@ mod numbers;
 mod suggestion;
 
 use self::{finder::Finder, numbers::Numbers};
-use carry_agent::{Context, Decision, OpenAI, Outcome, PurchaseDesk, Request, decide, model_name};
+use carry_agent::{
+    Context, Decision, Demonstration, OpenAI, Outcome, PurchaseDesk, Request, Trace, model_name,
+};
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
@@ -32,12 +34,20 @@ fn observation(app: &str, item: &str, activity: impl Into<String>) -> Activity {
     }
 }
 
-fn context(mut demonstration: Vec<Activity>, mut recent: Activity) -> Context {
-    for (i, event) in demonstration.iter_mut().chain([&mut recent]).enumerate() {
-        event.time_ms = i as u64 * 1000;
+fn demonstration(event: Activity, queue: &str) -> Demonstration {
+    Demonstration {
+        result: Request {
+            id: event.item.clone(),
+            queue: queue.into(),
+        },
+        events: vec![event],
     }
+}
+
+fn context(demonstrations: Vec<Demonstration>, recent: Activity) -> Context {
     Context {
-        demonstration,
+        demonstrations,
+        destinations: vec!["Vendor review".into()],
         selected: Some(Request {
             id: recent.item.clone(),
             queue: "Intake".into(),
@@ -79,7 +89,23 @@ async fn run_demo<D: Demo>(mut desk: D, client: OpenAI, mtm: MainThreadMarker) -
     };
     let model = model_name();
     println!("Checking selection with {model}");
-    let offer = match decide(&client, &model, &context).await? {
+    let (decision, mut trace) = Trace::decide(&client, &model, &context).await;
+    let result = decision
+        .map_err(Into::into)
+        .and_then(|decision| present(&mut desk, mtm, decision, &mut trace));
+    if let Err(error) = trace.export_if_configured().await {
+        eprintln!("{error}");
+    }
+    result
+}
+
+fn present<D: Demo>(
+    desk: &mut D,
+    mtm: MainThreadMarker,
+    decision: Decision,
+    trace: &mut Trace,
+) -> Result<()> {
+    let offer = match decision {
         Decision::Wait => return Ok(()),
         Decision::Ask { question } => {
             println!("{question}");
@@ -87,19 +113,24 @@ async fn run_demo<D: Demo>(mut desk: D, client: OpenAI, mtm: MainThreadMarker) -
         }
         Decision::Offer(offer) => offer,
     };
-    let Some((anchor, _)) = desk.observe()? else {
+    let Some((anchor, _)) = desk.observe()?.filter(|(_, now)| {
+        now.selected.as_ref() == Some(offer.request())
+            && now.destinations.iter().any(|d| d == offer.destination())
+    }) else {
         println!("Selection changed while deciding");
         return Ok(());
     };
     let title = format!("{} {}", D::ACTION, offer.destination());
     println!("{title}");
     if !suggestion::accept(D::APP, anchor, &title, mtm)? {
+        trace.dismiss();
         return Ok(());
     }
-    let outcome = offer.accept(&mut desk)?;
+    let verified = format!("Verified in {}", offer.destination());
+    let outcome = trace.accept(offer, desk)?;
     println!("{outcome:?}");
     let message = match outcome {
-        Outcome::Verified => "Verified in Vendor review",
+        Outcome::Verified => verified.as_str(),
         Outcome::ContextChanged => "Selection changed. Cancelled.",
         Outcome::Unverified => "Check the result in the app",
     };

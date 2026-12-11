@@ -1,0 +1,47 @@
+# Routing and evaluation
+
+A demonstration pairs one request’s ordered events with its observed final queue. The model compares the current activity to the examples and can cite a previous request by ID. Rust resolves that citation, checks the destination against the adapter’s exact list and binds the offer to the current request. The model cannot supply an executable target or a new queue.
+
+Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each example must have a unique ID, nonempty events for that ID, and a final result. The latest recent event must describe the selection. Treat a demonstrated final queue as terminal for this single-step workflow. Invalid context yields `Wait` before the model call. Invalid model output is an error.
+
+A confirmed move requires an exact match on both ID and queue from a fresh read. A stale selection stops before the move. A missing, failed or mismatched read after a move means `Unverified`. Never automatically repeat a move to fix missing evidence.
+
+## Run the evaluation
+
+From the repository root, run the offline suite with no credentials. It exercises the schema, decision guards, simulated desk, scoring and a loopback Langfuse receiver.
+
+```sh
+cargo test --locked -p carry-agent
+```
+
+Set `OPENAI_API_KEY` for the live run. Optionally select a model with `CARRY_MODEL`. The command makes eight model requests and simulates acceptance in memory. It never operates the desktop.
+
+```sh
+cargo run --locked -p carry-agent --example evaluate
+```
+
+Each JSON line gives the case, expected and actual decisions, outcome, decision latency and trace ID. The last line summarizes the run. A mismatch, skipped model, provider failure or configured export failure exits nonzero. The [cases](examples/evaluate/cases.rs) keep labels and desk faults out of the model input.
+
+| Case | Expected decision | Expected after Tab |
+| --- | --- | --- |
+| New vendor | Vendor review | Verified |
+| Same selection, reversed examples | Purchasing | Verified |
+| Renewal | Purchasing | Verified |
+| Missing category | Ask | No action |
+| Editing or conflicting examples (two cases) | Wait | No interruption |
+| Selection changed | Vendor review | Context changed |
+| Readback failed | Vendor review | Unverified |
+
+A perfect run has eight correct decisions and **three verified moves out of five simulated accepts**. The two remaining cases check that Carry withholds success. Ask is scored by decision kind. Review the wording separately. Scripted responses test the evaluator and cannot establish model accuracy.
+
+## Langfuse
+
+Set `LANGFUSE_BASE_URL` to your project’s HTTPS origin, plus `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the process environment. Omit all three to disable export. Only loopback endpoints allow plain HTTP. Keep keys out of fixture files.
+
+The desktop and replay example export after the interaction. An export failure leaves the decision and verification result intact. The evaluation runner reports export errors separately. Look up a trace ID from the JSON output in Langfuse. Inspect the agent span, its model generation and, on acceptance, the move and readback span. The evaluation environment separates simulated actions from desktop feedback.
+
+- `decision_correct` counts errors as failures. `wrong_offer` measures incorrect offers among offers. `unwanted_interruption` counts both questions and offers on quiet cases.
+- `accepted` records a pick or dismissal. `verified_completion` and `context_changed` apply to accepted offers. `outcome_correct` compares the actual outcome to the expected one on simulated accepts.
+- `latency_ms` measures successful model decisions before interaction or export. Generation spans include model and available token counts.
+
+The [OTLP exporter](https://langfuse.com/integrations/native/opentelemetry) sends counts, decision kind, destination index, timings, model usage, outcome and static evaluation labels. [Scores](https://langfuse.com/docs/evaluation/evaluation-methods/scores-via-sdk) link by trace ID. Raw activities, request IDs, queue names, questions and credentials stay out of telemetry. OpenAI still receives the decision context. Use fictional data.

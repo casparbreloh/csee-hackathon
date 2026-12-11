@@ -1,93 +1,73 @@
-use carry_agent::{Context, Decision, Outcome, PurchaseDesk, Request, decide};
+mod support;
+
+use carry_agent::{Context, Decision, DecisionError, decide};
 use rig_core::providers::openai::OpenAIConfig;
 use rig_http::test_utils::RecordingHttpClient;
 use serde_json::json;
-
-struct Desk {
-    selected: Request,
-    readable: bool,
-}
-
-impl PurchaseDesk for Desk {
-    type Error = &'static str;
-
-    fn move_if_current(
-        &mut self,
-        expected: &Request,
-        destination: &str,
-    ) -> Result<bool, Self::Error> {
-        if self.selected != *expected {
-            return Ok(false);
-        }
-        self.selected.queue = destination.into();
-        Ok(true)
-    }
-
-    fn read_request(&mut self, id: &str) -> Result<Option<Request>, Self::Error> {
-        if !self.readable {
-            return Err("destination unavailable");
-        }
-        Ok((id == self.selected.id).then(|| self.selected.clone()))
-    }
-}
-
-fn context() -> Context {
-    serde_json::from_str(include_str!("fixtures/purchase.json")).unwrap()
-}
-
-async fn decision(context: &Context, choice: serde_json::Value) -> Decision {
-    let response = json!({
-        "id": "resp_test", "model": "gpt-5.2", "status": "completed",
-        "output": [{"type":"message", "id":"msg_test", "role":"assistant", "status":"completed",
-            "content":[{"type":"output_text","text":json!({"decision":choice}).to_string(),"annotations":[]}]}]
-    });
-    let client = OpenAIConfig::new("test").connect(RecordingHttpClient::new(response.to_string()));
-    decide(&client, "gpt-5.2", context).await.unwrap()
-}
+use support::{context, decision, response};
 
 #[tokio::test]
-async fn offer_uses_the_selected_request_and_the_workflow_destination() {
-    let input = context();
-    let reply = json!({"kind": "offer", "destination": "Approved", "id": "P-999"});
-    let offer = decision(&input, reply).await;
-    assert_eq!(
-        serde_json::to_value(offer).unwrap(),
-        json!({
-            "kind": "offer",
-            "request": {"id": "P-104", "queue": "Intake"},
-            "destination": "Vendor review"
-        })
-    );
-}
-
-#[tokio::test]
-async fn accept_rechecks_the_selection_and_reads_back_the_move() {
-    let context = context();
-    for (id, queue, readable, expected) in [
-        ("P-104", "Intake", true, Outcome::Verified),
-        ("P-105", "Intake", true, Outcome::ContextChanged),
-        ("P-104", "Approved", true, Outcome::ContextChanged),
-        ("P-104", "Vendor review", true, Outcome::ContextChanged),
-        ("P-104", "Intake", false, Outcome::Unverified),
+async fn the_same_match_follows_the_demonstrated_routing_rule() {
+    let mut input = context();
+    for (destination, other) in [
+        ("Vendor review", "Purchasing"),
+        ("Purchasing", "Vendor review"),
     ] {
-        let mut desk = Desk {
-            selected: Request {
-                queue: queue.into(),
-                id: id.into(),
-            },
-            readable,
-        };
-        let Decision::Offer(offer) = decision(&context, json!({"kind":"offer"})).await else {
-            panic!("expected an offer")
-        };
-        assert_eq!(offer.accept(&mut desk).unwrap(), expected);
-        let expected_queue = if expected == Outcome::ContextChanged {
-            queue
-        } else {
-            "Vendor review"
-        };
-        assert_eq!(desk.selected.queue, expected_queue);
+        input.demonstrations[0].result.queue = destination.into();
+        input.demonstrations[1].result.queue = other.into();
+        let reply = decision(&input, json!({"kind":"offer","example_id":"P-103"})).await;
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({
+                "kind": "offer",
+                "request": {"id": "P-104", "queue": "Intake"},
+                "destination": destination
+            })
+        );
     }
+}
+
+#[tokio::test]
+async fn unsupported_and_missing_examples_cannot_authorize_an_offer() {
+    let mut input = context();
+    input.destinations = vec!["Purchasing".into()];
+    for id in ["P-103", "P-104", "P-999"] {
+        assert!(matches!(
+            decision(&input, json!({"kind":"offer","example_id":id})).await,
+            Decision::Wait
+        ));
+    }
+    input.recent[0].activity = "Finished reading a renewal".into();
+    let Decision::Offer(offer) =
+        decision(&input, json!({"kind":"offer","example_id":"P-102"})).await
+    else {
+        panic!("expected an offer")
+    };
+    assert_eq!(offer.destination(), "Purchasing");
+}
+
+#[tokio::test]
+async fn malformed_and_incomplete_model_answers_are_errors() {
+    for invalid in [
+        json!({"kind":"offer"}),
+        json!({"kind":"offer","example_id":-1}),
+        json!({"kind":"offer","example_id":"P-103","id":"P-999","destination":"Approved"}),
+    ] {
+        let http = RecordingHttpClient::new(response(invalid).to_string());
+        let client = OpenAIConfig::new("test").connect(http);
+        assert!(matches!(
+            decide(&client, "test", &context()).await,
+            Err(DecisionError::Json(_))
+        ));
+    }
+    let mut reply = response(json!({"kind":"offer","example_id":"P-103"}));
+    reply["status"] = json!("incomplete");
+    reply["incomplete_details"] = json!({"reason":"max_output_tokens"});
+    let client = OpenAIConfig::new("test").connect(RecordingHttpClient::new(reply.to_string()));
+    assert!(matches!(
+        decide(&client, "test", &context()).await,
+        Err(DecisionError::Incomplete)
+    ));
 }
 
 #[tokio::test]
@@ -109,30 +89,42 @@ async fn ask_and_wait_are_distinct_ui_decisions() {
 }
 
 #[tokio::test]
-async fn incomplete_or_already_routed_requests_skip_the_model() {
+async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
     let http = RecordingHttpClient::new("");
     let client = OpenAIConfig::new("test").connect(http.clone());
-    let mut routed = context();
-    routed.selected.as_mut().unwrap().queue = " vendor REVIEW ".into();
-    for input in [
-        routed,
-        Context {
-            selected: None,
-            ..context()
+    let mutations: &[fn(&mut Context)] = &[
+        |c| c.selected = None,
+        |c| c.selected.as_mut().unwrap().queue.clear(),
+        |c| {
+            c.selected.as_mut().unwrap().queue = " vendor REVIEW ".into();
+            c.destinations.remove(0);
         },
-        Context {
-            demonstration: vec![],
-            ..context()
+        |c| c.recent.clear(),
+        |c| c.recent.reverse(),
+        |c| c.recent.last_mut().unwrap().item = "P-105".into(),
+        |c| c.destinations.clear(),
+        |c| c.destinations = vec!["Approved".into()],
+        |c| c.demonstrations.clear(),
+        |c| c.demonstrations[0].events.clear(),
+        |c| c.demonstrations[0].events.reverse(),
+        |c| c.demonstrations[0].events[0].item = "P-102".into(),
+        |c| c.demonstrations[0].result.queue.clear(),
+        |c| c.demonstrations.push(c.demonstrations[0].clone()),
+        |c| {
+            c.selected.as_mut().unwrap().id = "P-103".into();
+            c.recent.last_mut().unwrap().item = "P-103".into();
         },
-        Context {
-            recent: vec![],
-            ..context()
-        },
-    ] {
-        assert!(matches!(
-            decide(&client, "test", &input).await.unwrap(),
-            Decision::Wait
-        ));
+    ];
+    for mutate in mutations {
+        let mut input = context();
+        mutate(&mut input);
+        assert!(
+            matches!(
+                decide(&client, "test", &input).await.unwrap(),
+                Decision::Wait
+            ),
+            "{input:?}"
+        );
     }
     assert!(http.requests().is_empty());
 }

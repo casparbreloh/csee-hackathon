@@ -18,7 +18,7 @@ cargo run --locked -p carry-desktop -- --numbers
 2. Select **C6** (“New vendor”). Carry reads the four completed examples and the selected request from the sample table. It sends these observations to OpenAI to decide whether to offer **D6 → Vendor review**.
 3. Press **Tab** while the suggestion is visible. Carry rechecks the document, sheet, selection, sample values and blank destination, then fills D6. A checkmark means it read the value back from Numbers. Close the sample without saving when finished.
 
-This is a single workflow with a fixed destination. The model decides when to suggest it. The adapter only targets the generated sample. The panel position assumes the default table layout. Carry embeds Agent Desktop for window bounds and uses in-process AppleScript for Numbers cells.
+The model matches the selection to completed examples. This sample adapter supports only Vendor review. The adapter only targets the generated sample. The panel position assumes the default table layout. Carry embeds Agent Desktop for window bounds and uses in-process AppleScript for Numbers cells.
 
 ### Finder
 
@@ -36,7 +36,7 @@ Both demos run once. **Esc**, another key, a click, scrolling or leaving the app
 cargo run --locked -p carry-agent --example replay < crates/agent/tests/fixtures/purchase.json
 ```
 
-The command reads one context and prints one JSON decision. Supply the recorded demonstration and recent observations oldest first. The desktop UI can call `carry_agent::decide` directly and match the result.
+The command reads one context and prints one JSON decision. Supply ordered demonstrations with their final results, recent observations oldest first, the selected request and supported destinations. The desktop UI can call `carry_agent::decide` directly and match the result.
 
 - `Wait` keeps the UI quiet.
 - `Ask { question }` requests a clarification. Record the question and its answer together in the next observation, then decide again.
@@ -44,4 +44,4 @@ The command reads one context and prints one JSON decision. Supply the recorded 
 
 On a decision error, clear the visible offer and report the provider or parsing failure. Keep the offer in the desktop process until acceptance or dismissal. The native adapter implements `PurchaseDesk` to conditionally move the selected request and read it back by ID. Display success only for `Outcome::Verified`. An `Unverified` result means the adapter reported a move but Carry could not confirm it on a fresh read. Inspect the desk before retrying.
 
-Run `cargo test --locked -p carry-agent` to exercise the handoff offline with a scripted model response.
+See [agent evaluation](crates/agent/README.md) for the eight-case replay suite, verification rules and optional Langfuse tracing.
