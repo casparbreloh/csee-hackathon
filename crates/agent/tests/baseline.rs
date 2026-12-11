@@ -1,4 +1,6 @@
-use carry_agent::{Context, Decision, Outcome, PurchaseDesk, Request, decide};
+use carry_agent::{
+    Action, Context, Decision, Outcome, Plan, Proposal, PurchaseDesk, Request, decide,
+};
 use rig_core::providers::openai::OpenAIConfig;
 use rig_http::test_utils::RecordingHttpClient;
 use serde_json::json;
@@ -48,14 +50,28 @@ async fn decision(context: &Context, choice: serde_json::Value) -> Decision {
 #[tokio::test]
 async fn offer_uses_the_selected_request_and_the_workflow_destination() {
     let input = context();
-    let reply = json!({"kind": "offer", "destination": "Approved", "id": "P-999"});
+    let reply = json!({"kind": "offer", "reason": " New vendor, like P-103 ", "destination": "Approved", "id": "P-999"});
     let offer = decision(&input, reply).await;
     assert_eq!(
-        serde_json::to_value(offer).unwrap(),
+        serde_json::to_value(&offer).unwrap(),
         json!({
             "kind": "offer",
             "request": {"id": "P-104", "queue": "Intake"},
-            "destination": "Vendor review"
+            "destination": "Vendor review",
+            "reason": "New vendor, like P-103",
+            "runs": 1
+        })
+    );
+    assert_eq!(
+        offer.proposal(),
+        Proposal::Offer(Plan {
+            action: Action::Route {
+                item: "P-104".into(),
+                destination: "Vendor review".into(),
+            },
+            reason: "New vendor, like P-103".into(),
+            runs: 1,
+            alternative: None,
         })
     );
 }
@@ -77,7 +93,7 @@ async fn accept_rechecks_the_selection_and_reads_back_the_move() {
             },
             readable,
         };
-        let Decision::Offer(offer) = decision(&context, json!({"kind":"offer"})).await else {
+        let Decision::Offer(offer) = decision(&context, json!({"kind":"offer","reason":"New vendor"})).await else {
             panic!("expected an offer")
         };
         assert_eq!(offer.accept(&mut desk).unwrap(), expected);
@@ -97,13 +113,18 @@ async fn ask_and_wait_are_distinct_ui_decisions() {
         decision(&context, json!({"kind":"wait"})).await,
         Decision::Wait
     ));
-    let ask = json!({"kind":"ask","question":"Is this a new vendor?"});
+    let ask = json!({"kind":"ask","question":" Is this a new vendor? ","options":["Yes", " ", "No", "Unsure", "Later"]});
     assert_eq!(
-        serde_json::to_value(decision(&context, ask.clone()).await).unwrap(),
-        ask
+        serde_json::to_value(decision(&context, ask).await).unwrap(),
+        json!({"kind":"ask","question":"Is this a new vendor?","options":["Yes", "No", "Unsure"]})
+    );
+    let bare = json!({"kind":"ask","question":"Is this a new vendor?","options":[]});
+    assert_eq!(
+        serde_json::to_value(decision(&context, bare).await).unwrap(),
+        json!({"kind":"ask","question":"Is this a new vendor?"})
     );
     assert!(matches!(
-        decision(&context, json!({"kind":"ask","question":"  "})).await,
+        decision(&context, json!({"kind":"ask","question":"  ","options":["Yes"]})).await,
         Decision::Wait
     ));
 }
