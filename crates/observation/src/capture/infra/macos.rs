@@ -14,6 +14,7 @@ pub struct CaptureOptions {
     pub duration: Option<Duration>,
     pub permission_check_only: bool,
     pub purchase_selections: bool,
+    pub mail_numbers: bool,
 }
 
 pub(crate) struct MacosSource {
@@ -42,6 +43,9 @@ impl MacosSource {
         }
         if options.purchase_selections {
             command.arg("--purchase-selections");
+        }
+        if options.mail_numbers {
+            command.arg("--mail-numbers");
         }
         if let Some(duration) = options.duration {
             command.args(["--duration-seconds", &duration.as_secs_f64().to_string()]);

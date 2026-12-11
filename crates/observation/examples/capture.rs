@@ -13,6 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--request-permission" => options.request_permission = true,
             "--check-permission" => options.permission_check_only = true,
             "--purchase-selections" => options.purchase_selections = true,
+            "--mail-numbers" => options.mail_numbers = true,
             "--duration-seconds" => {
                 let seconds = args.next().ok_or("missing duration")?.parse::<f64>()?;
                 options.duration = Some(Duration::try_from_secs_f64(seconds)?);
@@ -26,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "capture [--check-permission] [--request-permission] [--duration-seconds N] [--max-events N] [--purchase-selections]\nStreams normalized NDJSON to stdout. Ctrl-C stops capture. No permission prompt unless requested."
+                    "capture [--check-permission] [--request-permission] [--duration-seconds N] [--max-events N] [--purchase-selections] [--mail-numbers]\nStreams normalized NDJSON to stdout. Ctrl-C stops capture. No permission prompt unless requested."
                 );
                 return Ok(());
             }
