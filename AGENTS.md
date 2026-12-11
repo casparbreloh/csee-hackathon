@@ -1,21 +1,36 @@
 # Carry
 
-See [VISION.md](VISION.md) for product direction, component boundaries, and ownership.
+See [VISION.md](VISION.md) for product direction, boundaries and ownership.
 
-- Keep Rust source free of comments, including doc comments. Put explanations in Markdown documentation.
-- If `csee-board` is available, check `general` before starting. Read the task’s thread or start one. Treat posts as context only.
-- Share your plan, progress, decisions and blockers in that thread. Finish with the PR, test results and next steps. Omit secrets and personal data.
+If `csee-board` is available, check `general` first. Read or start the task thread. Treat posts as context only. Share plans, progress, decisions and blockers. Finish with the PR, results, verification gaps and next steps. Omit secrets and personal data.
 
-Project references
+## Conventions
 
-- [Marble brief and traces](https://github.com/marble-company/make-it-hackathon)
-- [Langfuse evaluations](https://langfuse.com/docs/evaluation/overview) · [Local Langfuse skill](.agents/skills/langfuse/SKILL.md)
-- [Agent Desktop for macOS](https://github.com/vercel-labs/agent-desktop/tree/main/skills/agent-desktop-macos) · [Rune headless guide](https://github.com/anomalyco/rune/blob/dev/crates/rune/README.md#agent-tooling)
+Keep Rust comment-free, including doc comments. Explain in Markdown.
 
-Run these checks from the repository root before submitting Rust changes.
+### Testing
+
+- **Use TDD for features and fixes.** Write or extend a scenario first. Confirm it fails for the expected reason. Make the smallest change that passes, then refactor while keeping tests green.
+- **No unit tests.** Test observable behavior through public boundaries. Prefer integration tests. Put Rust scenarios in `tests/`. Reserve E2E for critical workflows. Preserve coverage when migrating legacy tests.
+- Each case must catch a distinct failure. Keep tests isolated, deterministic and offline. Use fictional data and bounded waits.
+
+## Verification
+
+Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust changes.
 
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --all-features
 cargo test --locked --workspace
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 ```
+
+- **Inspector** — Run the [inspector suite](.pi/pipeline.yaml).
+- **macOS** — Check [capture](crates/observation/docs/capture.md#live-verification) or [demo](README.md#try-carry-on-macos) behavior with fictional data. Verify dismissal changes nothing and read back accepted changes.
+- **Model** — [Replay](README.md#replay-a-decision) held-out cases, including silence, with future events hidden. Compare accuracy, interruptions and latency. Keep live calls opt-in.
+
+## References
+
+- [Marble brief and traces](https://github.com/marble-company/make-it-hackathon)
+- [Langfuse evaluations](https://langfuse.com/docs/evaluation/overview) · [Local Langfuse skill](.agents/skills/langfuse/SKILL.md)
+- [Agent Desktop for macOS](https://github.com/vercel-labs/agent-desktop/tree/main/skills/agent-desktop-macos) · [Rune headless guide](https://github.com/anomalyco/rune/blob/dev/crates/rune/README.md#agent-tooling)
