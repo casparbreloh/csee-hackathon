@@ -1,8 +1,10 @@
 mod decision;
 mod langfuse;
+mod plan;
 mod trace;
 
 pub use langfuse::{ExportError, Langfuse};
+pub use plan::{Action, Plan, Proposal, Question};
 pub use trace::Trace;
 use trace::Usage;
 
@@ -42,14 +44,26 @@ impl Request {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Decision {
     Wait,
-    Ask { question: String },
+    Ask(Question),
     Offer(Offer),
+}
+
+impl Decision {
+    pub fn proposal(&self) -> Proposal {
+        match self {
+            Decision::Wait => Proposal::Wait,
+            Decision::Ask(question) => Proposal::Ask(question.clone()),
+            Decision::Offer(offer) => Proposal::Offer(offer.plan()),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
 pub struct Offer {
     request: Request,
     destination: String,
+    reason: String,
+    runs: usize,
 }
 
 pub trait PurchaseDesk {
@@ -77,6 +91,18 @@ impl Offer {
 
     pub fn destination(&self) -> &str {
         &self.destination
+    }
+
+    pub fn plan(&self) -> Plan {
+        Plan {
+            action: Action::Route {
+                item: self.request.id.clone(),
+                destination: self.destination.clone(),
+            },
+            reason: self.reason.clone(),
+            runs: self.runs,
+            alternative: None,
+        }
     }
 
     pub fn accept<D: PurchaseDesk>(self, desk: &mut D) -> Result<Outcome, D::Error> {

@@ -17,13 +17,21 @@ async fn the_same_match_follows_the_demonstrated_routing_rule() {
         input.demonstrations[1].result.queue = other.into();
         let reply = decision(&input, json!({"kind":"offer","example_id":"P-103"})).await;
         assert_eq!(
-            serde_json::to_value(reply).unwrap(),
+            serde_json::to_value(&reply).unwrap(),
             json!({
                 "kind": "offer",
                 "request": {"id": "P-104", "queue": "Intake"},
-                "destination": destination
+                "destination": destination,
+                "reason": "P-103 · Read request for a new vendor",
+                "runs": 1
             })
         );
+        let carry_agent::Proposal::Offer(plan) = reply.proposal() else {
+            panic!("expected an offer card");
+        };
+        assert_eq!(plan.action.title(), format!("Move P-104 to {destination}"));
+        assert_eq!(plan.runs, 1);
+        assert!(plan.alternative.is_none());
     }
 }
 
@@ -77,13 +85,22 @@ async fn ask_and_wait_are_distinct_ui_decisions() {
         decision(&context, json!({"kind":"wait"})).await,
         Decision::Wait
     ));
-    let ask = json!({"kind":"ask","question":"Is this a new vendor?"});
+    let ask = json!({"kind":"ask","question":" Is this a new vendor? ","options":["Yes", " ", "No", "Unsure", "Later"]});
     assert_eq!(
-        serde_json::to_value(decision(&context, ask.clone()).await).unwrap(),
-        ask
+        serde_json::to_value(decision(&context, ask).await).unwrap(),
+        json!({"kind":"ask","question":"Is this a new vendor?","options":["Yes", "No", "Unsure"]})
+    );
+    let bare = json!({"kind":"ask","question":"Is this a new vendor?","options":[]});
+    assert_eq!(
+        serde_json::to_value(decision(&context, bare).await).unwrap(),
+        json!({"kind":"ask","question":"Is this a new vendor?"})
     );
     assert!(matches!(
-        decision(&context, json!({"kind":"ask","question":"  "})).await,
+        decision(
+            &context,
+            json!({"kind":"ask","question":"  ","options":["Yes"]})
+        )
+        .await,
         Decision::Wait
     ));
 }
@@ -127,4 +144,24 @@ async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
         );
     }
     assert!(http.requests().is_empty());
+}
+
+#[tokio::test]
+async fn model_can_cite_an_example_but_cannot_supply_an_action_target() {
+    let http = RecordingHttpClient::new(response(json!({"kind":"wait"})).to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    decide(&client, "test", &context()).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&http.requests()[0].body).unwrap();
+    let format = &body["text"]["format"];
+    assert_eq!(format["strict"], true);
+    let choices = format["schema"]["$defs"]["Choice"]["anyOf"]
+        .as_array()
+        .unwrap();
+    let offer = choices
+        .iter()
+        .find(|c| c["properties"]["kind"]["const"] == "offer")
+        .unwrap();
+    assert_eq!(offer["additionalProperties"], false);
+    assert_eq!(offer["properties"]["example_id"], json!({"type":"string"}));
+    assert_eq!(offer["properties"].as_object().unwrap().len(), 2);
 }

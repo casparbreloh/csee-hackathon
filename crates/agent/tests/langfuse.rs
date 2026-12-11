@@ -19,11 +19,13 @@ async fn collector(router: Router) -> Langfuse {
 }
 
 async fn ask() -> Trace {
-    let mut reply = support::response(json!({"kind":"ask","question":"Private question?"}));
+    let mut reply = support::response(
+        json!({"kind":"ask","options":["New vendor","Renewal"],"question":"Private question?"}),
+    );
     reply["usage"] = json!({"input_tokens":42,"output_tokens":5,"total_tokens":47});
     let client = OpenAIConfig::new("test").connect(RecordingHttpClient::new(reply.to_string()));
     let (result, trace) = Trace::decide(&client, "test-model", &support::context()).await;
-    assert!(matches!(result, Ok(Decision::Ask { .. })));
+    assert!(matches!(result, Ok(Decision::Ask(_))));
     trace
 }
 

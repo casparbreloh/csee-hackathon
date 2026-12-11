@@ -55,7 +55,7 @@ impl Trace {
                     .iter()
                     .position(|d| d == offer.destination()),
             ),
-            Ok(Decision::Ask { .. }) => ("ask", None),
+            Ok(Decision::Ask(_)) => ("ask", None),
             Ok(Decision::Wait) => ("wait", None),
             Err(_) => ("error", None),
         };

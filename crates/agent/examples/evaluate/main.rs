@@ -42,7 +42,7 @@ fn assess(
 ) -> Result<Assessment, &'static str> {
     let (action, outcome) = match decision {
         Decision::Wait => (Action::Wait, None),
-        Decision::Ask { .. } => (Action::Ask, None),
+        Decision::Ask(_) => (Action::Ask, None),
         Decision::Offer(offer) => {
             if Some(offer.request()) != case.input.selected.as_ref() {
                 return Err("offer targeted a different request");
@@ -178,7 +178,7 @@ mod tests {
     #[tokio::test]
     async fn every_fixture_reaches_the_model_and_scores_its_expected_result() {
         let offer = |id: &str| json!({"kind":"offer","example_id":id});
-        let ask = json!({"kind":"ask","question":"Is this a new vendor or a renewal?"});
+        let ask = json!({"kind":"ask","options":["New vendor","Renewal"],"question":"Is this a new vendor or a renewal?"});
         let wait = json!({"kind":"wait"});
         let replies = [
             offer("P-103"),
@@ -199,7 +199,8 @@ mod tests {
     #[tokio::test]
     async fn clarification_also_interrupts_a_busy_user() {
         let [_, _, _, _, busy, ..] = cases();
-        let ask = json!({"kind":"ask","question":"Which category?"});
+        let ask =
+            json!({"kind":"ask","options":["New vendor","Renewal"],"question":"Which category?"});
         let unexpected = scripted(busy, ask).await;
         assert!(!unexpected.passed());
         assert_eq!(

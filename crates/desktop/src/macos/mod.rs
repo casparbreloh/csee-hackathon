@@ -2,9 +2,14 @@ mod finder;
 mod numbers;
 mod suggestion;
 
-use self::{finder::Finder, numbers::Numbers};
+use self::{
+    finder::Finder,
+    numbers::Numbers,
+    suggestion::{Card, Pick},
+};
 use carry_agent::{
-    Context, Decision, Demonstration, OpenAI, Outcome, PurchaseDesk, Request, Trace, model_name,
+    Context, Decision, Demonstration, OpenAI, Outcome, Proposal, PurchaseDesk, Request, Trace,
+    model_name,
 };
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
@@ -12,7 +17,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::NSPoint;
 use std::{
     error::Error,
-    thread,
+    fs, thread,
     time::{Duration, Instant},
 };
 
@@ -56,18 +61,42 @@ fn context(demonstrations: Vec<Demonstration>, recent: Activity) -> Context {
     }
 }
 
+enum Mode {
+    Finder,
+    Numbers,
+    Preview(Proposal),
+}
+
+fn load_proposal(path: &str) -> Result<Proposal> {
+    let mut scenario: serde_json::Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+    let proposal = match scenario.get_mut("expected") {
+        Some(expected) => expected.take(),
+        None => scenario,
+    };
+    Ok(serde_json::from_value(proposal)?)
+}
+
 pub(super) async fn run() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    let numbers = match (args.next().as_deref(), args.next()) {
-        (None, None) => false,
-        (Some("--numbers"), None) => true,
-        _ => return Err("Usage: carry-desktop [--numbers]".into()),
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let mode = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => Mode::Finder,
+        ["--numbers"] => Mode::Numbers,
+        ["--preview", path] => Mode::Preview(load_proposal(path)?),
+        _ => return Err("Usage: carry-desktop [--numbers | --preview <scenario.json>]".into()),
     };
     objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())?;
     let mtm = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
+    let numbers = match mode {
+        Mode::Preview(proposal) => {
+            suggestion::preview(&proposal, mtm);
+            return Ok(());
+        }
+        Mode::Numbers => true,
+        Mode::Finder => false,
+    };
     let client = OpenAI::from_env()?;
     if numbers {
         run_demo(Numbers::open()?, client, mtm).await
@@ -107,8 +136,11 @@ fn present<D: Demo>(
 ) -> Result<()> {
     let offer = match decision {
         Decision::Wait => return Ok(()),
-        Decision::Ask { question } => {
-            println!("{question}");
+        Decision::Ask(question) => {
+            println!("{}", question.question);
+            for (i, option) in question.options.iter().enumerate() {
+                println!("  {}. {option}", i + 1);
+            }
             return Ok(());
         }
         Decision::Offer(offer) => offer,
@@ -120,9 +152,12 @@ fn present<D: Demo>(
         println!("Selection changed while deciding");
         return Ok(());
     };
-    let title = format!("{} {}", D::ACTION, offer.destination());
-    println!("{title}");
-    if !suggestion::accept(D::APP, anchor, &title, mtm)? {
+    let plan = offer.plan();
+    let mut card = Card::offer(&plan);
+    card.title = format!("{} {}", D::ACTION, offer.destination());
+    println!("{} ({})", card.title, plan.reason);
+    let pick = suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?;
+    if pick != Some(Pick::Primary) {
         trace.dismiss();
         return Ok(());
     }
@@ -134,6 +169,7 @@ fn present<D: Demo>(
         Outcome::ContextChanged => "Selection changed. Cancelled.",
         Outcome::Unverified => "Check the result in the app",
     };
-    suggestion::receipt(anchor, message, outcome == Outcome::Verified, mtm);
+    let receipt = Card::receipt(message, outcome == Outcome::Verified);
+    suggestion::show(anchor, &receipt, 2.5, mtm);
     Ok(())
 }
