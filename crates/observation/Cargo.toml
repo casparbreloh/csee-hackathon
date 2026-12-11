@@ -8,6 +8,10 @@ publish.workspace = true
 name = "observation-inspector"
 path = "src/inspector/main.rs"
 
+[[bin]]
+name = "import-marble-purchase"
+path = "src/marble_purchase/main.rs"
+
 [dependencies]
 async-stream = "0.3"
 axum = "0.8"
