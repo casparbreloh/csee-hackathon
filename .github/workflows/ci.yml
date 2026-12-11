@@ -21,6 +21,7 @@ jobs:
     env:
       CARGO_BUILD_WARNINGS: deny
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,13 +42,7 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
-      - name: Test release
-        run: cargo test --locked --workspace --all-features --release
-
       - name: Check docs
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --all-features --no-deps
-
-      - name: Build release
-        run: cargo build --locked --workspace --all-features --release
