@@ -5,4 +5,5 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-carry-core = { path = "../core" }
+carry-agent = { path = "../agent" }
+carry-observation = { path = "../observation" }

@@ -1,0 +1,18 @@
+suites:
+  rust:
+    cwd: .
+    timeoutSeconds: 120
+    auto: manual
+    jobs:
+      format:
+        command: [cargo, fmt, --all, --check]
+      lint:
+        command: [cargo, clippy, --locked, --workspace, --all-targets, --all-features]
+      test:
+        command: [cargo, test, --locked, --workspace]
+      test-release:
+        command: [cargo, test, --locked, --workspace, --all-features, --release]
+      docs:
+        command: [env, RUSTDOCFLAGS=-D warnings, cargo, doc, --locked, --workspace, --all-features, --no-deps]
+      build-release:
+        command: [cargo, build, --locked, --workspace, --all-features, --release]

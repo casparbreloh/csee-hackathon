@@ -2,7 +2,7 @@
 
 - Proposed architecture, not an implemented system.
 - Goal: notice useful opportunities across Mac apps, offer help at the right moment, act on approval and verify completion. Stay quiet when an offer would interrupt.
-- Native Swift/AppKit/Accessibility adapters observe and operate macOS; one Rust core owns orchestration, context, workflow execution and action permissions.
+- `observation` collects, parses, normalizes and filters desktop events. The platform-independent `agent` crate owns orchestration, workflow creation/execution and action permissions. `desktop` hosts the future Rune UI and native action adapters.
 - The agent can execute actions directly, select an existing workflow or create a workflow on the fly.
 - Workflow creation and execution are separate responsibilities inside the same engine, not separate services.
 - Execution is semi-deterministic: fixed steps run without repeated model calls; explicit reasoning points or unexpected outcomes can transfer control to the agent.
@@ -13,11 +13,11 @@
 ```mermaid
 flowchart LR
     User["Person working across Mac apps"]
-    Observer["Native macOS observers<br/>Accessibility and app events"]
+    Observer["observation crate<br/>Collect, parse, normalize and filter events"]
     Model["AI model<br/>Reasoning when needed"]
     Mac["Mac apps"]
 
-    subgraph Core["One Rust core engine"]
+    subgraph Core["agent crate — one Rust execution engine"]
         Agent["Agent loop<br/>Decisions and direct action execution"]
         Context["Context and execution history"]
         Author["Workflow creation<br/>Compose or adapt a definition"]

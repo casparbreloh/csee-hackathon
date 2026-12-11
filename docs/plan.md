@@ -7,20 +7,20 @@
 
 ## Architecture
 
-- Native Swift/AppKit/SwiftUI app for observations, offers, approval and macOS actions; one Rust core for orchestration and execution.
+- Three Rust crates: `observation` collects and normalizes events; `agent` owns platform-independent reasoning and execution; `desktop` wires them together with the future Rune UI and native action adapters.
 - Agent-first: the agent decides, executes actions directly, and selects or creates workflows on the fly.
 - Separate workflow creation from execution. Fixed steps run without repeated model calls; the agent can take over, adapt and safely resume or finish the task.
 - Direct actions and workflow steps share permissions, approval boundaries, execution history and verification.
 
 ## Team split
 
-- **Teammate 1:** native UI, observations and native/Rust communication.
-- **Teammate 2:** agent reasoning, context, workflow creation and takeover decisions.
-- **Teammate 3:** workflow runtime, native action adapters and outcome verification.
+- **Teammate 1:** `observation`, desktop UI and application wiring.
+- **Teammate 2:** `agent` reasoning, context, workflow creation and takeover decisions.
+- **Teammate 3:** `agent` workflow runtime and verification, plus `desktop` native action adapters.
 
 ## Build sequence
 
-1. Choose the two apps and demo task; agree on actions, shared messages and native/Rust communication.
+1. Choose the two apps and demo task; agree on actions, shared messages and platform adapter boundaries.
 2. Build in parallel using recorded events, fake offers and sample action requests.
 3. Integrate the smallest loop: real event → offer → approval → real action → verified result; use a fake decision initially.
 4. Add model reasoning, dynamic workflow creation, fixed-step execution and one takeover/resume case.

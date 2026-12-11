@@ -3,12 +3,17 @@
 version = 4
 
 [[package]]
-name = "carry-core"
+name = "carry-agent"
 version = "0.1.0"
 
 [[package]]
 name = "carry-desktop"
 version = "0.1.0"
 dependencies = [
- "carry-core",
+ "carry-agent",
+ "carry-observation",
 ]
+
+[[package]]
+name = "carry-observation"
+version = "0.1.0"

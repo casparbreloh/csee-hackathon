@@ -2,8 +2,10 @@
 
 Native desktop workflow assistant.
 
-- `crates/core` is the platform-independent library. Future native Swift and Windows clients can use it through a separate FFI crate.
-- `crates/desktop` is the Rust desktop client scaffold for the future shared Rune UI. Integrate Agent Desktop through a platform adapter.
+- `crates/observation` (`carry-observation`): event collection, parsing, normalization and filtering; teammate 1.
+- `crates/agent` (`carry-agent`): platform-independent agent loop, workflow creation and execution; teammates 2 and 3.
+- `crates/desktop` (`carry-desktop`): application wiring, future Rune UI and native action adapters; teammate 1 owns UI, teammate 3 owns action adapters.
+- These are compiling crate skeletons only. Desktop depends on both libraries; event sources, contracts, loops, tools and UI are not implemented yet.
 
 ## Proposed plan and architecture
 
