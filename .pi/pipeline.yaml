@@ -20,6 +20,15 @@ suites:
         command: [env, RUSTDOCFLAGS=-D warnings, cargo, doc, --locked, --workspace, --all-features, --no-deps]
       build-release:
         command: [cargo, build, --locked, --workspace, --all-features, --release]
+  lint:
+    cwd: .
+    timeoutSeconds: 120
+    auto: manual
+    jobs:
+      rules:
+        command: [npx, --yes, --package, "@ast-grep/cli@0.51.3", ast-grep, test, --skip-snapshot-tests]
+      scan:
+        command: [npx, --yes, --package, "@ast-grep/cli@0.51.3", ast-grep, scan]
   inspector:
     cwd: crates/observation/inspector
     timeoutSeconds: 120

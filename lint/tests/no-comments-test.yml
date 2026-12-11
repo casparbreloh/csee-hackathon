@@ -1,0 +1,22 @@
+id: no-comments
+valid:
+  - 'const URL: &str = "https://example.com/a//b";'
+  - 'const RAW: &str = r#"// not a comment /* either */"#;'
+  - "const SLASH: char = '/';"
+  - 'fn half(n: u32) -> u32 { n / 2 }'
+  - '#![forbid(unsafe_code)]'
+invalid:
+  - |
+    // note
+    fn a() {}
+  - |
+    /// Adds one.
+    fn add(n: u32) -> u32 { n + 1 }
+  - |
+    //! Crate overview.
+    pub mod capture;
+  - 'fn a() {} // trailing note'
+  - 'fn a() {} /* block /* nested */ still block */'
+  - |
+    /** outer block doc */
+    pub struct Unit;

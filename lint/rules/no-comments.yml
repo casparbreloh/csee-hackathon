@@ -1,0 +1,12 @@
+id: no-comments
+language: rust
+severity: error
+message: Rust here is comment-free, doc comments included.
+note: |
+  Do not reword the comment or hide it in a string. Encode its claim instead:
+  a clearer name, a type or constructor, a Drop impl, or a scenario in tests/.
+  Put facts about platforms we cannot change in the crate's Markdown docs.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
