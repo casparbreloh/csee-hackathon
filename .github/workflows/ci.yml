@@ -13,14 +13,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_BUILD_WARNINGS: deny
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   ci:
     name: Rust
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      CARGO_BUILD_WARNINGS: deny
-      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,13 +44,28 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
-      - name: Test release
-        run: cargo test --locked --workspace --all-features --release
-
       - name: Check docs
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --all-features --no-deps
+
+  release:
+    name: Rust release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        run: rustup show
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test release
+        run: cargo test --locked --workspace --all-features --release
 
       - name: Build release
         run: cargo build --locked --workspace --all-features --release
