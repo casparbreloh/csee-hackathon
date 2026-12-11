@@ -25,6 +25,8 @@ final class Collector {
     var currentApp: NSRunningApplication?
     var trusted = false
     let purchaseSelections = CommandLine.arguments.contains("--purchase-selections")
+    let mailNumbers = CommandLine.arguments.contains("--mail-numbers")
+    var scopedCapture: Bool { purchaseSelections || mailNumbers }
     var selectionSampled = false
     var selectedWindow: String?
     var lastSelection = CapturedSelection.unknown
@@ -70,9 +72,9 @@ final class Collector {
             self?.activate(app)
         }
         if let app = NSWorkspace.shared.frontmostApplication { activate(app) }
-        if purchaseSelections {
+        if scopedCapture {
             _ = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-                self?.refreshPurchaseSelection()
+                self?.refreshScopedCapture()
             }
         }
     }
@@ -91,8 +93,8 @@ final class Collector {
         currentApp = app
         selectionSampled = false
         emit("app_activated", ["app": identity(app)])
-        if purchaseSelections {
-            refreshPurchaseSelection()
+        if scopedCapture {
+            refreshScopedCapture()
             return
         }
         if AXIsProcessTrusted() != trusted { reportPermission() }
@@ -248,18 +250,22 @@ final class Collector {
         return names.count == 1 ? .selected(names[0]) : .unknown
     }
 
-    func refreshPurchaseSelection() {
+    func refreshScopedCapture() {
         if AXIsProcessTrusted() != trusted {
             reportPermission()
             selectionSampled = false
         }
         guard trusted, let app = currentApp,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return }
+        if mailNumbers && app.bundleIdentifier == "com.apple.mail" {
+            refreshMailTitle(app)
+            return
+        }
         let allowedTitles: [String]
         switch app.bundleIdentifier {
         case "com.apple.Numbers", "com.apple.iWork.Numbers":
             allowedTitles = ["Carry Observation Requests", "Carry Observation Requests.csv"]
-        case "com.apple.finder":
+        case "com.apple.finder" where purchaseSelections:
             allowedTitles = ["Carry Observation Intake"]
         default:
             return
@@ -276,16 +282,38 @@ final class Collector {
                 selection = .selected(id)
             }
         }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-              !selectionSampled || title != selectedWindow || selection != lastSelection else { return }
-        selectionSampled = true
-        selectedWindow = title
-        lastSelection = selection
+        guard recordSample(app, title, selection) else { return }
         emit("selection_changed", [
             "app": identity(app),
             "window_title": title as Any? ?? NSNull(),
             "selection": selection.payload
         ])
+    }
+
+    func refreshMailTitle(_ app: NSRunningApplication) {
+        let prefix = "Carry Purchase Request "
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.2)
+        let title: String?
+        if let window = elementAttribute(root, kAXFocusedWindowAttribute).1,
+           stringAttribute(window, kAXSubroleAttribute) == kAXStandardWindowSubrole,
+           let subject = stringAttribute(window, kAXTitleAttribute),
+           subject.hasPrefix(prefix), isPurchaseId(String(subject.dropFirst(prefix.count))) {
+            title = subject
+        } else {
+            title = nil
+        }
+        guard recordSample(app, title, .unknown) else { return }
+        emit("window_focused", ["app": identity(app), "title": title as Any? ?? NSNull()])
+    }
+
+    func recordSample(_ app: NSRunningApplication, _ title: String?, _ selection: CapturedSelection) -> Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              !selectionSampled || title != selectedWindow || selection != lastSelection else { return false }
+        selectionSampled = true
+        selectedWindow = title
+        lastSelection = selection
+        return true
     }
 
     deinit {

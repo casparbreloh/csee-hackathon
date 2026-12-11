@@ -1,5 +1,6 @@
 pub mod capture;
 pub mod inspector;
+pub mod mail_numbers;
 pub mod purchase_trigger;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
