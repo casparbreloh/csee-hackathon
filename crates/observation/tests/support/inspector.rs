@@ -61,12 +61,12 @@ impl InspectorDriver {
     }
 
     #[track_caller]
-    fn request(&self, path: &str, origin: Option<&str>) -> axum::response::Response {
+    fn request(&self, path: &str, headers: &[(&str, &str)]) -> axum::response::Response {
         let mut request = Request::builder()
             .uri(path)
             .header("host", self.address().to_string());
-        if let Some(origin) = origin {
-            request = request.header("origin", origin);
+        for &(name, value) in headers {
+            request = request.header(name, value);
         }
         self.runtime
             .block_on(
@@ -78,7 +78,7 @@ impl InspectorDriver {
     }
 
     pub fn connect(&mut self) {
-        let response = self.request("/api/events", None);
+        let response = self.request("/api/events", &[("sec-fetch-site", "same-origin")]);
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["content-type"], "text/event-stream");
         self.stream = Some(response.into_body());
@@ -86,7 +86,7 @@ impl InspectorDriver {
 
     pub fn try_connect_from_another_origin(&mut self) {
         self.cross_origin_status = Some(
-            self.request("/api/events", Some("https://other.example"))
+            self.request("/api/events", &[("origin", "https://other.example")])
                 .status(),
         );
     }
@@ -94,6 +94,39 @@ impl InspectorDriver {
     #[track_caller]
     pub fn should_reject_cross_origin_subscription(&self) {
         assert_eq!(self.cross_origin_status, Some(StatusCode::FORBIDDEN));
+        let response = self.request(
+            "/api/events",
+            &[
+                ("sec-fetch-site", "cross-site"),
+                ("sec-fetch-dest", "iframe"),
+            ],
+        );
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[track_caller]
+    pub fn should_allow_embedded_page(&self) {
+        let response = self.request(
+            "/",
+            &[
+                ("sec-fetch-site", "cross-site"),
+                ("sec-fetch-dest", "iframe"),
+            ],
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
+        assert!(!response.headers().contains_key("x-frame-options"));
+        assert!(
+            !response.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .contains("frame-ancestors")
+        );
     }
 
     pub fn publish_observations_from(&mut self, capture: &CaptureDriver) {
@@ -155,7 +188,7 @@ impl InspectorDriver {
 
     #[track_caller]
     pub fn should_serve_frontend_and_assets(&self) {
-        let page = self.request("/", None);
+        let page = self.request("/", &[]);
         assert_eq!(page.status(), StatusCode::OK);
         assert!(
             page.headers()["content-type"]
@@ -174,7 +207,7 @@ impl InspectorDriver {
             ("/assets/index-test.css", "text/css"),
         ] {
             assert!(html.contains(path));
-            let asset = self.request(path, None);
+            let asset = self.request(path, &[]);
             assert_eq!(asset.status(), StatusCode::OK);
             assert!(
                 asset.headers()["content-type"]

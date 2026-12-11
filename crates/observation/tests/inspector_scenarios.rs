@@ -28,6 +28,15 @@ fn normalized_capture_events_reach_a_standalone_browser() {
 }
 
 #[test]
+fn the_inspector_can_load_inside_an_external_iframe() {
+    let mut inspector = InspectorDriver::start();
+
+    inspector.should_allow_embedded_page();
+    inspector.connect();
+    inspector.should_report_capture_running();
+}
+
+#[test]
 fn another_website_cannot_read_the_local_event_stream() {
     let mut inspector = InspectorDriver::start();
 

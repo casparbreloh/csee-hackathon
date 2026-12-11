@@ -55,11 +55,15 @@ async fn local_requests_only(
     next: Next,
 ) -> Response {
     let headers = request.headers();
+    let embedding_page = matches!(request.uri().path(), "/" | "/index.html")
+        && headers
+            .get("sec-fetch-dest")
+            .is_some_and(|dest| dest == "iframe");
     if headers
         .get(header::HOST)
         .and_then(|host| host.to_str().ok())
         != Some(address.to_string().as_str())
-        || !same_origin(headers, address)
+        || (!embedding_page && !same_origin(headers, address))
     {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -68,7 +72,12 @@ async fn local_requests_only(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"));
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'",
+        ),
+    );
     response
 }
 
