@@ -11,6 +11,22 @@ pub struct PurchaseDecision {
     pub evidence_event_ids: [String; 2],
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct TriggerCandidate {
+    pub schema_version: u32,
+    pub workflow_id: &'static str,
+    pub workflow_version: u32,
+    pub request_id: String,
+    pub evidence_event_ids: [String; 2],
+    pub expires_at_ms: u64,
+}
+
+impl TriggerCandidate {
+    pub fn is_stale_at(&self, now_ms: u64) -> bool {
+        now_ms > self.expires_at_ms
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PurchaseHoldReason {
@@ -33,6 +49,11 @@ pub enum PurchaseOutcome {
     Ignored,
     Triggered(PurchaseDecision),
     Held(PurchaseHold),
+}
+
+struct MatchedPurchase {
+    decision: PurchaseDecision,
+    expires_at_ms: u64,
 }
 
 struct RequestSelection {
@@ -68,6 +89,24 @@ impl PurchaseTrigger {
 
     pub fn ingest(&mut self, event: &Observation) -> Option<PurchaseDecision> {
         self.observe(event, |_, _| {})
+            .map(|matched| matched.decision)
+    }
+
+    pub fn ingest_for_handoff(
+        &mut self,
+        event: &Observation,
+        deliver: impl FnOnce(TriggerCandidate),
+    ) {
+        if let Some(matched) = self.observe(event, |_, _| {}) {
+            deliver(TriggerCandidate {
+                schema_version: 1,
+                workflow_id: "numbers-to-finder",
+                workflow_version: 1,
+                request_id: matched.decision.request_id,
+                evidence_event_ids: matched.decision.evidence_event_ids,
+                expires_at_ms: matched.expires_at_ms,
+            });
+        }
     }
 
     pub fn ingest_with_diagnostics(&mut self, event: &Observation) -> PurchaseOutcome {
@@ -79,14 +118,16 @@ impl PurchaseTrigger {
                 evidence_event_ids: evidence.iter().map(|&id| id.to_owned()).collect(),
             });
         });
-        decision.map_or(outcome, PurchaseOutcome::Triggered)
+        decision.map_or(outcome, |matched| {
+            PurchaseOutcome::Triggered(matched.decision)
+        })
     }
 
     fn observe(
         &mut self,
         event: &Observation,
         mut hold: impl FnMut(PurchaseHoldReason, &[&str]),
-    ) -> Option<PurchaseDecision> {
+    ) -> Option<MatchedPurchase> {
         use PurchaseHoldReason::*;
 
         if event.schema_version != 1 {
@@ -164,8 +205,8 @@ impl PurchaseTrigger {
                         return None;
                     }
                     let request = self.request.as_ref()?;
-                    let Some(0..=HANDOFF_MS) = event.observed_at_ms.checked_sub(request.at_ms)
-                    else {
+                    let expires_at_ms = request.at_ms.saturating_add(HANDOFF_MS);
+                    if !(request.at_ms..=expires_at_ms).contains(&event.observed_at_ms) {
                         hold(ExpiredRequest, &[&request.event_id]);
                         self.request = None;
                         return None;
@@ -202,10 +243,13 @@ impl PurchaseTrigger {
                         return None;
                     }
                     let request = self.request.take()?;
-                    return Some(PurchaseDecision {
-                        request_id: request.id,
-                        filename: filename.clone(),
-                        evidence_event_ids: [request.event_id, event.event_id.clone()],
+                    return Some(MatchedPurchase {
+                        decision: PurchaseDecision {
+                            request_id: request.id,
+                            filename: filename.clone(),
+                            evidence_event_ids: [request.event_id, event.event_id.clone()],
+                        },
+                        expires_at_ms,
                     });
                 }
                 Some(RequestApp::Mail) | None => {}

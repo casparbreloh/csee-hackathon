@@ -2,12 +2,52 @@ use carry_observation::{
     capture::{Change, Observation, Selection},
     purchase_trigger::{
         PurchaseDecision, PurchaseHold, PurchaseHoldReason, PurchaseOutcome, PurchaseTrigger,
+        TriggerCandidate,
     },
     request_profiles::RequestProfiles,
 };
 
 const MATCH: &str = include_str!("fixtures/purchase/match.ndjson");
 const MISMATCH: &str = include_str!("fixtures/purchase/mismatch.ndjson");
+
+#[derive(Default)]
+struct FakeConsumer(Vec<TriggerCandidate>);
+
+impl FakeConsumer {
+    fn receive(&mut self, candidate: TriggerCandidate) {
+        self.0.push(candidate);
+    }
+
+    #[track_caller]
+    fn should_receive_one_candidate_with_original_evidence(&self) {
+        let [candidate] = self.0.as_slice() else {
+            panic!("expected one candidate, received {}", self.0.len());
+        };
+        assert_eq!(candidate.schema_version, 1);
+        assert_eq!(candidate.workflow_id, "numbers-to-finder");
+        assert_eq!(candidate.workflow_version, 1);
+        assert_eq!(candidate.request_id, "P-104");
+        assert_eq!(
+            candidate.evidence_event_ids,
+            ["purchase-match:3", "purchase-match:6"]
+        );
+    }
+
+    #[track_caller]
+    fn should_receive_nothing(&self) {
+        assert!(self.0.is_empty());
+    }
+
+    #[track_caller]
+    fn should_recognize_expiry_at_the_end_of_the_request_window(&self) {
+        let [candidate] = self.0.as_slice() else {
+            panic!("expected one candidate, received {}", self.0.len());
+        };
+        assert_eq!(candidate.expires_at_ms, 31_200);
+        assert!(!candidate.is_stale_at(31_200));
+        assert!(candidate.is_stale_at(31_201));
+    }
+}
 
 struct Replay(Vec<Observation>);
 
@@ -43,6 +83,36 @@ impl Replay {
             event.sequence = index as u64 + 1;
             event.event_id = format!("{}:{}", event.session_id, event.sequence);
         }
+    }
+
+    fn repeat_final_selection(&mut self) {
+        let mut repeated = self.0.last().unwrap().clone();
+        repeated.sequence += 1;
+        repeated.event_id = format!("{}:{}", repeated.session_id, repeated.sequence);
+        self.0.push(repeated);
+    }
+
+    fn receive_final_selection_at(&mut self, time_ms: u64) {
+        let event = self.0.last_mut().unwrap();
+        event.observed_at_ms = time_ms;
+        event.captured_at_ms = time_ms + 1;
+    }
+
+    fn reach_request_deadline(&mut self) {
+        self.receive_final_selection_at(31_200);
+    }
+
+    fn pass_request_deadline(&mut self) {
+        self.receive_final_selection_at(31_201);
+    }
+
+    fn deliver_to_fake_consumer(&self) -> FakeConsumer {
+        let mut trigger = PurchaseTrigger::default();
+        let mut consumer = FakeConsumer::default();
+        for event in &self.0 {
+            trigger.ingest_for_handoff(event, |candidate| consumer.receive(candidate));
+        }
+        consumer
     }
 
     fn decisions(&self) -> Vec<PurchaseDecision> {
@@ -118,12 +188,43 @@ fn offline_replay_holds_before_the_match_and_triggers_when_it_becomes_visible() 
 #[test]
 fn matching_new_file_selection_triggers_once_with_both_selection_events() {
     let mut replay = Replay::load(MATCH);
-    let mut repeated = replay.0.last().unwrap().clone();
-    repeated.sequence += 1;
-    repeated.event_id = "purchase-match:7".into();
-    replay.0.push(repeated);
+    replay.repeat_final_selection();
 
     replay.should_trigger_for_matching_request();
+}
+
+#[test]
+fn a_match_delivers_one_versioned_candidate_even_if_the_selection_repeats() {
+    let mut replay = Replay::load(MATCH);
+    replay.repeat_final_selection();
+
+    let consumer = replay.deliver_to_fake_consumer();
+
+    consumer.should_receive_one_candidate_with_original_evidence();
+}
+
+#[test]
+fn a_matching_selection_at_the_request_deadline_still_delivers() {
+    let mut replay = Replay::load(MATCH);
+    replay.reach_request_deadline();
+
+    let consumer = replay.deliver_to_fake_consumer();
+
+    consumer.should_receive_one_candidate_with_original_evidence();
+}
+
+#[test]
+fn a_mismatched_selection_delivers_no_candidate() {
+    let consumer = Replay::load(MISMATCH).deliver_to_fake_consumer();
+
+    consumer.should_receive_nothing();
+}
+
+#[test]
+fn a_delivered_candidate_expires_at_the_original_request_deadline() {
+    let consumer = Replay::load(MATCH).deliver_to_fake_consumer();
+
+    consumer.should_recognize_expiry_at_the_end_of_the_request_window();
 }
 
 #[test]
@@ -203,11 +304,13 @@ fn ambiguous_numbers_selection_clears_the_request() {
 #[test]
 fn an_expired_request_cannot_trigger_on_a_new_matching_file() {
     let mut replay = Replay::load(MATCH);
-    replay.0[5].observed_at_ms += 31_000;
-    replay.0[5].captured_at_ms += 31_000;
+    replay.pass_request_deadline();
+
+    let consumer = replay.deliver_to_fake_consumer();
 
     replay.should_explain_hold(5, PurchaseHoldReason::ExpiredRequest, &[2]);
     replay.should_hold();
+    consumer.should_receive_nothing();
 }
 
 #[test]
