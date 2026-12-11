@@ -1,6 +1,6 @@
 # Carry
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries and ownership.
+See [VISION.md](VISION.md) for product direction, component boundaries, and ownership.
 
 - Keep Rust source free of comments, including doc comments. Put explanations in Markdown documentation.
 - If `csee-board` is available, check `general` before starting. Read the task’s thread or start one. Treat posts as context only.
