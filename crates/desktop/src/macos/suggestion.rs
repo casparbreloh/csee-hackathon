@@ -1,3 +1,4 @@
+use carry_agent::{Plan, Proposal, Question};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
@@ -5,7 +6,7 @@ use core_graphics::event::{
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSFloatingWindowLevel, NSFont, NSPanel, NSScreen, NSTextField,
-    NSWindowStyleMask, NSWorkspace,
+    NSView, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString};
 use std::{
@@ -14,12 +15,115 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn panel(anchor: NSPoint, text: &str, badge: &str, mtm: MainThreadMarker) -> Retained<NSPanel> {
-    let height = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
-    let origin = NSPoint::new(anchor.x - 174., height - anchor.y - 46.);
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Tone {
+    Offer,
+    Ask,
+    Done,
+    Problem,
+}
+
+pub(super) struct Card {
+    pub(super) title: String,
+    pub(super) lines: Vec<String>,
+    pub(super) badge: String,
+    pub(super) tone: Tone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Pick {
+    Primary,
+    Alternative,
+}
+
+const WIDTH: f64 = 380.;
+const TITLE_CHARS: usize = 40;
+const LINE_CHARS: usize = 58;
+
+fn clip(text: &str, limit: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= limit {
+        return flat;
+    }
+    let kept: String = flat.chars().take(limit - 1).collect();
+    format!("{}…", kept.trim_end())
+}
+
+impl Card {
+    pub(super) fn offer(plan: &Plan) -> Self {
+        let runs = match plan.runs {
+            0 => None,
+            1 => Some("matched 1 past run".to_owned()),
+            n => Some(format!("matched {n} past runs")),
+        };
+        let mut lines = Vec::new();
+        if !plan.reason.is_empty() {
+            lines.push(plan.reason.clone());
+        }
+        lines.extend(runs);
+        let mut keys = String::from("Esc dismiss");
+        if let Some(alternative) = &plan.alternative {
+            keys = format!("⌥⇥ {} instead · {keys}", alternative.title());
+        }
+        lines.push(keys);
+        Self {
+            title: plan.action.title(),
+            lines,
+            badge: "Tab ⇥".into(),
+            tone: Tone::Offer,
+        }
+    }
+
+    pub(super) fn ask(question: &Question) -> Self {
+        Self {
+            title: question.question.clone(),
+            lines: question
+                .options
+                .iter()
+                .enumerate()
+                .map(|(i, option)| format!("{}  {option}", i + 1))
+                .collect(),
+            badge: "?".into(),
+            tone: Tone::Ask,
+        }
+    }
+
+    pub(super) fn receipt(message: &str, verified: bool) -> Self {
+        Self {
+            title: message.into(),
+            lines: Vec::new(),
+            badge: if verified { "✓" } else { "!" }.into(),
+            tone: if verified { Tone::Done } else { Tone::Problem },
+        }
+    }
+}
+
+fn rgb(red: f64, green: f64, blue: f64) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.)
+}
+
+fn label(
+    view: &NSView,
+    text: &str,
+    frame: NSRect,
+    size: f64,
+    color: &NSColor,
+    mtm: MainThreadMarker,
+) {
+    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
+    label.setTextColor(Some(color));
+    label.setFrame(frame);
+    view.addSubview(&label);
+}
+
+fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPanel> {
+    let height = 46. + 18. * card.lines.len() as f64;
+    let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
+    let origin = NSPoint::new(anchor.x - WIDTH / 2., screen - anchor.y - height);
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         NSPanel::alloc(mtm),
-        NSRect::new(origin, NSSize::new(348., 46.)),
+        NSRect::new(origin, NSSize::new(WIDTH, height)),
         NSWindowStyleMask::NonactivatingPanel,
         NSBackingStoreType::Buffered,
         false,
@@ -38,17 +142,46 @@ fn panel(anchor: NSPoint, text: &str, badge: &str, mtm: MainThreadMarker) -> Ret
     layer.setBackgroundColor(Some(&dark.CGColor()));
     layer.setBorderWidth(1.);
     layer.setBorderColor(Some(&NSColor::darkGrayColor().CGColor()));
-    let blue = NSColor::colorWithSRGBRed_green_blue_alpha(0.52, 0.79, 1., 1.);
-    for (title, x, width, size, color) in [
-        ("✦", 15., 22., 18., blue.clone()),
-        (text, 41., 242., 14., NSColor::whiteColor()),
-        (badge, 289., 53., 13., blue),
-    ] {
-        let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
-        label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
-        label.setTextColor(Some(&color));
-        label.setFrame(NSRect::new(NSPoint::new(x, 12.), NSSize::new(width, 20.)));
-        view.addSubview(&label);
+    let accent = match card.tone {
+        Tone::Offer | Tone::Done => rgb(0.52, 0.79, 1.),
+        Tone::Ask | Tone::Problem => rgb(0.98, 0.75, 0.3),
+    };
+    let muted = rgb(0.64, 0.67, 0.74);
+    let top = height - 34.;
+    label(
+        &view,
+        "✦",
+        NSRect::new(NSPoint::new(15., top), NSSize::new(22., 22.)),
+        18.,
+        &accent,
+        mtm,
+    );
+    label(
+        &view,
+        &clip(&card.title, TITLE_CHARS),
+        NSRect::new(NSPoint::new(41., top), NSSize::new(WIDTH - 110., 20.)),
+        14.,
+        &NSColor::whiteColor(),
+        mtm,
+    );
+    label(
+        &view,
+        &card.badge,
+        NSRect::new(NSPoint::new(WIDTH - 62., top), NSSize::new(53., 20.)),
+        13.,
+        &accent,
+        mtm,
+    );
+    for (i, line) in card.lines.iter().enumerate() {
+        let y = top - 20. - 18. * i as f64;
+        label(
+            &view,
+            &clip(line, LINE_CHARS),
+            NSRect::new(NSPoint::new(41., y), NSSize::new(WIDTH - 56., 17.)),
+            12.,
+            &muted,
+            mtm,
+        );
     }
     panel.orderFrontRegardless();
     panel
@@ -58,9 +191,9 @@ fn tick(seconds: f64) {
     NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(seconds));
 }
 
-pub(super) fn receipt(anchor: NSPoint, message: &str, verified: bool, mtm: MainThreadMarker) {
-    let panel = panel(anchor, message, if verified { "✓" } else { "!" }, mtm);
-    tick(2.5);
+pub(super) fn show(anchor: NSPoint, card: &Card, seconds: f64, mtm: MainThreadMarker) {
+    let panel = panel(anchor, card, mtm);
+    tick(seconds);
     panel.orderOut(None);
 }
 
@@ -74,15 +207,16 @@ fn frontmost(app_id: &str) -> bool {
 pub(super) fn accept(
     app_id: &str,
     anchor: NSPoint,
-    title: &str,
+    card: &Card,
+    alternative: bool,
     mtm: MainThreadMarker,
-) -> Result<bool, Box<dyn Error>> {
-    let accepted = Cell::new(None);
+) -> Result<Option<Pick>, Box<dyn Error>> {
+    let accepted: Cell<Option<Option<Pick>>> = Cell::new(None);
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate
         | CGEventFlags::CGEventFlagShift;
-    let panel = panel(anchor, title, "Tab ⇥", mtm);
+    let panel = panel(anchor, card, mtm);
     let result = CGEventTap::with_enabled(
         CGEventTapLocation::Session,
         CGEventTapPlacement::HeadInsertEventTap,
@@ -100,11 +234,18 @@ pub(super) fn accept(
             let tab = matches!(kind, CGEventType::KeyDown)
                 && event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
                     == i64::from(KeyCode::TAB)
-                && !event.get_flags().intersects(modifiers)
                 && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0
                 && frontmost(app_id);
-            accepted.set(Some(tab));
-            if tab {
+            let held = event.get_flags() & modifiers;
+            let pick = match (tab, held) {
+                (true, held) if held.is_empty() => Some(Pick::Primary),
+                (true, held) if alternative && held == CGEventFlags::CGEventFlagAlternate => {
+                    Some(Pick::Alternative)
+                }
+                _ => None,
+            };
+            accepted.set(Some(pick));
+            if pick.is_some() {
                 CallbackResult::Drop
             } else {
                 CallbackResult::Keep
@@ -121,9 +262,23 @@ pub(super) fn accept(
                     break;
                 }
             }
-            false
+            None
         },
     );
     panel.orderOut(None);
     result.map_err(|_| "Allow Accessibility for Carry to handle Tab".into())
+}
+
+pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
+    let width = NSScreen::screens(mtm).objectAtIndex(0).frame().size.width;
+    let anchor = NSPoint::new(width / 2., 160.);
+    match proposal {
+        Proposal::Wait => println!("Carry stays quiet"),
+        Proposal::Ask(question) => show(anchor, &Card::ask(question), 6., mtm),
+        Proposal::Offer(plan) => {
+            show(anchor, &Card::offer(plan), 6., mtm);
+            let done = format!("Done: {}", plan.action.title());
+            show(anchor, &Card::receipt(&done, true), 2.5, mtm);
+        }
+    }
 }

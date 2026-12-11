@@ -1,6 +1,8 @@
 mod decision;
+mod plan;
 
 pub use decision::{Context, DecisionError, decide};
+pub use plan::{Action, Plan, Proposal, Question};
 pub use rig_core::providers::openai::OpenAI;
 use serde::{Deserialize, Serialize};
 
@@ -28,14 +30,26 @@ impl Request {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Decision {
     Wait,
-    Ask { question: String },
+    Ask(Question),
     Offer(Offer),
+}
+
+impl Decision {
+    pub fn proposal(&self) -> Proposal {
+        match self {
+            Decision::Wait => Proposal::Wait,
+            Decision::Ask(question) => Proposal::Ask(question.clone()),
+            Decision::Offer(offer) => Proposal::Offer(offer.plan()),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
 pub struct Offer {
     request: Request,
     destination: &'static str,
+    reason: String,
+    runs: usize,
 }
 
 pub trait PurchaseDesk {
@@ -63,6 +77,18 @@ impl Offer {
 
     pub fn destination(&self) -> &str {
         self.destination
+    }
+
+    pub fn plan(&self) -> Plan {
+        Plan {
+            action: Action::Route {
+                item: self.request.id.clone(),
+                destination: self.destination.into(),
+            },
+            reason: self.reason.clone(),
+            runs: self.runs,
+            alternative: None,
+        }
     }
 
     pub fn accept<D: PurchaseDesk>(self, desk: &mut D) -> Result<Outcome, D::Error> {
