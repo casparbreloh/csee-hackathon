@@ -1,0 +1,132 @@
+use std::{
+    convert::Infallible,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Once},
+    time::Duration,
+};
+
+use async_stream::stream;
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
+    routing::get,
+};
+use tokio::sync::broadcast;
+use tower_http::services::ServeDir;
+
+use super::app::Inspector;
+use crate::capture::CaptureOptions;
+
+#[derive(Clone)]
+struct StreamState {
+    inspector: Inspector,
+    capture: Option<CaptureOptions>,
+    start: Arc<Once>,
+}
+
+pub(super) fn router(
+    inspector: Inspector,
+    address: SocketAddr,
+    assets: PathBuf,
+    capture: Option<CaptureOptions>,
+) -> Router {
+    let state = StreamState {
+        inspector,
+        capture,
+        start: Arc::new(Once::new()),
+    };
+    Router::new()
+        .route("/api/events", get(events))
+        .fallback_service(ServeDir::new(assets))
+        .with_state(state)
+        .layer(middleware::from_fn_with_state(address, local_requests_only))
+}
+
+async fn local_requests_only(
+    State(address): State<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    let embedding_page = matches!(request.uri().path(), "/" | "/index.html")
+        && headers
+            .get("sec-fetch-dest")
+            .is_some_and(|dest| dest == "iframe");
+    if headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        != Some(address.to_string().as_str())
+        || (!embedding_page && !same_origin(headers, address))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'",
+        ),
+    );
+    response
+}
+
+fn same_origin(headers: &HeaderMap, address: SocketAddr) -> bool {
+    headers
+        .get(header::ORIGIN)
+        .is_none_or(|origin| origin == format!("http://{address}").as_str())
+        && headers
+            .get("sec-fetch-site")
+            .is_none_or(|site| site == "same-origin" || site == "none")
+}
+
+fn encode(name: &'static str, data: impl serde::Serialize) -> Event {
+    Event::default()
+        .event(name)
+        .json_data(data)
+        .expect("inspector payload is JSON serializable")
+}
+
+async fn events(State(state): State<StreamState>) -> Response {
+    let (mut observations, mut status) = state.inspector.subscribe();
+    let initial = status.borrow_and_update().clone();
+    if let Some(options) = state.capture {
+        state
+            .start
+            .call_once(|| state.inspector.start_capture(options));
+    }
+    let body = stream! {
+        yield Ok::<_, Infallible>(encode("capture_status", initial));
+        loop {
+            tokio::select! {
+                changed = status.changed() => {
+                    if changed.is_err() { break; }
+                    let current = status.borrow_and_update().clone();
+                    yield Ok(encode("capture_status", current));
+                }
+                event = observations.recv() => match event {
+                    Ok(event) => yield Ok(encode("observation", event)),
+                    Err(broadcast::error::RecvError::Lagged(missed)) => yield Ok(encode("gap", serde_json::json!({"missed": missed}))),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    };
+    let mut response = Sse::new(body)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}

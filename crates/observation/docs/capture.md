@@ -18,7 +18,7 @@
 - Omit `--duration-seconds` to stream until Ctrl-C; `--max-events N` limits output. Permission checks do not prompt unless `--request-permission` is supplied.
 - Accessibility support varies by app. Unsupported subscriptions are reported and retried on app activation; there is no polling fallback.
 - The build compiles a Swift helper into Cargo's output directory. Distribution and macOS cross-compilation are not covered. Non-macOS platforms support processing tests, not live capture.
-- Historical import/replay, inferred signals and inspector UI remain separate slices.
+- The [event inspector](inspector.md) consumes normalized events without changing capture. Historical import/replay and inferred signals remain separate.
 
 ## Live verification
 

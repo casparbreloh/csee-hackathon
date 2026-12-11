@@ -72,6 +72,11 @@ impl CaptureDriver {
         }
     }
 
+    #[allow(dead_code)]
+    pub fn observations(&self) -> &[Observation] {
+        &self.events
+    }
+
     pub fn switch_to_app(&mut self, name: &str) {
         self.activate_app(Self::bundle_id(name), name);
     }

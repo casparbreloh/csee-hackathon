@@ -5,5 +5,5 @@
 - Stream events: `cargo run --locked -p carry-observation --example capture -- --duration-seconds 10`.
 - Check permission: add `--check-permission`; request it with `--request-permission`, then grant access in System Settings → Privacy & Security → Accessibility and restart.
 - Field values may contain sensitive text; output is not redacted or encrypted. Secure text-field values are not read. Use fictional data.
-- Inspector UI, replay and inferred signals are not implemented yet.
+- [Live event inspector](docs/inspector.md): standalone local browser UI for recent capture events. Replay and inferred signals are not implemented.
 - [Internals and live verification](docs/capture.md); [acceptance scenarios](tests/capture_scenarios.rs).

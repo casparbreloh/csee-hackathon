@@ -4,6 +4,7 @@
 //! Platform-specific observation sources belong here, not in the agent crate.
 
 pub mod capture;
+pub mod inspector;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Activity {
