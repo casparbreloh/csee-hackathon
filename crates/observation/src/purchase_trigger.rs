@@ -1,8 +1,25 @@
+use std::num::NonZeroU64;
+
 use crate::{
     capture::{AppIdentity, Change, Observation, Selection},
     request_profiles::{RequestApp, RequestProfiles},
 };
-const HANDOFF_MS: u64 = 30_000;
+
+pub mod replay;
+
+struct HandoffWindow(NonZeroU64);
+
+impl Default for HandoffWindow {
+    fn default() -> Self {
+        Self(NonZeroU64::new(30_000).unwrap())
+    }
+}
+
+impl HandoffWindow {
+    fn expires_at(&self, start_ms: u64) -> u64 {
+        start_ms.saturating_add(self.0.get())
+    }
+}
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PurchaseDecision {
@@ -70,6 +87,7 @@ struct FinderSelection {
 #[derive(Default)]
 pub struct PurchaseTrigger {
     profiles: RequestProfiles,
+    handoff_window: HandoffWindow,
     session_id: String,
     sequence: u64,
     last_event_id: String,
@@ -131,11 +149,11 @@ impl PurchaseTrigger {
         use PurchaseHoldReason::*;
 
         if event.schema_version != 1 {
-            *self = Self::with_profiles(self.profiles.clone());
+            self.reset_stream();
             return None;
         }
         if self.session_id != event.session_id {
-            *self = Self::with_profiles(self.profiles.clone());
+            self.reset_stream();
             self.session_id.clone_from(&event.session_id);
         }
         if self.sequence.checked_add(1) != Some(event.sequence) {
@@ -205,12 +223,12 @@ impl PurchaseTrigger {
                         return None;
                     }
                     let request = self.request.as_ref()?;
-                    let expires_at_ms = request.at_ms.saturating_add(HANDOFF_MS);
+                    let expires_at_ms = self.handoff_window.expires_at(request.at_ms);
                     if !(request.at_ms..=expires_at_ms).contains(&event.observed_at_ms) {
                         hold(ExpiredRequest, &[&request.event_id]);
                         self.request = None;
                         return None;
-                    };
+                    }
                     if *selection == Selection::Unknown {
                         hold(UnknownSelection, &[&request.event_id]);
                         self.finder_baseline = None;
@@ -257,6 +275,13 @@ impl PurchaseTrigger {
             _ => {}
         }
         None
+    }
+
+    fn reset_stream(&mut self) {
+        self.session_id.clear();
+        self.sequence = 0;
+        self.last_event_id.clear();
+        self.reset_context();
     }
 
     fn reset_context(&mut self) {

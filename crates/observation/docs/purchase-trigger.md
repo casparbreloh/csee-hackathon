@@ -21,6 +21,26 @@ cargo run --quiet --locked --offline -p carry-observation --example purchase_tri
 - After the match: exactly one decision names `P-104`, `P-104.txt`, and the two selection events (`purchase-match:3` and `purchase-match:6`). Nothing is edited or moved.
 - This command reads normalized Observation NDJSON, not the [standalone Marble import output](marble-purchase.md). No apps, permissions, model calls, or network access are needed to run it with cached build dependencies.
 
+## Editable workflow replay
+
+- Pass `--workflow <path.json>` to load a workflow at startup, before reading stdin. Without the flag, the built-in 30-second rule is unchanged.
+- The [sample workflow](../workflows/numbers-finder.json) declares `signal_order` (`numbers_request` then `finder_selection`), `request_id_comparison` (`equal`), and `window_ms` (a positive integer; the upper bound is inclusive). Only this order and comparison are supported. Invalid files fail with the path and an error; no observations are replayed.
+- [Request profiles](request-profiles.md) still extract the IDs. The workflow file does not change window selectors, the Finder baseline check, or how evidence IDs are reported.
+
+From the repository root, build once and prepare a copy of the replay fixture with the last selection delayed, leaving its evidence IDs intact:
+
+```sh
+cargo build --locked --offline -p carry-observation --example purchase_trigger
+replay=target/debug/examples/purchase_trigger
+scratch=$(mktemp -d)
+cp crates/observation/workflows/numbers-finder.json "$scratch/workflow.json"
+awk '{ sub(/"observed_at_ms":1500,/, "\"observed_at_ms\":2500,"); sub(/"captured_at_ms":1501,/, "\"captured_at_ms\":2501,"); print }' \
+  crates/observation/tests/fixtures/purchase/match.ndjson > "$scratch/trace.ndjson"
+"$replay" --workflow "$scratch/workflow.json" < "$scratch/trace.ndjson"
+```
+
+The 1.3-second handoff emits one decision with `purchase-match:3` and `purchase-match:6`. Edit only `window_ms` in `$scratch/workflow.json` from `30000` to `1000`, then repeat the last command with the same executable and trace: nothing is printed.
+
 ## Opt-in diagnostics
 
 - Call `PurchaseTrigger::ingest_with_diagnostics` once per observation instead of `ingest`. It returns `Triggered(PurchaseDecision)`, `Held(PurchaseHold)`, or `Ignored`. A hold never emits a decision. `ingest` and the replay CLI still emit decisions only.
