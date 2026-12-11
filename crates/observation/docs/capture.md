@@ -16,9 +16,9 @@
 ## Development and limitations
 
 - Omit `--duration-seconds` to stream until Ctrl-C; `--max-events N` limits output. Permission checks do not prompt unless `--request-permission` is supplied.
-- Accessibility support varies by app. Unsupported subscriptions are reported and retried on app activation; there is no polling fallback.
+- Accessibility support varies by app. Default capture reports unsupported subscriptions and retries on app activation; it has no polling fallback.
 - The build compiles a Swift helper into Cargo's output directory. Distribution and macOS cross-compilation are not covered. Non-macOS platforms support processing tests, not live capture.
-- The [event inspector](inspector.md) and [loan reminder trigger](loan-trigger.md) consume normalized events without changing capture. The trigger example also accepts recorded NDJSON.
+- The [event inspector](inspector.md) uses default capture. The [purchase trigger](purchase-trigger.md) can read recorded NDJSON or use opt-in selection capture scoped to the two demo windows.
 
 ## Live verification
 

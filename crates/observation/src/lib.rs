@@ -6,6 +6,7 @@
 pub mod capture;
 pub mod inspector;
 pub mod loan_trigger;
+pub mod purchase_trigger;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Activity {

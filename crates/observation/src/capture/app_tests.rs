@@ -109,6 +109,29 @@ fn app_switch_clears_focus_and_rejects_old_app_callbacks() {
 }
 
 #[test]
+fn selection_events_require_an_active_authorized_app() {
+    let mut session = authorized_session();
+    let selection = Change::SelectionChanged {
+        app: app(1),
+        window_title: Some("Carry Observation Requests".into()),
+        value: Some("P-104".into()),
+    };
+
+    let delivered = send(&mut session, selection.clone()).unwrap();
+    assert_eq!(delivered.change, selection);
+
+    send(&mut session, Change::AppActivated { app: app(2) });
+    assert!(send(&mut session, selection.clone()).is_none());
+
+    send(&mut session, Change::AppActivated { app: app(1) });
+    send(
+        &mut session,
+        Change::AccessibilityPermission { granted: false },
+    );
+    assert!(send(&mut session, selection).is_none());
+}
+
+#[test]
 fn new_window_and_missing_element_clear_old_element_context() {
     let mut session = authorized_session();
     send(

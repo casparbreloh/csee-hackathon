@@ -38,6 +38,11 @@ pub enum Change {
         app: AppIdentity,
         reason: String,
     },
+    SelectionChanged {
+        app: AppIdentity,
+        window_title: Option<String>,
+        value: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
