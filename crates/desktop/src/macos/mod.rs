@@ -9,7 +9,7 @@ use self::{
 };
 use carry_agent::{
     Context, Decision, Demonstration, OpenAI, Outcome, Proposal, PurchaseDesk, Request, Trace,
-    model_name,
+    model_name, openai_client,
 };
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
@@ -97,7 +97,7 @@ pub(super) async fn run() -> Result<()> {
         Mode::Numbers => true,
         Mode::Finder => false,
     };
-    let client = OpenAI::from_env()?;
+    let client = openai_client()?;
     if numbers {
         run_demo(Numbers::open()?, client, mtm).await
     } else {

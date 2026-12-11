@@ -15,7 +15,7 @@ fn request(id: &str, queue: &str) -> Request {
 async fn offer() -> Offer {
     let mut input = context();
     input.recent[0].activity = "Finished reading request for a renewal".into();
-    let choice = json!({"kind": "offer", "example_id": "P-102"});
+    let choice = json!({"kind": "offer", "source_id": "P-102"});
     let Decision::Offer(offer) = decision(&input, choice).await else {
         panic!("expected a Purchasing offer");
     };

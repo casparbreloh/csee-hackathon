@@ -15,7 +15,7 @@ async fn the_same_match_follows_the_demonstrated_routing_rule() {
     ] {
         input.demonstrations[0].result.queue = destination.into();
         input.demonstrations[1].result.queue = other.into();
-        let reply = decision(&input, json!({"kind":"offer","example_id":"P-103"})).await;
+        let reply = decision(&input, json!({"kind":"offer","source_id":"P-103"})).await;
         assert_eq!(
             serde_json::to_value(&reply).unwrap(),
             json!({
@@ -41,13 +41,13 @@ async fn unsupported_and_missing_examples_cannot_authorize_an_offer() {
     input.destinations = vec!["Purchasing".into()];
     for id in ["P-103", "P-104", "P-999"] {
         assert!(matches!(
-            decision(&input, json!({"kind":"offer","example_id":id})).await,
+            decision(&input, json!({"kind":"offer","source_id":id})).await,
             Decision::Wait
         ));
     }
     input.recent[0].activity = "Finished reading a renewal".into();
     let Decision::Offer(offer) =
-        decision(&input, json!({"kind":"offer","example_id":"P-102"})).await
+        decision(&input, json!({"kind":"offer","source_id":"P-102"})).await
     else {
         panic!("expected an offer")
     };
@@ -58,8 +58,8 @@ async fn unsupported_and_missing_examples_cannot_authorize_an_offer() {
 async fn malformed_and_incomplete_model_answers_are_errors() {
     for invalid in [
         json!({"kind":"offer"}),
-        json!({"kind":"offer","example_id":-1}),
-        json!({"kind":"offer","example_id":"P-103","id":"P-999","destination":"Approved"}),
+        json!({"kind":"offer","source_id":-1}),
+        json!({"kind":"offer","source_id":"P-103","id":"P-999","destination":"Approved"}),
     ] {
         let http = RecordingHttpClient::new(response(invalid).to_string());
         let client = OpenAIConfig::new("test").connect(http);
@@ -68,7 +68,7 @@ async fn malformed_and_incomplete_model_answers_are_errors() {
             Err(DecisionError::Json(_))
         ));
     }
-    let mut reply = response(json!({"kind":"offer","example_id":"P-103"}));
+    let mut reply = response(json!({"kind":"offer","source_id":"P-103"}));
     reply["status"] = json!("incomplete");
     reply["incomplete_details"] = json!({"reason":"max_output_tokens"});
     let client = OpenAIConfig::new("test").connect(RecordingHttpClient::new(reply.to_string()));
@@ -161,7 +161,13 @@ async fn model_can_cite_an_example_but_cannot_supply_an_action_target() {
         .iter()
         .find(|c| c["properties"]["kind"]["const"] == "offer")
         .unwrap();
+    for choice in choices {
+        assert_eq!(
+            choice["required"][0], "kind",
+            "the decision must precede branch-specific fields"
+        );
+    }
     assert_eq!(offer["additionalProperties"], false);
-    assert_eq!(offer["properties"]["example_id"], json!({"type":"string"}));
+    assert_eq!(offer["properties"]["source_id"], json!({"type":"string"}));
     assert_eq!(offer["properties"].as_object().unwrap().len(), 2);
 }

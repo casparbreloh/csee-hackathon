@@ -1,8 +1,10 @@
+mod credentials;
 mod decision;
 mod langfuse;
 mod plan;
 mod trace;
 
+pub use credentials::{openai_client, project_openai_config};
 pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Plan, Proposal, Question};
 pub use trace::Trace;

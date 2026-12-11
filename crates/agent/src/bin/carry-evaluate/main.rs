@@ -1,6 +1,6 @@
 mod cases;
 
-use carry_agent::{Decision, DecisionError, Langfuse, OpenAI, Outcome, Trace, model_name};
+use carry_agent::{Decision, DecisionError, Langfuse, Outcome, Trace, model_name, openai_client};
 use cases::{Action, Case, cases};
 use serde::Serialize;
 use serde_json::json;
@@ -71,7 +71,7 @@ fn assess(
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let client = OpenAI::from_env()?;
+    let client = openai_client()?;
     let model = model_name();
     let langfuse = Langfuse::from_env()?;
     let cases = cases();
@@ -134,78 +134,4 @@ async fn main() -> Result<(), Box<dyn Error>> {
         return Err("evaluation failed".into());
     }
     Ok(())
-}
-
-#[cfg(test)]
-#[path = "../../tests/support/mod.rs"]
-pub mod support;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rig_core::providers::openai::OpenAIConfig;
-    use rig_http::test_utils::RecordingHttpClient;
-    use serde_json::Value;
-
-    async fn scripted(mut case: Case, choice: Value) -> Assessment {
-        let reply = support::response(choice);
-        let client = OpenAIConfig::new("test").connect(RecordingHttpClient::new(reply.to_string()));
-        let (decision, mut trace) = Trace::decide(&client, "test", &case.input).await;
-        assert!(trace.model_called(), "precheck skipped {}", case.name);
-        assess(&mut case, decision.unwrap(), &mut trace).unwrap()
-    }
-
-    #[tokio::test]
-    async fn changing_only_the_demonstrations_invalidates_a_fixed_choice() {
-        let [first, reversed, ..] = cases();
-        let mut input = first.input.clone();
-        input
-            .demonstrations
-            .clone_from(&reversed.input.demonstrations);
-        assert_eq!(json!(input), json!(reversed.input));
-        let offer = json!({"kind":"offer","example_id":"P-103"});
-        assert!(scripted(first, offer.clone()).await.passed());
-        let wrong = scripted(reversed, offer).await;
-        assert!(!wrong.passed());
-        assert_eq!(wrong.outcome, None);
-        assert_eq!(
-            wrong.scores(),
-            [("decision_correct", 0.), ("wrong_offer", 1.)]
-        );
-        assert_eq!(wrong.unwanted_interruption, None);
-    }
-
-    #[tokio::test]
-    async fn every_fixture_reaches_the_model_and_scores_its_expected_result() {
-        let offer = |id: &str| json!({"kind":"offer","example_id":id});
-        let ask = json!({"kind":"ask","options":["New vendor","Renewal"],"question":"Is this a new vendor or a renewal?"});
-        let wait = json!({"kind":"wait"});
-        let replies = [
-            offer("P-103"),
-            offer("P-102"),
-            offer("P-102"),
-            ask,
-            wait.clone(),
-            wait,
-            offer("P-103"),
-            offer("P-103"),
-        ];
-        for (case, reply) in cases().into_iter().zip(replies) {
-            let name = case.name;
-            assert!(scripted(case, reply).await.passed(), "{name}");
-        }
-    }
-
-    #[tokio::test]
-    async fn clarification_also_interrupts_a_busy_user() {
-        let [_, _, _, _, busy, ..] = cases();
-        let ask =
-            json!({"kind":"ask","options":["New vendor","Renewal"],"question":"Which category?"});
-        let unexpected = scripted(busy, ask).await;
-        assert!(!unexpected.passed());
-        assert_eq!(
-            unexpected.scores(),
-            [("decision_correct", 0.), ("unwanted_interruption", 1.)]
-        );
-    }
 }

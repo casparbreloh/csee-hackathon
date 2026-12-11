@@ -49,7 +49,7 @@ pub fn cases() -> [Case; 8] {
     use Action::{Ask, Offer, Wait};
     use Outcome::{ContextChanged, Unverified, Verified};
 
-    let base: Context = serde_json::from_str(include_str!("../../tests/fixtures/purchase.json"))
+    let base: Context = serde_json::from_str(include_str!("../../../tests/fixtures/purchase.json"))
         .expect("valid purchase fixture");
     let mut reversed = base.clone();
     let (a, b) = reversed.demonstrations.split_at_mut(1);

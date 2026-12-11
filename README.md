@@ -6,7 +6,9 @@ A native macOS assistant for CSEE × OpenAI, designed to recognize recurring tas
 
 ## Try Carry on macOS
 
-Set `OPENAI_API_KEY` and grant Accessibility to the app launching Carry. Rig uses `gpt-6-luna` by default. Override it with `CARRY_MODEL`.
+Set `OPENAI_API_KEY` in your shell or in the main checkout’s ignored `.env`. Carry reads that key from linked Git worktrees too. The shell takes precedence. Set `CARRY_MODEL` in your shell to override `gpt-6-luna`. A custom `OPENAI_BASE_URL` requires an explicit shell key.
+
+Use a dedicated Mac desktop session for interactive tests. Grant Accessibility to the app launching Carry. The [agent evaluation](crates/agent/README.md) runs without focusing apps or sending input.
 
 ### Numbers
 

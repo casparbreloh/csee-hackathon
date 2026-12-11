@@ -2,6 +2,8 @@
 
 A demonstration pairs one request’s ordered events with its observed final queue. The model compares the current activity to the examples and can cite a previous request by ID. Rust resolves that citation, checks the destination against the adapter’s exact list and binds the offer to the current request. The model cannot supply an executable target or a new queue.
 
+Keep `kind` first in every variant of the response schema. In live Luna replays, putting a citation before the decision led to missed offers. The offer cites a demonstrated request with `source_id`.
+
 Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each example must have a unique ID, nonempty events for that ID, and a final result. The latest recent event must describe the selection. Treat a demonstrated final queue as terminal for this single-step workflow. Invalid context yields `Wait` before the model call. Invalid model output is an error.
 
 A confirmed move requires an exact match on both ID and queue from a fresh read. A stale selection stops before the move. A missing, failed or mismatched read after a move means `Unverified`. Never automatically repeat a move to fix missing evidence.
@@ -14,13 +16,13 @@ From the repository root, run the offline suite with no credentials. It exercise
 cargo test --locked -p carry-agent
 ```
 
-Set `OPENAI_API_KEY` for the live run. Optionally select a model with `CARRY_MODEL`. The command makes eight model requests and simulates acceptance in memory. It never operates the desktop.
+Set `OPENAI_API_KEY` in the process environment or the main checkout’s ignored `.env`. When running inside a Git worktree, Carry locates the shared checkout via `git rev-parse --git-common-dir` and reads only the OpenAI key. A custom endpoint requires both `OPENAI_BASE_URL` and `OPENAI_API_KEY` in the environment. Optionally select a model with `CARRY_MODEL`. The command makes eight model requests and simulates acceptance in memory. It never operates the desktop.
 
 ```sh
-cargo run --locked -p carry-agent --example evaluate
+cargo run --locked -p carry-agent --bin carry-evaluate
 ```
 
-Each JSON line gives the case, expected and actual decisions, outcome, decision latency and trace ID. The last line summarizes the run. A mismatch, skipped model, provider failure or configured export failure exits nonzero. The [cases](examples/evaluate/cases.rs) keep labels and desk faults out of the model input.
+Each JSON line gives the case, expected and actual decisions, outcome, decision latency and trace ID. The last line summarizes the run. A mismatch, skipped model, provider failure or configured export failure exits nonzero. The [cases](src/bin/carry-evaluate/cases.rs) keep labels and desk faults out of the model input.
 
 | Case | Expected decision | Expected after Tab |
 | --- | --- | --- |
