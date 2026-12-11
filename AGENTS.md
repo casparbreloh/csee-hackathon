@@ -6,6 +6,8 @@ If `csee-board` is available, check `general` first. Read or start the task thre
 
 ## Conventions
 
+**Encode corrections.** When you correct an agent or a reviewer flags a repeat mistake, prefer, in order: a type or API that makes the mistake impossible, an [ast-grep rule](lint/rules) or other failing check, then a scenario. Add prose here only for what needs judgment. Copied patterns spread, so remove workarounds instead of documenting them.
+
 Rust is comment-free, doc comments included. The [`no-comments`](lint/rules/no-comments.yml) ast-grep rule enforces it. Explain in Markdown.
 
 ### Testing
@@ -31,8 +33,11 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-de
 - **macOS** — Check [capture](crates/observation/docs/capture.md#live-verification) or [demo](README.md#try-carry-on-macos) behavior with fictional data. Verify dismissal changes nothing and read back accepted changes.
 - **Model** — [Replay](README.md#replay-a-decision) held-out cases, including silence, with future events hidden. Compare accuracy, interruptions and latency. Keep live calls opt-in.
 
+Show the evidence in the PR with the [template](.github/pull_request_template.md). Reviewers read artifacts first and code second.
+
 ## References
 
 - [Marble brief and traces](https://github.com/marble-company/make-it-hackathon)
+- [All Code Is Slop (Except Mine)](https://www.youtube.com/watch?v=O_zcc6Xl12g) by Lauren Tan, the source of these guardrails
 - [Langfuse evaluations](https://langfuse.com/docs/evaluation/overview) · [Local Langfuse skill](.agents/skills/langfuse/SKILL.md)
 - [Agent Desktop for macOS](https://github.com/vercel-labs/agent-desktop/tree/main/skills/agent-desktop-macos) · [Rune headless guide](https://github.com/anomalyco/rune/blob/dev/crates/rune/README.md#agent-tooling)
