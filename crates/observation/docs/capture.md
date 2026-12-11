@@ -24,4 +24,4 @@
 
 - Switch between two apps and focus an ordinary text field containing fictional text; expect app/window/element events and its value where exposed.
 - Deny Accessibility access: expect permission-required status and continued app observation. Grant access and restart: expect focus events.
-- [Acceptance scenarios](../tests/capture_scenarios.rs) exercise processing, not OS delivery or permission prompts. Unit tests cover parsing, context clearing, stale events and source failure/cleanup.
+- [Acceptance scenarios](../tests/capture_scenarios.rs) exercise processing, not OS delivery or permission prompts. [Session scenarios](../tests/session_scenarios.rs) cover context clearing and stale events. Unit tests in the native transport still cover parsing and source failure/cleanup until it has a public test seam.

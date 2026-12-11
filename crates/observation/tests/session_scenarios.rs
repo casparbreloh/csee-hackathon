@@ -1,5 +1,7 @@
-use super::*;
-use crate::capture::{AppIdentity, FocusedElement, Selection};
+use carry_observation::capture::{
+    AppIdentity, CaptureSession, Change, FocusedElement, NativeEvent, Observation, Selection,
+    Source,
+};
 
 fn app(pid: u32) -> AppIdentity {
     AppIdentity {
@@ -20,7 +22,7 @@ fn send(session: &mut CaptureSession, change: Change) -> Option<Observation> {
 }
 
 fn authorized_session() -> CaptureSession {
-    let mut session = CaptureSession::new("unit-session");
+    let mut session = CaptureSession::new("scenario-session");
     send(
         &mut session,
         Change::AccessibilityPermission { granted: true },

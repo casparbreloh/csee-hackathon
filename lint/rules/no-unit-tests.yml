@@ -1,0 +1,20 @@
+id: no-unit-tests
+language: rust
+severity: error
+message: Tests exercise public boundaries from the crate's tests/ folder, not src/.
+note: |
+  Move this case into a scenario under tests/. If it needs private items, test the
+  public behavior that uses them or expose the smallest public seam it needs.
+  The ignores list is legacy and may only shrink.
+files:
+  - crates/*/src/**/*.rs
+ignores:
+  - crates/observation/src/capture/infra/macos.rs
+rule:
+  any:
+    - kind: attribute_item
+    - kind: inner_attribute_item
+  has:
+    stopBy: end
+    kind: identifier
+    regex: ^test$
