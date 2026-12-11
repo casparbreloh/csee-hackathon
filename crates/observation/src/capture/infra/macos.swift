@@ -17,6 +17,66 @@ enum CapturedSelection: Equatable {
     }
 }
 
+struct RequestProfiles: Decodable {
+    struct RequestId: Decodable {
+        let prefix: String
+        let digits: Int
+
+        func matches(_ text: String) -> Bool {
+            let bytes = text.utf8
+            return bytes.starts(with: prefix.utf8) && bytes.count == prefix.utf8.count + digits &&
+                bytes.dropFirst(prefix.utf8.count).allSatisfy { (48...57).contains($0) }
+        }
+    }
+
+    struct Mail: Decodable {
+        let bundleIds: [String]
+        let windowSubrole: String
+        let subjectPrefix: String
+    }
+
+    struct Numbers: Decodable {
+        let bundleIds: [String]
+        let windowTitles: [String]
+        let focusRole: String
+        let parentRole: String
+        let summaryRole: String
+        let summaryChildRole: String
+        let summaryLabel: String
+        let summaryLabelIndex: Int
+        let summaryValueIndex: Int
+    }
+
+    struct Finder: Decodable {
+        let bundleIds: [String]
+        let windowTitles: [String]
+        let focusRole: String
+        let selectedRowsAttribute: String
+        let selectedCellsAttribute: String
+        let filenameRole: String
+        let filenameSuffix: String
+    }
+
+    let version: Int
+    let requestId: RequestId
+    let mail: Mail
+    let numbers: Numbers
+    let finder: Finder
+
+    static func load(_ arguments: [String]) throws -> Self? {
+        guard !arguments.contains("--check-permission"),
+              arguments.contains("--purchase-selections") || arguments.contains("--mail-numbers") else { return nil }
+        guard let index = arguments.firstIndex(of: "--request-profiles"), index + 1 < arguments.count else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let profiles = try decoder.decode(Self.self, from: Data(arguments[index + 1].utf8))
+        guard profiles.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
+        return profiles
+    }
+}
+
 final class Collector {
     var workspaceToken: NSObjectProtocol?
     var observer: AXObserver?
@@ -26,10 +86,15 @@ final class Collector {
     var trusted = false
     let purchaseSelections = CommandLine.arguments.contains("--purchase-selections")
     let mailNumbers = CommandLine.arguments.contains("--mail-numbers")
-    var scopedCapture: Bool { purchaseSelections || mailNumbers }
+    let profiles: RequestProfiles?
+    var scopedCapture: Bool { profiles != nil }
     var selectionSampled = false
     var selectedWindow: String?
     var lastSelection = CapturedSelection.unknown
+
+    init(profiles: RequestProfiles?) {
+        self.profiles = profiles
+    }
 
     func emit(_ kind: String, _ fields: [String: Any] = [:]) {
         var payload = fields
@@ -202,50 +267,50 @@ final class Collector {
         ]])
     }
 
-    func limitedElements(_ node: AXUIElement, _ key: String, _ limit: Int) -> [AXUIElement] {
+    func limitedElements(_ node: AXUIElement, _ key: String, _ limit: Int) -> [AXUIElement]? {
         var values: CFArray?
-        let status = AXUIElementCopyAttributeValues(node, key as CFString, 0, limit, &values)
-        guard status == .success else { return [] }
-        return values as? [AXUIElement] ?? []
+        let status = AXUIElementCopyAttributeValues(node, key as CFString, 0, limit + 1, &values)
+        guard status == .success, let elements = values as? [AXUIElement], elements.count <= limit else { return nil }
+        return elements
     }
 
-    func isPurchaseId(_ text: String) -> Bool {
-        let bytes = Array(text.utf8)
-        return bytes.count == 5 && text.hasPrefix("P-") && bytes.dropFirst(2).allSatisfy { (48...57).contains($0) }
-    }
-
-    func numbersRequest(_ focus: AXUIElement) -> String? {
-        guard stringAttribute(focus, kAXRoleAttribute) == "AXScrollArea",
+    func numbersRequest(_ focus: AXUIElement, _ profile: RequestProfiles.Numbers, _ id: RequestProfiles.RequestId) -> String? {
+        guard stringAttribute(focus, kAXRoleAttribute) == profile.focusRole,
               let parent = elementAttribute(focus, kAXParentAttribute).1,
-              stringAttribute(parent, kAXRoleAttribute) == "AXSplitGroup" else { return nil }
-        let values = limitedElements(parent, kAXChildrenAttribute, 8).compactMap { sibling -> String? in
-            guard !CFEqual(sibling, focus), stringAttribute(sibling, kAXRoleAttribute) == "AXScrollArea" else { return nil }
-            let children = limitedElements(sibling, kAXChildrenAttribute, 3)
-            guard children.count == 2,
-                  children.allSatisfy({ stringAttribute($0, kAXRoleAttribute) == "AXStaticText" }),
-                  stringAttribute(children[0], kAXValueAttribute) == "Text",
-                  let value = stringAttribute(children[1], kAXValueAttribute), isPurchaseId(value) else { return nil }
+              stringAttribute(parent, kAXRoleAttribute) == profile.parentRole,
+              let siblings = limitedElements(parent, kAXChildrenAttribute, 8) else { return nil }
+        let values = siblings.compactMap { sibling -> String? in
+            guard !CFEqual(sibling, focus), stringAttribute(sibling, kAXRoleAttribute) == profile.summaryRole,
+                  let children = limitedElements(sibling, kAXChildrenAttribute, 3), children.count == 2,
+                  children.indices.contains(profile.summaryLabelIndex), children.indices.contains(profile.summaryValueIndex),
+                  profile.summaryLabelIndex != profile.summaryValueIndex,
+                  children.allSatisfy({ stringAttribute($0, kAXRoleAttribute) == profile.summaryChildRole }),
+                  stringAttribute(children[profile.summaryLabelIndex], kAXValueAttribute) == profile.summaryLabel,
+                  let value = stringAttribute(children[profile.summaryValueIndex], kAXValueAttribute), id.matches(value) else { return nil }
             return value
         }
         return values.count == 1 ? values[0] : nil
     }
 
-    func finderSelection(_ focus: AXUIElement) -> CapturedSelection {
-        guard stringAttribute(focus, kAXRoleAttribute) == "AXOutline" else { return .unknown }
+    func finderSelection(_ focus: AXUIElement, _ profile: RequestProfiles.Finder, _ id: RequestProfiles.RequestId) -> CapturedSelection {
+        guard stringAttribute(focus, kAXRoleAttribute) == profile.focusRole else { return .unknown }
         var selectedRows: CFIndex = 0
-        guard AXUIElementGetAttributeValueCount(focus, "AXSelectedRows" as CFString, &selectedRows) == .success else {
+        guard AXUIElementGetAttributeValueCount(focus, profile.selectedRowsAttribute as CFString, &selectedRows) == .success else {
             return .unknown
         }
         if selectedRows == 0 { return .empty }
-        guard selectedRows == 1 else { return .unknown }
-        let names = limitedElements(focus, "AXSelectedCells", 8).flatMap {
-            limitedElements($0, kAXChildrenAttribute, 4)
-        }.compactMap { child -> String? in
-            guard stringAttribute(child, kAXRoleAttribute) == "AXTextField",
-                  stringAttribute(child, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
-                  let name = stringAttribute(child, kAXValueAttribute), name.hasSuffix(".txt"),
-                  isPurchaseId(String(name.dropLast(4))) else { return nil }
-            return name
+        guard selectedRows == 1,
+              let cells = limitedElements(focus, profile.selectedCellsAttribute, 8) else { return .unknown }
+        var names: [String] = []
+        for cell in cells {
+            guard let children = limitedElements(cell, kAXChildrenAttribute, 4) else { return .unknown }
+            for child in children {
+                guard stringAttribute(child, kAXRoleAttribute) == profile.filenameRole,
+                      stringAttribute(child, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
+                      let name = stringAttribute(child, kAXValueAttribute), name.hasSuffix(profile.filenameSuffix),
+                      id.matches(String(name.dropLast(profile.filenameSuffix.count))) else { continue }
+                names.append(name)
+            }
         }
         return names.count == 1 ? .selected(names[0]) : .unknown
     }
@@ -255,30 +320,25 @@ final class Collector {
             reportPermission()
             selectionSampled = false
         }
-        guard trusted, let app = currentApp,
+        guard trusted, let app = currentApp, let bundleId = app.bundleIdentifier, let profiles = profiles,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return }
-        if mailNumbers && app.bundleIdentifier == "com.apple.mail" {
-            refreshMailTitle(app)
+        if mailNumbers && profiles.mail.bundleIds.contains(bundleId) {
+            refreshMailTitle(app, profiles.mail, profiles.requestId)
             return
         }
-        let allowedTitles: [String]
-        switch app.bundleIdentifier {
-        case "com.apple.Numbers", "com.apple.iWork.Numbers":
-            allowedTitles = ["Carry Observation Requests", "Carry Observation Requests.csv"]
-        case "com.apple.finder" where purchaseSelections:
-            allowedTitles = ["Carry Observation Intake"]
-        default:
-            return
-        }
+        let isNumbers = profiles.numbers.bundleIds.contains(bundleId)
+        let isFinder = purchaseSelections && profiles.finder.bundleIds.contains(bundleId)
+        guard isNumbers || isFinder else { return }
+        let allowedTitles = isNumbers ? profiles.numbers.windowTitles : profiles.finder.windowTitles
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.2)
         let window = elementAttribute(root, kAXFocusedWindowAttribute).1
         let title = window.flatMap { stringAttribute($0, kAXTitleAttribute) }.flatMap { allowedTitles.contains($0) ? $0 : nil }
         var selection = CapturedSelection.unknown
         if title != nil, let focus = elementAttribute(root, kAXFocusedUIElementAttribute).1 {
-            if app.bundleIdentifier == "com.apple.finder" {
-                selection = finderSelection(focus)
-            } else if let id = numbersRequest(focus) {
+            if isFinder {
+                selection = finderSelection(focus, profiles.finder, profiles.requestId)
+            } else if let id = numbersRequest(focus, profiles.numbers, profiles.requestId) {
                 selection = .selected(id)
             }
         }
@@ -290,15 +350,15 @@ final class Collector {
         ])
     }
 
-    func refreshMailTitle(_ app: NSRunningApplication) {
-        let prefix = "Carry Purchase Request "
+    func refreshMailTitle(_ app: NSRunningApplication, _ profile: RequestProfiles.Mail, _ id: RequestProfiles.RequestId) {
+        let prefix = profile.subjectPrefix
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.2)
         let title: String?
         if let window = elementAttribute(root, kAXFocusedWindowAttribute).1,
-           stringAttribute(window, kAXSubroleAttribute) == kAXStandardWindowSubrole,
+           stringAttribute(window, kAXSubroleAttribute) == profile.windowSubrole,
            let subject = stringAttribute(window, kAXTitleAttribute),
-           subject.hasPrefix(prefix), isPurchaseId(String(subject.dropFirst(prefix.count))) {
+           subject.hasPrefix(prefix), id.matches(String(subject.dropFirst(prefix.count))) {
             title = subject
         } else {
             title = nil
@@ -329,7 +389,13 @@ DispatchQueue.global().async {
     exit(0)
 }
 
-let collector = Collector()
+let collector: Collector
+do {
+    collector = Collector(profiles: try RequestProfiles.load(CommandLine.arguments))
+} catch {
+    FileHandle.standardError.write(Data("Invalid scoped capture request profiles: \(error)\n".utf8))
+    exit(1)
+}
 collector.start()
 if !CommandLine.arguments.contains("--check-permission") {
     if let index = CommandLine.arguments.firstIndex(of: "--duration-seconds"),

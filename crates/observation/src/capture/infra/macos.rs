@@ -47,6 +47,9 @@ impl MacosSource {
         if options.mail_numbers {
             command.arg("--mail-numbers");
         }
+        if (options.purchase_selections || options.mail_numbers) && !options.permission_check_only {
+            command.args(["--request-profiles", crate::request_profiles::BUNDLED]);
+        }
         if let Some(duration) = options.duration {
             command.args(["--duration-seconds", &duration.as_secs_f64().to_string()]);
         }

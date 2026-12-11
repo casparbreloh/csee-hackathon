@@ -1,6 +1,7 @@
 use carry_observation::{
     capture::{AppIdentity, CaptureSession, Change, NativeEvent, Selection},
     mail_numbers::{MailNumbersCorrelation, MailNumbersCorrelator},
+    request_profiles::RequestProfiles,
 };
 
 struct Desktop {
@@ -12,9 +13,13 @@ struct Desktop {
 
 impl Desktop {
     fn start() -> Self {
+        Self::start_with(MailNumbersCorrelator::default())
+    }
+
+    fn start_with(correlator: MailNumbersCorrelator) -> Self {
         let mut desktop = Self {
             capture: CaptureSession::new("demo"),
-            correlator: MailNumbersCorrelator::default(),
+            correlator,
             correlations: Vec::new(),
             time_ms: 0,
         };
@@ -54,10 +59,17 @@ impl Desktop {
     }
 
     fn select_numbers_request(&mut self, id: &str) {
+        self.observe_numbers_selection(
+            "Carry Observation Requests.csv",
+            Selection::Selected(id.into()),
+        );
+    }
+
+    fn observe_numbers_selection(&mut self, title: &str, selection: Selection) {
         self.observe(Change::SelectionChanged {
             app: numbers(),
-            window_title: Some("Carry Observation Requests.csv".into()),
-            selection: Selection::Selected(id.into()),
+            window_title: Some(title.into()),
+            selection,
         });
     }
 
@@ -136,6 +148,35 @@ fn mail_title_with_multiple_ids_is_not_a_supported_subject() {
     desktop.select_numbers_request("P-104");
 
     desktop.should_not_correlate();
+}
+
+#[test]
+fn unreadable_numbers_selection_does_not_correlate() {
+    let mut desktop = Desktop::start();
+
+    desktop.open_mail("Carry Purchase Request P-104");
+    desktop.activate(numbers());
+    desktop.observe_numbers_selection("Carry Observation Requests", Selection::Unknown);
+
+    desktop.should_not_correlate();
+}
+
+#[test]
+fn mail_and_numbers_follow_updated_profile_selectors() {
+    let profile = include_str!("../profiles/purchase.v1.json")
+        .replace("Carry Purchase Request ", "Fictional Order ")
+        .replace("Carry Observation Requests", "Fictional Orders");
+    let correlator =
+        MailNumbersCorrelator::with_profiles(RequestProfiles::from_json(&profile).unwrap());
+    let mut desktop = Desktop::start_with(correlator);
+
+    desktop.open_mail("Fictional Order P-104");
+    desktop.activate(numbers());
+    desktop.select_numbers_request("P-104");
+    desktop.should_not_correlate();
+    desktop.observe_numbers_selection("Fictional Orders", Selection::Selected("P-104".into()));
+
+    desktop.should_correlate_once("P-104", "demo:3", "demo:6");
 }
 
 #[test]
