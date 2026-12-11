@@ -12,9 +12,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--port" => port = args.next().ok_or("missing port")?.parse()?,
             "--assets" => assets = args.next().ok_or("missing asset directory")?.into(),
             "--request-permission" => options.request_permission = true,
+            "--purchase-selections" => options.purchase_selections = true,
             "--help" | "-h" => {
                 println!(
-                    "observation-inspector [--port N] [--assets DIRECTORY] [--request-permission]"
+                    "observation-inspector [--port N] [--assets DIRECTORY] [--request-permission] [--purchase-selections]"
                 );
                 return Ok(());
             }
@@ -30,7 +31,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let listener = Inspector::listen(port).await?;
     let address = listener.local_addr()?;
-    let router = Inspector::new().router(address, assets, Some(options));
+    let inspector = if options.purchase_selections {
+        Inspector::purchase()
+    } else {
+        Inspector::new()
+    };
+    let router = inspector.router(address, assets, Some(options));
     println!("Observation inspector: http://{address}/");
     axum::serve(listener, router).await?;
     Ok(())

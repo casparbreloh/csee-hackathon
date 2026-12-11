@@ -5,6 +5,10 @@ import { resolve, sep } from 'node:path';
 
 const mail = { pid: 10, bundle_id: 'com.example.mail', name: 'Mail' };
 const invoices = { pid: 20, bundle_id: 'com.example.invoices', name: 'Invoices' };
+const numbers = { pid: 30, bundle_id: 'com.apple.Numbers', name: 'Numbers' };
+const finder = { pid: 40, bundle_id: 'com.apple.finder', name: 'Finder' };
+const requestSelection = { kind: 'selection_changed', app: numbers, window_title: 'Carry Observation Requests', selection: { state: 'selected', value: 'P-104' } };
+const fileSelection = { kind: 'selection_changed', app: finder, window_title: 'Carry Observation Intake', selection: { state: 'selected', value: 'P-104.txt' } };
 type Filters = { app: string; kind: string; source: string; search: string };
 function fixture(id: string, change: Record<string, unknown>, timestamp?: number) {
   const sequence = Number(id.split(':')[1]);
@@ -27,7 +31,7 @@ export class InspectorDriver {
   private events = new Map<string, ReturnType<typeof fixture>>();
   constructor(private page: Page, private context: BrowserContext) {}
 
-  private async open() {
+  async open(purchaseMode = false) {
     const dist = resolve('dist');
     const server = createServer(async (req, res) => {
       if (req.url === '/api/events') {
@@ -35,6 +39,7 @@ export class InspectorDriver {
         this.response = res;
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
         this.send('capture_status', { state: 'running' });
+        if (purchaseMode) this.send('purchase_mode', {});
         return;
       }
       const target = resolve(dist, `.${req.url === '/' ? '/index.html' : req.url}`);
@@ -57,6 +62,7 @@ export class InspectorDriver {
         constructor(...args: ConstructorParameters<typeof EventSource>) {
           super(...args);
           this.addEventListener('observation', event => { document.documentElement.dataset.lastFixtureEvent = JSON.parse(event.data).event_id; });
+          this.addEventListener('purchase_observation', event => { document.documentElement.dataset.lastFixtureEvent = JSON.parse(event.data).observation.event_id; });
         }
       };
     });
@@ -95,7 +101,65 @@ export class InspectorDriver {
     await this.shouldShowEvents([...ids].reverse());
   }
 
-  async selectEvent(id: string) { await this.page.getByRole('button', { name: `Inspect ${id}`, exact: true }).click(); }
+  private eventButton(id: string) { return this.page.getByRole('button', { name: `Inspect ${id}`, exact: true }); }
+  private details() { return this.page.getByRole('complementary', { name: 'Event details' }); }
+  async selectEvent(id: string) { await this.eventButton(id).click(); }
+
+  async publishSelection(id: string, selection: Record<string, unknown> = requestSelection.selection, windowTitle: string | null = requestSelection.window_title) {
+    this.emit(fixture(id, { ...requestSelection, selection, window_title: windowTitle }));
+    await this.waitForDispatch(id);
+  }
+
+  async publishPurchaseDecision(id: string, status: 'held' | 'triggered', evidenceIds: string[], reason?: string) {
+    const observation = fixture(id, status === 'held' && reason === 'id_mismatch'
+      ? { ...fileSelection, selection: { state: 'selected', value: 'P-105.txt' } } : fileSelection);
+    this.events.set(id, observation);
+    this.send('purchase_observation', { observation, diagnostic: { status, evidence_event_ids: evidenceIds, reason } });
+    await this.waitForDispatch(id);
+  }
+
+  async shouldShowPurchaseMode(shown: boolean) { await expect(this.page.getByText('Purchase mode', { exact: true })).toHaveCount(shown ? 1 : 0); }
+
+  async shouldShowSelection(state: string, value: string, window: string) {
+    const panel = this.details().getByRole('tabpanel');
+    for (const [label, expected] of [['Selection', state], ['Value', value], ['Window', window]] as const) {
+      await expect(panel.getByText(label, { exact: true }).locator('+ dd')).toHaveText(expected);
+    }
+  }
+
+  async shouldShowDecision(id: string, status: 'Held' | 'Triggered', reason: string) {
+    const label = `${status === 'Held' ? 'Hold' : 'Trigger'}: ${reason}`;
+    await expect(this.page.getByRole('row').filter({ has: this.eventButton(id) }).getByText(label, { exact: true })).toBeVisible();
+    await expect(this.details().getByRole('tabpanel').getByText(label, { exact: true })).toBeVisible();
+  }
+
+  async shouldLabelPurchaseEvidence() {
+    await expect(this.details().getByText('Numbers request', { exact: true })).toBeVisible();
+    await expect(this.details().getByText('Finder selection', { exact: true })).toBeVisible();
+  }
+
+  async followEvidence(id: string) { await this.details().getByRole('button', { name: id, exact: true }).click(); }
+  async shouldFocusSelectedRow(id: string) {
+    await expect(this.eventButton(id)).toBeFocused();
+    await expect(this.eventButton(id)).toHaveAttribute('aria-pressed', 'true');
+    await this.shouldShowDetails(id);
+  }
+
+  async shouldShowUnavailableEvidence(id: string) {
+    await expect(this.details().getByRole('tabpanel').getByText(id, { exact: true })).toBeVisible();
+    await expect(this.details().getByRole('button', { name: id, exact: true })).toHaveCount(0);
+    await expect(this.details().getByRole('link', { name: id, exact: true })).toHaveCount(0);
+  }
+
+  async shouldSearchFor(value: string) { await expect(this.page.getByRole('textbox', { name: 'Search events' })).toHaveValue(value); }
+
+  async shouldShowExactObservationJson(id: string) {
+    await this.details().getByRole('tab', { name: 'JSON' }).click();
+    const json = JSON.stringify(this.events.get(id), null, 2);
+    await expect.poll(() => this.details().getByRole('tabpanel').locator('pre').textContent()).toBe(json);
+    await this.copySelectedEvent();
+    await expect.poll(() => this.page.evaluate(() => navigator.clipboard.readText())).toBe(json);
+  }
   async publishNextEventWithEarlierTimestamp(id: string) {
     this.emit(fixture(id, typical, 1_699_999_999_999));
     await this.waitForDispatch(id);
@@ -108,7 +172,7 @@ export class InspectorDriver {
     for (const [index, id] of ids.entries()) await expect(this.rows().nth(index)).toHaveAccessibleName(`Inspect ${id}`);
   }
 
-  async shouldShowDetails(id: string) { await expect(this.page.getByRole('complementary', { name: 'Event details' }).getByText(id, { exact: true })).toBeVisible(); }
+  async shouldShowDetails(id: string) { await expect(this.details().locator(':scope > p').and(this.page.getByText(id, { exact: true }))).toBeVisible(); }
   async shouldShowMatchingOverviewAndJson(id: string) {
     const fixture = this.events.get(id);
     if (!fixture) throw new Error(`Unknown fixture: ${id}`);
@@ -153,8 +217,8 @@ export class InspectorDriver {
   async shouldShowWaitingForEvents() { await expect(this.page.getByText('Waiting for the next event…')).toBeVisible(); await expect(this.rows()).toHaveCount(0); }
   async shouldShowPausedAndEmpty() { await expect(this.page.getByRole('button', { name: 'Resume stream' })).toBeVisible(); await expect(this.rows()).toHaveCount(0); }
 
-  async publishThroughEvent(lastSequence: number) {
-    for (let sequence = 2; sequence <= lastSequence; sequence++) this.emit(fixture(`fixture:${sequence}`, typical));
+  async publishThroughEvent(lastSequence: number, firstSequence = 2) {
+    for (let sequence = firstSequence; sequence <= lastSequence; sequence++) this.emit(fixture(`fixture:${sequence}`, typical));
     await this.waitForDispatch(`fixture:${lastSequence}`);
   }
 

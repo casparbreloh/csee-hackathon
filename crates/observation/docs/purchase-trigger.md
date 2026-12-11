@@ -29,4 +29,4 @@
    ```
 
 3. Select `P-105.txt` in Finder. Select Numbers cell A2 (`P-104`), switch directly to Finder, wait a second, then select `P-104.txt`. Expect one JSON line in the terminal.
-4. Repeat from Numbers A2 but select `P-105.txt` in Finder. Expect no new output. If nothing is printed for the match, run just the capture command (before `|`) and inspect `selection_changed` entries. The inspector runs a separate, general capture and doesn’t show these decisions.
+4. Repeat from Numbers A2 but select `P-105.txt` in Finder. Expect no new output. If nothing is printed for the match, run just the capture command (before `|`) and inspect `selection_changed` entries. To see the decision and hold evidence in one timeline instead, use the [inspector’s opt-in purchase mode](inspector.md#verify).
