@@ -1,3 +1,7 @@
+prepare:
+  command: [npm, ci, --include=dev]
+  cwd: crates/observation/inspector
+  timeoutSeconds: 120
 suites:
   rust:
     cwd: .
@@ -16,3 +20,16 @@ suites:
         command: [env, RUSTDOCFLAGS=-D warnings, cargo, doc, --locked, --workspace, --all-features, --no-deps]
       build-release:
         command: [cargo, build, --locked, --workspace, --all-features, --release]
+  inspector:
+    cwd: crates/observation/inspector
+    timeoutSeconds: 120
+    auto: manual
+    jobs:
+      check:
+        command: [npm, run, check]
+      build:
+        command: [npm, run, build]
+      chromium:
+        command: [npm, exec, --, playwright, install, chromium]
+      test:
+        command: [npm, test]
