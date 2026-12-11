@@ -6,8 +6,8 @@ Carry aims to recognize a recurring task across two Mac apps, offer help when it
 
 | Component | Responsibility | Owner |
 | --- | --- | --- |
-| [Observation](crates/observation) | Collect, parse, filter, and normalize recorded demonstrations and live desktop events into ordered observations. Preserve the source app, item, and time so the agent can recognize a familiar task. Keep platform-specific observation sources here. | Teammate 1 |
-| [Agent](crates/agent) | Interpret observations, decide when to offer help, and execute an accepted goal. Keep reasoning, workflow definitions, execution, and verification platform-independent. | Teammate 2 owns reasoning and workflow creation. Teammate 3 owns execution and verification. |
+| [Observation](crates/observation) | Normalize recorded demonstrations and live desktop events into ordered observations. Preserve the source app, item, and time so the agent can recognize a familiar task. | Teammate 1 |
+| [Agent](crates/agent) | Interpret observations, decide when to offer help, and execute an accepted goal. Keep reasoning, workflow definitions, and verification platform-independent. | Teammate 2 owns reasoning and workflow creation. Teammate 3 owns execution and verification. |
 | [Desktop](crates/desktop) | Wire the app together, present offers in Rune, and provide native macOS reads and actions. | Teammate 1 owns the UI and wiring. Teammate 3 owns action adapters. |
 
 ## From observation to a verified result

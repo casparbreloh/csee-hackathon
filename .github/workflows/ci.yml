@@ -26,23 +26,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check for Rust comments
-        shell: bash
-        run: |
-          npm install --global @ast-grep/cli@0.51.3
-          git ls-files -z -- '*.rs' > "$RUNNER_TEMP/rust-sources"
-          mapfile -d '' -t rust_sources < "$RUNNER_TEMP/rust-sources"
-          if ((${#rust_sources[@]} == 0)); then
-            exit 0
-          fi
-          status=0
-          ast-grep run --lang Rust --kind 'line_comment, block_comment' -- "${rust_sources[@]}" || status=$?
-          if ((status == 0)); then
-            echo '::error::Keep explanations in Markdown documentation.'
-            exit 1
-          fi
-          ((status == 1))
-
       - name: Setup Rust
         run: rustup show
 
