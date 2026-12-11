@@ -43,6 +43,14 @@ async fn exports_redacted_nested_spans_and_linked_scores() {
                     assert_eq!(headers["x-langfuse-ingestion-version"], "4");
                     let spans = &body["resourceSpans"][0]["scopeSpans"][0]["spans"];
                     assert_eq!(spans[0]["traceId"], trace_id);
+                    assert!(
+                        spans[0]["attributes"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|a| a["key"] == "langfuse.environment"
+                                && a["value"]["stringValue"] == "evaluation")
+                    );
                     assert_eq!(spans[1]["traceId"], trace_id);
                     assert_eq!(spans[1]["parentSpanId"], spans[0]["spanId"]);
                     let text = body.to_string();
@@ -75,7 +83,11 @@ async fn exports_redacted_nested_spans_and_linked_scores() {
             "/api/public/scores",
             post(move |Json(scores): Json<Vec<Value>>| async move {
                 assert_eq!(scores.len(), 2);
-                assert!(scores.iter().all(|s| s["traceId"] == id));
+                assert!(
+                    scores
+                        .iter()
+                        .all(|s| s["traceId"] == id && s["environment"] == "evaluation")
+                );
                 assert!(scores.iter().any(|s| s["name"] == "latency_ms"));
                 assert!(
                     scores

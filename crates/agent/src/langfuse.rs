@@ -109,8 +109,14 @@ impl Langfuse {
         case: Option<&str>,
         scores: &[(&str, f64)],
     ) -> Result<(), ExportError> {
-        self.post("otel/v1/traces", &spans(trace, case)).await?;
-        let batch = score_batch(trace, scores);
+        let environment = if case.is_some() {
+            "evaluation"
+        } else {
+            "desktop"
+        };
+        self.post("otel/v1/traces", &spans(trace, case, environment))
+            .await?;
+        let batch = score_batch(trace, scores, environment);
         if !batch.is_empty() {
             self.post("scores", &Value::Array(batch)).await?;
         }
@@ -118,7 +124,7 @@ impl Langfuse {
     }
 }
 
-fn score_batch(trace: &Trace, additional: &[(&str, f64)]) -> Vec<Value> {
+fn score_batch(trace: &Trace, additional: &[(&str, f64)], environment: &str) -> Vec<Value> {
     let mut scores = additional.to_vec();
     if trace.model_called() && trace.decision != "error" {
         scores.push(("latency_ms", trace.latency_ms()));
@@ -143,7 +149,7 @@ fn score_batch(trace: &Trace, additional: &[(&str, f64)]) -> Vec<Value> {
         .map(|(name, value)| {
             json!({
                 "id": format!("{}-{name}", trace.id()), "traceId": trace.id(),
-                "name": name, "value": value, "dataType": "NUMERIC"
+                "name": name, "value": value, "dataType": "NUMERIC", "environment": environment
             })
         })
         .collect()
@@ -160,10 +166,10 @@ fn nanos(time: SystemTime) -> String {
         .to_string()
 }
 
-fn spans(trace: &Trace, case: Option<&str>) -> Value {
+fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
     let span_id = |index: u8| format!("{}{}", &trace.id()[..15], index);
     let span = |index, name: &str, start: SystemTime, end: SystemTime, mut attrs: Vec<Value>| {
-        attrs.push(json!({"key":"langfuse.environment","value":{"stringValue":if case.is_some() {"evaluation"} else {"desktop"}}}));
+        attrs.push(json!({"key":"langfuse.environment","value":{"stringValue":environment}}));
         let mut data = json!({
             "traceId": trace.id(), "spanId": span_id(index), "name": name, "kind": 1,
             "startTimeUnixNano": nanos(start), "endTimeUnixNano": nanos(end), "attributes": attrs
