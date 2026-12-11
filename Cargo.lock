@@ -7,7 +7,7 @@ name = "carry-core"
 version = "0.1.0"
 
 [[package]]
-name = "carry-desktop"
+name = "carry-rune"
 version = "0.1.0"
 dependencies = [
  "carry-core",

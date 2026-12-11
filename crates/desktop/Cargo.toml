@@ -1,5 +1,5 @@
 [package]
-name = "carry-desktop"
+name = "carry-rune"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
