@@ -239,6 +239,8 @@ async fn run_demo<D: Demo>(
     for (change, result) in plan.changes.iter().zip(&applied) {
         println!("{}: {result:?}", change.app);
     }
-    suggestion::show(anchor, &Card::applied(&plan.changes, &applied), 3., mtm);
+    let result = Card::applied(&plan.changes, &applied);
+    println!("{}", result.title);
+    suggestion::show(anchor, &result, 3., mtm);
     Ok(())
 }

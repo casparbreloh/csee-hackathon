@@ -157,15 +157,17 @@ impl PurchaseDesk for Finder {
             Err(rustix::io::Errno::EXIST) => return Ok(false),
             result => result?,
         }
-        let url = NSURL::from_file_path(target).unwrap();
-        NSWorkspace::sharedWorkspace()
-            .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+        if self.selected {
+            let url = NSURL::from_file_path(target).unwrap();
+            NSWorkspace::sharedWorkspace()
+                .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+        }
         Ok(true)
     }
 
     fn read_request(&mut self, id: &str) -> Result<Option<Request>> {
         let start = Instant::now();
-        while Self::selected_in(&self.destination)?.is_none() {
+        while self.selected && Self::selected_in(&self.destination)?.is_none() {
             if start.elapsed() >= Duration::from_secs(3) {
                 return Ok(None);
             }

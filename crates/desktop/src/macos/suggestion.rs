@@ -138,7 +138,8 @@ impl Card {
             .find(|(_, result)| !matches!(result, Applied::Outcome(Outcome::Verified)));
         let title = match (verified, failed, changes.len()) {
             (true, _, 1) => "Verified in the app".to_owned(),
-            (true, _, n) => format!("Verified all {n} changes"),
+            (true, _, 2) => "Both changes verified".to_owned(),
+            (true, _, n) => format!("All {n} changes verified"),
             (false, Some((change, _)), _) => format!("Stopped at the {} change", change.app),
             (false, None, _) => "Check the result in the app".to_owned(),
         };
