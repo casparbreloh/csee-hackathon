@@ -12,5 +12,5 @@ cargo run --locked --offline -p carry-observation --bin import-marble-purchase -
 ```
 
 - Give replay consumers **only `replay.json`**. It contains Marble source metadata and the events through the inclusive cutoff, in original order with their original relative timestamps. At 1400 ms it contains the budget and vendor checks, but no routing or verification events.
-- Keep `evaluation.json` and the raw rollout with the evaluator. The evaluation output contains only the expected receipt and operator feedback. Replay does not run actions, use live capture, or feed Inspector, Agent, or Desktop.
+- Keep `evaluation.json` and the raw rollout with the evaluator. The evaluation output contains only the expected receipt and operator feedback. The Marble output is not normalized Observation NDJSON and does not run a decision or action. For a runnable decision replay, use the [Carry purchase trigger fixture](purchase-trigger.md#offline-replay).
 - [Offline integration scenarios](../tests/marble_purchase_scenarios.rs) check event fidelity, label and future-event isolation, and rejection of malformed input.

@@ -5,6 +5,22 @@
 - The opt-in capture mode samples only the named demo windows every 250 ms, without tracking global keys or ordinary editable field values. It reads a single text selection from the English Numbers selection summary and a single selected row's filename from Finder List view. Unknown layouts yield no selection. Pause briefly after selecting so the sampler can observe it.
 - Replay fixtures are trimmed and de-identified versions of the live sequences. Run `cargo test --locked -p carry-observation --test purchase_trigger_scenarios`.
 
+## Offline replay
+
+From the repository root, replay the same fictional purchase before and after the matching Finder selection:
+
+```sh
+fixture=crates/observation/tests/fixtures/purchase/match.ndjson
+printf 'Before the match (through 1400 ms):\n'
+head -n 5 "$fixture" | cargo run --quiet --locked --offline -p carry-observation --example purchase_trigger
+printf 'After the match (through 1500 ms):\n'
+cargo run --quiet --locked --offline -p carry-observation --example purchase_trigger < "$fixture"
+```
+
+- Before the match: no decision is printed. Numbers shows `P-104`, but Finder has only selected `P-105.txt`.
+- After the match: exactly one decision names `P-104`, `P-104.txt`, and the two selection events (`purchase-match:3` and `purchase-match:6`). Nothing is edited or moved.
+- This command reads normalized Observation NDJSON, not the [standalone Marble import output](marble-purchase.md). No apps, permissions, model calls, or network access are needed to run it with cached build dependencies.
+
 ## Live check
 
 1. Open [Carry Observation Requests.csv](../tests/fixtures/purchase/demo/Carry%20Observation%20Requests.csv) in Numbers and the [Carry Observation Intake](../tests/fixtures/purchase/demo/Carry%20Observation%20Intake) folder in Finder. Use List view (⌘2).

@@ -18,6 +18,14 @@ impl Replay {
         )
     }
 
+    fn through(mut self, observed_at_ms: u64) -> Self {
+        let end = self
+            .0
+            .partition_point(|event| event.observed_at_ms <= observed_at_ms);
+        self.0.truncate(end);
+        self
+    }
+
     fn set_selection(&mut self, index: usize, state: Selection) {
         let Change::SelectionChanged { selection, .. } = &mut self.0[index].change else {
             panic!("expected a selection event at index {index}");
@@ -42,9 +50,30 @@ impl Replay {
             .collect()
     }
 
+    #[track_caller]
     fn should_hold(self) {
         assert!(self.decisions().is_empty());
     }
+
+    #[track_caller]
+    fn should_trigger_for_matching_request(self) {
+        assert_eq!(
+            self.decisions(),
+            [PurchaseDecision {
+                request_id: "P-104".into(),
+                filename: "P-104.txt".into(),
+                evidence_event_ids: ["purchase-match:3".into(), "purchase-match:6".into()],
+            }]
+        );
+    }
+}
+
+#[test]
+fn offline_replay_holds_before_the_match_and_triggers_when_it_becomes_visible() {
+    Replay::load(MATCH).through(1_400).should_hold();
+    Replay::load(MATCH)
+        .through(1_500)
+        .should_trigger_for_matching_request();
 }
 
 #[test]
@@ -55,14 +84,7 @@ fn matching_new_file_selection_triggers_once_with_both_selection_events() {
     repeated.event_id = "purchase-match:7".into();
     replay.0.push(repeated);
 
-    assert_eq!(
-        replay.decisions(),
-        [PurchaseDecision {
-            request_id: "P-104".into(),
-            filename: "P-104.txt".into(),
-            evidence_event_ids: ["purchase-match:3".into(), "purchase-match:6".into()],
-        }]
-    );
+    replay.should_trigger_for_matching_request();
 }
 
 #[test]
