@@ -1,6 +1,3 @@
-//! Synthetic macOS source driver: exercises the real session processor.
-//! Native notification delivery is verified separately, not simulated here.
-
 use carry_observation::capture::{
     AppIdentity, CaptureSession, Change, FocusedElement, NativeEvent, Observation, Source,
 };

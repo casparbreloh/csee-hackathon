@@ -14,8 +14,6 @@ mod tests;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
-/// Live normalized stream. Dropping it kills and reaps the native source.
-/// Pull-based consumption provides pipe backpressure without an unbounded queue.
 pub struct MacosCapture {
     source: MacosSource,
     session: CaptureSession,
@@ -61,8 +59,6 @@ impl Iterator for MacosCapture {
     }
 }
 
-/// Processing boundary shared by native capture and synthetic-source tests.
-/// Owns only the current context, not an unbounded event history.
 pub struct CaptureSession {
     session_id: String,
     sequence: u64,
@@ -84,8 +80,6 @@ impl CaptureSession {
         &self.context
     }
 
-    /// Drops stale/background focus notifications and focus without permission.
-    /// Sequence numbers, not wall-clock timestamps, define delivery order.
     pub fn ingest(&mut self, event: NativeEvent, captured_at_ms: u64) -> Option<Observation> {
         match &event.change {
             Change::AccessibilityPermission { granted } => {

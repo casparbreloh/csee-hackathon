@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// The process ID distinguishes multiple instances of the same application.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppIdentity {
     pub pid: u32,
@@ -12,8 +11,6 @@ pub struct AppIdentity {
 pub struct FocusedElement {
     pub role: Option<String>,
     pub label: Option<String>,
-    /// Ordinary editable values are context, not implicitly private.
-    /// Secure text fields are never read by the native collector.
     pub value: Option<String>,
 }
 
@@ -66,7 +63,6 @@ pub enum Source {
     LiveMacos,
 }
 
-/// Versioned, JSON-serializable event contract for consumers and later recordings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
     pub schema_version: u32,
@@ -85,7 +81,6 @@ pub struct Context {
     pub app: Option<AppIdentity>,
     pub window_title: Option<String>,
     pub element: Option<FocusedElement>,
-    /// None means no permission report has arrived yet.
     pub accessibility_granted: Option<bool>,
     pub accessibility_error: Option<String>,
     pub updated_at_ms: Option<u64>,
