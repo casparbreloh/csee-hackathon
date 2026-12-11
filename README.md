@@ -43,6 +43,10 @@ Shows the card for a scenario's expected proposal for six seconds, without a mod
 
 The UI renders a `Proposal`: `wait`, `ask` (`question` and up to three `options`) or `offer` (a `Plan`). A plan names the `action` with its `branch` (`route`, `follow_up` or `remind`) and parameters, a `reason` quoting the observed text, `runs` (cited examples) and an optional `alternative`. When a plan has an alternative, **⌥Tab** picks it. `Decision::proposal()` converts a live decision. The invoice fixtures are Marble's two recorded runs with the reply text and the result added, plus a new case to decide; they are not yet wired to a native adapter.
 
+## Replay a purchase trigger offline
+
+[Try the Numbers → Finder replay](crates/observation/docs/purchase-trigger.md#offline-replay) to see Observation stay quiet until a matching file is selected. No app or model is needed.
+
 ## Replay a decision
 
 ```sh

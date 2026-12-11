@@ -7,4 +7,5 @@
 - Field values may contain sensitive text; output is not redacted or encrypted. Secure text-field values are not read. Use fictional data.
 - [Live event inspector](docs/inspector.md): standalone local browser UI for recent capture events.
 - [Numbers → Finder purchase trigger](docs/purchase-trigger.md): observation-only decision rule for live capture or NDJSON replay.
+- [Historical Marble purchase replay](docs/marble-purchase.md): offline import with time-bounded replay and separate evaluation labels.
 - [Internals and live verification](docs/capture.md); [acceptance scenarios](tests/capture_scenarios.rs).
