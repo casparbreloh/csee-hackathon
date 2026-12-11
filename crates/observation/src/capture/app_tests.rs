@@ -1,5 +1,5 @@
 use super::*;
-use crate::capture::{AppIdentity, FocusedElement};
+use crate::capture::{AppIdentity, FocusedElement, Selection};
 
 fn app(pid: u32) -> AppIdentity {
     AppIdentity {
@@ -106,6 +106,29 @@ fn app_switch_clears_focus_and_rejects_old_app_callbacks() {
     assert!(session.context().element.is_none());
     assert!(session.context().window_title.is_none());
     assert!(session.context().accessibility_error.is_none());
+}
+
+#[test]
+fn selection_events_require_an_active_authorized_app() {
+    let mut session = authorized_session();
+    let selection = Change::SelectionChanged {
+        app: app(1),
+        window_title: Some("Carry Observation Requests".into()),
+        selection: Selection::Selected("P-104".into()),
+    };
+
+    let delivered = send(&mut session, selection.clone()).unwrap();
+    assert_eq!(delivered.change, selection);
+
+    send(&mut session, Change::AppActivated { app: app(2) });
+    assert!(send(&mut session, selection.clone()).is_none());
+
+    send(&mut session, Change::AppActivated { app: app(1) });
+    send(
+        &mut session,
+        Change::AccessibilityPermission { granted: false },
+    );
+    assert!(send(&mut session, selection).is_none());
 }
 
 #[test]

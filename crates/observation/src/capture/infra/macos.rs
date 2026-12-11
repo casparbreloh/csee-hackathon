@@ -16,6 +16,7 @@ pub struct CaptureOptions {
     pub duration: Option<Duration>,
     /// Emit permission status and exit without reading application content.
     pub permission_check_only: bool,
+    pub purchase_selections: bool,
 }
 
 /// Native transport only; session state belongs to the application layer.
@@ -42,6 +43,9 @@ impl MacosSource {
         }
         if options.permission_check_only {
             command.arg("--check-permission");
+        }
+        if options.purchase_selections {
+            command.arg("--purchase-selections");
         }
         if let Some(duration) = options.duration {
             command.args(["--duration-seconds", &duration.as_secs_f64().to_string()]);

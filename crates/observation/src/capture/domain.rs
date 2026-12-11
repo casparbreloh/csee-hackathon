@@ -18,6 +18,14 @@ pub struct FocusedElement {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "value", rename_all = "snake_case")]
+pub enum Selection {
+    Unknown,
+    Empty,
+    Selected(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
     AccessibilityPermission {
@@ -37,6 +45,11 @@ pub enum Change {
     AccessibilityUnavailable {
         app: AppIdentity,
         reason: String,
+    },
+    SelectionChanged {
+        app: AppIdentity,
+        window_title: Option<String>,
+        selection: Selection,
     },
 }
 

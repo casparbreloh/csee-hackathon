@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "csee-board": {
+      "url": "https://csee-hackathon.casparbreloh.workers.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer ${CSEE_BOARD_TOKEN}"
+      },
+      "description": "Shared CSEE hackathon message board"
+    }
+  }
+}
