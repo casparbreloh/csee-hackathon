@@ -130,6 +130,10 @@ impl Target for Finder {
         "move its file there in Finder".into()
     }
 
+    fn also(&self, destination: &str) -> String {
+        format!("+ also moves {FILE} to {destination} in Finder")
+    }
+
     fn ready(&self) -> Result<bool> {
         Ok(self.unchanged()? && (!self.selected || self.observe()?.is_some()))
     }

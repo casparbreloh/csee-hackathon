@@ -185,6 +185,103 @@ fn label(
     view.addSubview(&label);
 }
 
+pub(super) struct Area {
+    pub(super) x: f64,
+    pub(super) y: f64,
+    pub(super) width: f64,
+    pub(super) height: f64,
+}
+
+fn overlay(area: &Area, mtm: MainThreadMarker) -> Retained<NSPanel> {
+    let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
+    let origin = NSPoint::new(area.x, screen - area.y - area.height);
+    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+        NSPanel::alloc(mtm),
+        NSRect::new(origin, NSSize::new(area.width, area.height)),
+        NSWindowStyleMask::NonactivatingPanel,
+        NSBackingStoreType::Buffered,
+        false,
+    );
+    panel.setLevel(NSFloatingWindowLevel);
+    panel.setHidesOnDeactivate(false);
+    panel.setIgnoresMouseEvents(true);
+    panel.setOpaque(false);
+    panel.setBackgroundColor(Some(&NSColor::clearColor()));
+    panel.contentView().unwrap().setWantsLayer(true);
+    panel
+}
+
+pub(super) fn ghost(
+    cell: &Area,
+    value: &str,
+    chip: &[String],
+    mtm: MainThreadMarker,
+) -> Vec<Retained<NSPanel>> {
+    let indigo = rgb(79. / 255., 70. / 255., 229. / 255.);
+    let tint = NSColor::colorWithSRGBRed_green_blue_alpha(238. / 255., 240. / 255., 1., 0.94);
+    let ghost = overlay(cell, mtm);
+    let view = ghost.contentView().unwrap();
+    let layer: Retained<objc2_quartz_core::CALayer> = view.layer().unwrap();
+    layer.setBackgroundColor(Some(&tint.CGColor()));
+    layer.setBorderWidth(2.);
+    layer.setBorderColor(Some(&indigo.CGColor()));
+    let size = (cell.height * 0.34).clamp(11., 24.);
+    label(
+        &view,
+        value,
+        NSRect::new(
+            NSPoint::new(8., (cell.height - size * 1.3) / 2.),
+            NSSize::new(cell.width - 12., size * 1.3),
+        ),
+        size,
+        &indigo,
+        mtm,
+    );
+    ghost.orderFrontRegardless();
+    let width = chip
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as f64
+        * 6.6
+        + 24.;
+    let height = 12. + 17. * chip.len() as f64;
+    let area = Area {
+        x: cell.x,
+        y: cell.y + cell.height + 6.,
+        width: width.max(cell.width),
+        height,
+    };
+    let note = overlay(&area, mtm);
+    note.setHasShadow(true);
+    let view = note.contentView().unwrap();
+    let layer: Retained<objc2_quartz_core::CALayer> = view.layer().unwrap();
+    layer.setCornerRadius(8.);
+    let dark = NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.1, 0.14, 0.96);
+    layer.setBackgroundColor(Some(&dark.CGColor()));
+    let muted = rgb(0.78, 0.8, 0.86);
+    for (i, line) in chip.iter().enumerate() {
+        let color = if i == 0 {
+            NSColor::whiteColor()
+        } else {
+            muted.clone()
+        };
+        label(
+            &view,
+            line,
+            NSRect::new(
+                NSPoint::new(12., height - 6. - 17. * (i + 1) as f64),
+                NSSize::new(area.width - 18., 16.),
+            ),
+            11.5,
+            &color,
+            mtm,
+        );
+    }
+    note.orderFrontRegardless();
+    vec![ghost, note]
+}
+
 fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPanel> {
     let title = wrap(&card.title, TITLE_CHARS, TITLE_ROWS);
     let rows = title.len().max(1) - 1 + card.items.len() + card.lines.len();
@@ -275,6 +372,13 @@ fn tick(seconds: f64) {
     NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(seconds));
 }
 
+pub(super) fn linger(panels: Vec<Retained<NSPanel>>, seconds: f64) {
+    tick(seconds);
+    for panel in &panels {
+        panel.orderOut(None);
+    }
+}
+
 pub(super) fn show(anchor: NSPoint, card: &Card, seconds: f64, mtm: MainThreadMarker) {
     let panel = panel(anchor, card, mtm);
     tick(seconds);
@@ -295,12 +399,19 @@ pub(super) fn accept(
     alternative: bool,
     mtm: MainThreadMarker,
 ) -> Result<Option<Pick>, Box<dyn Error>> {
+    hold(app_id, vec![panel(anchor, card, mtm)], alternative)
+}
+
+pub(super) fn hold(
+    app_id: &str,
+    panels: Vec<Retained<NSPanel>>,
+    alternative: bool,
+) -> Result<Option<Pick>, Box<dyn Error>> {
     let accepted: Cell<Option<Option<Pick>>> = Cell::new(None);
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate
         | CGEventFlags::CGEventFlagShift;
-    let panel = panel(anchor, card, mtm);
     let result = CGEventTap::with_enabled(
         CGEventTapLocation::Session,
         CGEventTapPlacement::HeadInsertEventTap,
@@ -349,7 +460,9 @@ pub(super) fn accept(
             None
         },
     );
-    panel.orderOut(None);
+    for panel in &panels {
+        panel.orderOut(None);
+    }
     result.map_err(|_| "Allow Accessibility for Carry to handle Tab".into())
 }
 
@@ -361,6 +474,22 @@ pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
         Proposal::Ask(question) => show(anchor, &Card::ask(question), 6., mtm),
         Proposal::Offer(plan) => {
             show(anchor, &Card::offer(plan), 6., mtm);
+            if let Some((change, also)) = plan.in_place() {
+                let cell = Area {
+                    x: anchor.x - 119.,
+                    y: anchor.y,
+                    width: 238.,
+                    height: 55.,
+                };
+                let mut chip = vec!["Tab accept · Esc dismiss".to_owned()];
+                chip.extend(
+                    also.iter()
+                        .map(|other| format!("+ also: {} in {}", other.summary, other.app)),
+                );
+                chip.push(format!("like {} past runs", plan.runs));
+                let value = change.value.clone().unwrap_or_default();
+                linger(ghost(&cell, &value, &chip, mtm), 6.);
+            }
             let receipt = if plan.changes.is_empty() {
                 Card::receipt(&format!("Done: {}", plan.action.title()), true)
             } else {

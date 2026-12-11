@@ -1,5 +1,7 @@
-use super::{Demo, Result, Target, context, observation};
-use agent_desktop_core::{Deadline, ObservationOps, WindowFilter};
+use super::{Demo, Result, Target, context, observation, suggestion::Area};
+use agent_desktop_core::{
+    AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
+};
 use agent_desktop_macos::MacOSAdapter;
 use carry_agent::{Change, Context, PurchaseDesk, Request};
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
@@ -41,6 +43,10 @@ impl Numbers {
 impl Demo for Numbers {
     const APP: &'static str = "com.apple.Numbers";
 
+    fn cell(&self) -> Result<Option<(Area, &'static str)>> {
+        self.d6()
+    }
+
     fn observe(&self) -> Result<Option<(NSPoint, Context)>> {
         let data = script("check", &self.id)?;
         if data.is_empty() {
@@ -80,6 +86,67 @@ impl Demo for Numbers {
     }
 }
 
+fn holds(node: &AccessibilityNode, text: &str) -> bool {
+    let identity = &node.identity;
+    [&identity.name, &identity.value, &identity.description]
+        .into_iter()
+        .any(|field| field.as_deref().map(str::trim) == Some(text))
+        || node.children.iter().any(|child| holds(child, text))
+}
+
+fn cell_with(node: &AccessibilityNode, text: &str) -> Option<Rect> {
+    if node.role == "cell" && holds(node, text) {
+        return node.presentation.bounds;
+    }
+    node.children
+        .iter()
+        .find_map(|child| cell_with(child, text))
+}
+
+impl Numbers {
+    pub(super) fn d6(&self) -> Result<Option<(Area, &'static str)>> {
+        let filter = WindowFilter {
+            app: Some(Self::APP.into()),
+            focused_only: true,
+        };
+        let desktop = MacOSAdapter::new();
+        let windows = desktop.list_windows(&filter, Deadline::standard()?)?;
+        let Some(window) = windows.first() else {
+            return Ok(None);
+        };
+        let options = TreeOptions {
+            include_bounds: true,
+            max_depth: 40,
+            ..TreeOptions::default()
+        };
+        if let Ok(tree) = desktop.get_tree(window, &options, Deadline::standard()?)
+            && let (Some(row), Some(column)) =
+                (cell_with(&tree, "P-104"), cell_with(&tree, "Queue"))
+            && row.height > 0.
+            && column.width > 0.
+        {
+            let cell = Area {
+                x: column.x,
+                y: row.y,
+                width: column.width,
+                height: row.height,
+            };
+            return Ok(Some((cell, "accessibility")));
+        }
+        Ok(window.bounds.map(|bounds| {
+            let x = bounds.x + (bounds.width - 184.).min(724.);
+            let y = bounds.y + (bounds.height - 56.).min(515.);
+            let cell = Area {
+                x: x - 119.,
+                y: y - 55.,
+                width: 238.,
+                height: 55.,
+            };
+            (cell, "layout estimate")
+        }))
+    }
+}
+
 impl Target for Numbers {
     fn change(&self, request: &Request, destination: &str) -> Change {
         Change {
@@ -91,6 +158,10 @@ impl Target for Numbers {
 
     fn follow_on(&self, destination: &str) -> String {
         format!("set its queue to {destination} in Numbers")
+    }
+
+    fn also(&self, destination: &str) -> String {
+        format!("+ also sets P-104's queue to {destination} in Numbers")
     }
 
     fn ready(&self) -> Result<bool> {

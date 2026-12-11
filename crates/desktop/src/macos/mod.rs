@@ -5,7 +5,7 @@ mod suggestion;
 use self::{
     finder::Finder,
     numbers::Numbers,
-    suggestion::{Card, Pick},
+    suggestion::{Area, Card, Pick},
 };
 use carry_agent::{
     Change, Context, Decision, OpenAI, Proposal, PurchaseDesk, Request, decide, model_name,
@@ -26,10 +26,15 @@ trait Target: PurchaseDesk<Error = Box<dyn Error>> {
     fn change(&self, request: &Request, destination: &str) -> Change;
     fn follow_on(&self, destination: &str) -> String;
     fn ready(&self) -> Result<bool>;
+    fn also(&self, destination: &str) -> String;
 }
 
 trait Demo: Target {
     const APP: &'static str;
+
+    fn cell(&self) -> Result<Option<(Area, &'static str)>> {
+        Ok(None)
+    }
 
     fn observe(&self) -> Result<Option<(NSPoint, Context)>>;
 }
@@ -59,8 +64,9 @@ fn context(mut demonstration: Vec<Activity>, mut recent: Activity) -> Context {
 
 enum Mode {
     Finder,
-    Numbers,
-    Both,
+    Numbers { card: bool },
+    Both { card: bool },
+    ProbeD6,
     Preview(Proposal),
 }
 
@@ -77,12 +83,15 @@ pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let mode = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => Mode::Finder,
-        ["--numbers"] => Mode::Numbers,
-        ["--both"] => Mode::Both,
+        ["--numbers"] => Mode::Numbers { card: false },
+        ["--numbers", "--card"] => Mode::Numbers { card: true },
+        ["--both"] => Mode::Both { card: false },
+        ["--both", "--card"] => Mode::Both { card: true },
+        ["--probe-d6"] => Mode::ProbeD6,
         ["--preview", path] => Mode::Preview(load_proposal(path)?),
         _ => {
             return Err(
-                "Usage: carry-desktop [--numbers | --both | --preview <scenario.json>]".into(),
+                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --preview <scenario.json>]".into(),
             );
         }
     };
@@ -95,20 +104,43 @@ pub(super) async fn run() -> Result<()> {
         suggestion::preview(proposal, mtm);
         return Ok(());
     }
+    if let Mode::ProbeD6 = mode {
+        return probe_d6(mtm);
+    }
     let client = OpenAI::from_env()?;
     match mode {
-        Mode::Numbers => run_demo(Numbers::open()?, vec![], client, mtm).await,
-        Mode::Both => {
+        Mode::Numbers { card } => run_demo(Numbers::open()?, vec![], card, client, mtm).await,
+        Mode::Both { card } => {
             let finder: Box<dyn Target> = Box::new(Finder::alongside()?);
-            run_demo(Numbers::open()?, vec![finder], client, mtm).await
+            run_demo(Numbers::open()?, vec![finder], card, client, mtm).await
         }
-        _ => run_demo(Finder::open()?, vec![], client, mtm).await,
+        _ => run_demo(Finder::open()?, vec![], true, client, mtm).await,
     }
+}
+
+fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
+    let numbers = Numbers::open()?;
+    thread::sleep(Duration::from_secs(2));
+    let Some((cell, method)) = numbers.d6()? else {
+        return Err("No focused Numbers window. Check Accessibility.".into());
+    };
+    println!(
+        "D6 via {method}: x {:.0}, y {:.0}, {:.0} × {:.0}",
+        cell.x, cell.y, cell.width, cell.height
+    );
+    let chip = [
+        "Tab accept · Esc dismiss".to_owned(),
+        "+ also moves P-104.txt to Vendor review in Finder".to_owned(),
+        "like 2 past runs".to_owned(),
+    ];
+    suggestion::linger(suggestion::ghost(&cell, "Vendor review", &chip, mtm), 10.);
+    Ok(())
 }
 
 async fn run_demo<D: Demo>(
     mut desk: D,
     mut more: Vec<Box<dyn Target>>,
+    card_only: bool,
     client: OpenAI,
     mtm: MainThreadMarker,
 ) -> Result<()> {
@@ -137,7 +169,7 @@ async fn run_demo<D: Demo>(
         }
         _ => return Ok(()),
     };
-    let Some((anchor, _)) = desk.observe()? else {
+    let Some((mut anchor, _)) = desk.observe()? else {
         println!("Selection changed while deciding");
         return Ok(());
     };
@@ -157,7 +189,28 @@ async fn run_demo<D: Demo>(
             format!("{title} and {next}")
         });
     println!("{} ({})", card.title, plan.reason);
-    let pick = suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?;
+    let ghost = match (card_only, plan.in_place()) {
+        (false, Some((change, _))) => desk
+            .cell()?
+            .zip(change.value.clone())
+            .map(|((cell, method), value)| (cell, method, value)),
+        _ => None,
+    };
+    let pick = match ghost {
+        Some((cell, method, value)) => {
+            println!("Showing {value} in D6 (placed via {method})");
+            let mut chip = vec!["Tab accept · Esc dismiss".to_owned()];
+            chip.extend(more.iter().map(|target| target.also(&destination)));
+            match plan.runs {
+                0 => {}
+                1 => chip.push("like 1 past run".into()),
+                n => chip.push(format!("like {n} past runs")),
+            }
+            anchor = NSPoint::new(cell.x + cell.width / 2., cell.y + cell.height + 6.);
+            suggestion::hold(D::APP, suggestion::ghost(&cell, &value, &chip, mtm), false)?
+        }
+        None => suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?,
+    };
     if pick != Some(Pick::Primary) {
         return Ok(());
     }
