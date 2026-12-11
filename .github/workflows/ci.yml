@@ -37,9 +37,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Structural lints
-        run: |
-          npx --yes --package @ast-grep/cli@0.51.3 ast-grep test --skip-snapshot-tests
-          npx --yes --package @ast-grep/cli@0.51.3 ast-grep scan
+        run: lint/scan
 
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets --all-features

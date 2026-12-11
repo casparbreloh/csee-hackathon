@@ -1,0 +1,30 @@
+id: no-ignored-tests
+language: rust
+severity: error
+message: Fix or delete the test instead of ignoring it.
+note: |
+  An ignored test still reads as coverage while it checks nothing.
+  Make it deterministic and fast, or delete it and say why in the PR.
+utils:
+  after-pound:
+    any:
+      - follows:
+          regex: ^#$
+      - follows:
+          regex: ^!$
+          follows:
+            regex: ^#$
+rule:
+  any:
+    - all:
+        - any:
+            - kind: attribute_item
+            - kind: inner_attribute_item
+        - has:
+            stopBy: end
+            kind: identifier
+            regex: ^ignore$
+    - all:
+        - kind: token_tree
+        - regex: ^\[\s*(ignore|cfg_attr\s*\(.*\bignore)\b
+        - matches: after-pound
