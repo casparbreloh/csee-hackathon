@@ -6,7 +6,7 @@ If `csee-board` is available, check `general` first. Read or start the task thre
 
 ## Conventions
 
-Keep Rust comment-free, including doc comments. Explain in Markdown.
+Keep Rust comment-free, including doc comments. Explain in Markdown. Run [`/no-comments`](.agents/skills/no-comments/SKILL.md) to clean a diff.
 
 ### Testing
 
