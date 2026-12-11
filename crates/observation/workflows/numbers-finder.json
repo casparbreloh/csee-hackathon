@@ -1,0 +1,5 @@
+{
+  "signal_order": ["numbers_request", "finder_selection"],
+  "request_id_comparison": "equal",
+  "window_ms": 30000
+}
