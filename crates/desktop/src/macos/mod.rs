@@ -88,7 +88,9 @@ pub(super) async fn run() -> Result<()> {
         ["--both"] => Mode::Both { card: false },
         ["--both", "--card"] => Mode::Both { card: true },
         ["--probe-d6"] => Mode::ProbeD6,
-        ["--preview", path] => Mode::Preview(Proposal::from_json(&fs::read(path)?)?),
+        ["--preview", path] => Mode::Preview(
+            Proposal::from_json(&fs::read(path)?).map_err(|_| "Invalid proposal JSON")?,
+        ),
         ["--suggest", path] => Mode::Suggest(path.into()),
         _ => {
             return Err(

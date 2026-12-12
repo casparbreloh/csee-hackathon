@@ -1,27 +1,66 @@
 use serde::{
     Deserialize, Deserializer, Serialize,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+    de::{DeserializeSeed, IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer},
 };
 use std::{fmt, marker::PhantomData};
+
+struct StringTags<A> {
+    fields: A,
+    tag: bool,
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for StringTags<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        let Some(key) = self.fields.next_key::<String>()? else {
+            return Ok(None);
+        };
+        self.tag = matches!(key.as_str(), "branch" | "kind");
+        seed.deserialize(key.into_deserializer()).map(Some)
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
+        if self.tag {
+            seed.deserialize(self.fields.next_value::<String>()?.into_deserializer())
+        } else {
+            self.fields.next_value_seed(seed)
+        }
+    }
+}
 
 pub(crate) fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     input: D,
 ) -> Result<T, D::Error> {
-    struct Named<T>(PhantomData<T>);
+    input.deserialize_map(Named::<T, false>(PhantomData))
+}
 
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Named<T> {
-        type Value = T;
+fn tagged<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+    input.deserialize_map(Named::<T, true>(PhantomData))
+}
 
-        fn expecting(&self, out: &mut fmt::Formatter) -> fmt::Result {
-            out.write_str("an object with named fields")
-        }
+struct Named<T, const TAGGED: bool>(PhantomData<T>);
 
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+impl<'de, T: Deserialize<'de>, const TAGGED: bool> Visitor<'de> for Named<T, TAGGED> {
+    type Value = T;
+
+    fn expecting(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        out.write_str("an object with named fields")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+        if TAGGED {
+            T::deserialize(MapAccessDeserializer::new(StringTags {
+                fields: map,
+                tag: false,
+            }))
+        } else {
             T::deserialize(MapAccessDeserializer::new(map))
         }
     }
-
-    input.deserialize_map(Named(PhantomData))
 }
 
 #[derive(Deserialize)]
@@ -48,7 +87,9 @@ pub(crate) fn edits<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 fn alternative<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Action>, D::Error> {
-    Ok(Option::<Object<Action>>::deserialize(input)?.map(|value| value.0))
+    #[derive(Deserialize)]
+    struct Alternative(#[serde(deserialize_with = "tagged")] Action);
+    Ok(Option::<Alternative>::deserialize(input)?.map(|value| value.0))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -134,14 +175,14 @@ impl Target {
 pub struct Change {
     pub app: String,
     pub summary: String,
-    #[serde(deserialize_with = "object")]
+    #[serde(deserialize_with = "tagged")]
     pub target: Target,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
-    #[serde(deserialize_with = "object")]
+    #[serde(deserialize_with = "tagged")]
     pub action: Action,
     pub reason: String,
     pub runs: usize,

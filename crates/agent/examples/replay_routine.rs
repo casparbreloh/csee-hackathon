@@ -3,7 +3,7 @@ use serde_json::json;
 use std::{env, error::Error, ffi::OsStr, fs};
 
 fn read(path: &OsStr) -> Result<Routine, Box<dyn Error>> {
-    Ok(Routine::from_json(&fs::read(path)?)?)
+    Routine::from_json(&fs::read(path)?).map_err(|_| "Invalid routine JSON".into())
 }
 
 #[tokio::main(flavor = "current_thread")]
