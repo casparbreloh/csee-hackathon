@@ -124,6 +124,17 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. Tab through both writes them, and System Events reads them back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
 | Finder | Scan-01 and Scan-02 moved from Inbox to Filed with ⌘C and ⌥⌘V. Selecting Scan-03 offers the move. Tab moves it, and the read-back shows Scan-04 still in Inbox. Carry's own move is not an example, with no new offer. Only the three accepted offers wrote. |
 
+## What `demo` proves
+
+`e2e/demo.sh` runs the [demo kit](demo/README.md): 48 fictional purchase requests with one shared prefix and five branches, in Numbers and Finder. The prefix is typed with real key events. Selections are made with AppleScript.
+
+| Step | Proves |
+| --- | --- |
+| prefix | For each open request, Category and Size are typed into its row. No trigger and no offer follow. |
+| branches A to E | After the row and then the file are selected, the offer in Numbers writes that branch's Queue, Owner and Folder and moves the file to its folder. It changes nothing by itself. Tab verifies both changes, and Numbers and the folder read them back. |
+| Esc | P-248 (branch B) is offered, and Esc writes nothing |
+| conflicts | Software + Large and New vendor + Large get no offer, and nothing is written. Carry doesn't ask in the island yet. |
+
 ## What `suggest` proves
 
 `e2e/suggest.sh <kind>-<mode>` runs `carry-desktop --suggest` on a fictional routine for each of two kinds: `cells` is an Orders sheet in Numbers ([routine-numbers.json](../crates/agent/tests/fixtures/routine-numbers.json)), and `text` is an empty TextEdit document ([routine-textedit.json](../crates/agent/tests/fixtures/routine-textedit.json)). The routine is copied into the run folder so the scenario can change it.
