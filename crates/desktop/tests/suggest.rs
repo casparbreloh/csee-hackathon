@@ -1,4 +1,5 @@
-use carry_desktop::preview::suggest;
+use carry_agent::{Adapter, Change};
+use carry_desktop::preview::{CHANGED, UNREAD, accept, suggest};
 
 const ROUTINE: &str = include_str!("../../agent/tests/fixtures/routine-preview.json");
 
@@ -97,5 +98,75 @@ async fn a_failed_or_truncated_reread_cannot_reuse_the_first_snapshot() {
                 .unwrap()
                 .is_none()
         );
+    }
+}
+
+struct Recorder(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+impl Adapter for Recorder {
+    type Error = String;
+
+    fn current(&mut self, change: &Change) -> Result<bool, String> {
+        self.0.borrow_mut().push(format!("check {}", change.app));
+        Ok(true)
+    }
+
+    fn apply(&mut self, change: &Change) -> Result<bool, String> {
+        self.0.borrow_mut().push(format!("write {}", change.app));
+        Ok(true)
+    }
+
+    fn holds(&mut self, _: &Change) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+async fn offered() -> carry_desktop::preview::Suggestion {
+    suggest(|| Ok(ROUTINE.as_bytes().to_vec()), |_| true)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn tab_rereads_then_writes_every_kind_in_order() {
+    let log = std::rc::Rc::default();
+    let shown = offered().await;
+    let done = accept(
+        shown.offer,
+        || Ok(ROUTINE.as_bytes().to_vec()),
+        |_| Ok(Box::new(Recorder(std::rc::Rc::clone(&log)))),
+    )
+    .unwrap();
+    assert_eq!(
+        *log.borrow(),
+        [
+            "check Grid",
+            "check Notes",
+            "check Files",
+            "write Grid",
+            "write Notes",
+            "write Files"
+        ]
+    );
+    assert_eq!(done.receipt().title, "All 3 changes verified");
+}
+
+#[tokio::test]
+async fn a_changed_or_unreadable_snapshot_at_tab_writes_nothing() {
+    let changed = ROUTINE.replace("R1", "R0");
+    let rereads: [Box<dyn FnOnce() -> std::io::Result<Vec<u8>>>; 3] = [
+        Box::new(|| Ok(changed.into_bytes())),
+        Box::new(|| Err(std::io::ErrorKind::NotFound.into())),
+        Box::new(|| Ok(b"{".to_vec())),
+    ];
+    for (reread, message) in rereads.into_iter().zip([CHANGED, UNREAD, UNREAD]) {
+        let mut built = false;
+        let result = accept(offered().await.offer, reread, |_| {
+            built = true;
+            Err::<Box<dyn Adapter<Error = String>>, _>("unused".to_owned())
+        });
+        assert_eq!(result.err(), Some(message));
+        assert!(!built);
     }
 }
