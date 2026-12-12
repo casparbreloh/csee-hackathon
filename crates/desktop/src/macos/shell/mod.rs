@@ -130,7 +130,15 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
         let mut shown = front.borrow_mut();
         match input {
             Input::Send(text) => {
-                if let Some(text) = shown.island.send(&text) {
+                if let Some(index) = shown.island.pick(&text) {
+                    shown.panel.sent();
+                    if let Some(option) = shown.island.choose(index) {
+                        shown.show(mtm);
+                        drop(shown);
+                        source.choose(&option);
+                    }
+                } else if let Some(text) = shown.island.send(&text) {
+                    shown.panel.sent();
                     shown.show(mtm);
                     drop(shown);
                     source.ask(&text);
@@ -143,9 +151,13 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
                     source.choose(&option);
                 }
             }
-            Input::Open => {
-                shown.island.enter(Entry::Click);
+            Input::Toggle => {
+                let open = shown.island.toggle();
                 shown.show(mtm);
+                if open {
+                    drop(shown);
+                    source.cancel();
+                }
             }
             Input::Clear => {
                 shown.island.clear();

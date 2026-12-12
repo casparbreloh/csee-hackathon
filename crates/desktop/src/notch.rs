@@ -37,12 +37,17 @@ pub struct Cutout {
 impl Cutout {
     pub fn of(display: &Display) -> Self {
         let frame = display.frame;
+        let scale = if display.scale > 0. {
+            display.scale
+        } else {
+            1.
+        };
         match display.notch {
             Some((left, right)) if display.top_inset > 0. && right > left => Self {
-                left,
-                right,
+                left: (left * scale).floor() / scale,
+                right: (right * scale).ceil() / scale,
                 top: frame.y,
-                height: display.top_inset,
+                height: (display.top_inset * scale).ceil() / scale,
             },
             _ => {
                 let centre = frame.x + frame.width / 2.;
@@ -196,7 +201,12 @@ pub fn face(island: &Island, listened_ms: u64) -> Face {
             left: cursor,
             right: None,
             below: Below::Chat {
-                turns: island.history().turns().cloned().collect(),
+                turns: island
+                    .history()
+                    .turns()
+                    .cloned()
+                    .chain(matches!(island.view(), View::Thinking { .. }).then_some(Turn::Pending))
+                    .collect(),
                 hint: island.hint(),
             },
         };
@@ -419,7 +429,11 @@ pub fn layout(
 ) -> Layout {
     let needs = [&face.left, &face.right].map(|mark| mark.as_ref().map(|m| need(m, &measure)));
     let (ear, row) = if cutout.notched() {
-        let ear = needs.iter().flatten().fold(EAR, |most, n| most.max(*n));
+        let ear = needs
+            .iter()
+            .flatten()
+            .fold(EAR, |most, n| most.max(*n))
+            .ceil();
         (ear, cutout.width() + 2. * ear)
     } else {
         let row = needs.iter().flatten().sum::<f64>().max(2. * EAR);

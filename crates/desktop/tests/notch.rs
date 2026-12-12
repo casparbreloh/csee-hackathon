@@ -1,5 +1,5 @@
 use carry_desktop::{
-    island::{DONE_MS, Display, Hint, Island, Miss, Pane},
+    island::{DONE_MS, Display, Hint, Island, Miss, Pane, Turn},
     marker::{Colour, Rect},
     notch::{
         Below, CHAT, Cutout, EAR, Face, Font, Glyph, Layout, MUTED, Mark, accent, clock, count,
@@ -20,6 +20,7 @@ fn notched() -> Display {
         top_inset: 38.,
         menu_bar: 38.,
         notch: Some((662., 850.)),
+        scale: 2.,
     }
 }
 
@@ -34,6 +35,7 @@ fn flat() -> Display {
         top_inset: 0.,
         menu_bar: 24.,
         notch: None,
+        scale: 2.,
     }
 }
 
@@ -410,6 +412,95 @@ fn a_long_remembered_rule_takes_its_own_row_and_stays_inside() {
             .iter()
             .all(|pill| pill.x + pill.width <= 520. - 16. + 0.001)
     );
+}
+
+#[test]
+fn the_idle_shape_snaps_outward_to_pixels_and_stays_symmetric() {
+    let display = Display {
+        frame: Rect {
+            x: 0.,
+            y: 0.,
+            width: 1728.,
+            height: 1117.,
+        },
+        top_inset: 32.2,
+        menu_bar: 33.,
+        notch: Some((771.3, 956.7)),
+        scale: 2.,
+    };
+    let cutout = Cutout::of(&display);
+    assert_eq!(
+        (cutout.left, cutout.right, cutout.height),
+        (771., 957., 32.5)
+    );
+    let (_, at) = shape(&Island::new(true), &display);
+    let left = cutout.left - at.frame.x;
+    let right = at.frame.x + at.frame.width - cutout.right;
+    assert_eq!(left, right);
+    assert_eq!(left, EAR);
+    assert_eq!((at.frame.y, at.frame.height), (0., cutout.height));
+    for edge in [at.frame.x, at.frame.x + at.frame.width, at.frame.height] {
+        assert_eq!((edge * 2.).fract(), 0., "{at:?}");
+    }
+    let mut island = Island::new(true);
+    island.hover(true);
+    let (_, at) = shape(&island, &display);
+    assert_eq!(
+        cutout.left - at.frame.x,
+        at.frame.x + at.frame.width - cutout.right
+    );
+    assert_eq!(at.ear.fract(), 0.);
+}
+
+fn chat_turns(island: &Island) -> Vec<Turn> {
+    let Below::Chat { turns, .. } = face(island, 0).below else {
+        panic!("the chat closed");
+    };
+    turns
+}
+
+#[test]
+fn a_message_sent_in_the_open_chat_stays_in_the_chat_until_the_answer() {
+    let mut island = Island::new(true);
+    island.open();
+    assert_eq!(
+        island.send("set these to Hold").as_deref(),
+        Some("set these to Hold")
+    );
+    assert!(island.chatting());
+    assert_eq!(
+        chat_turns(&island),
+        [Turn::You("set these to Hold".into()), Turn::Pending]
+    );
+    island.answer(vec!["Set 2 rows to Hold".into(), "Queue · Numbers".into()]);
+    assert!(island.chatting());
+    assert_eq!(
+        chat_turns(&island).last(),
+        Some(&Turn::Answer(vec![
+            "Set 2 rows to Hold".into(),
+            "Queue · Numbers".into()
+        ]))
+    );
+    island.settled("All 2 changes verified", true, 0);
+    assert!(island.chatting());
+    assert!(!island.tick(60_000));
+    assert_eq!(chat_turns(&island).last().map(Turn::word), Some("done"));
+}
+
+#[test]
+fn a_question_in_the_chat_takes_a_typed_number_or_name() {
+    let mut island = Island::new(true);
+    island.open();
+    island.send("set these to Hold");
+    island.ask(
+        "Which column gets Hold?",
+        vec!["Queue".into(), "Category".into()],
+    );
+    assert!(island.chatting());
+    assert_eq!(island.pick("2"), Some(1));
+    assert_eq!(island.pick(" queue "), Some(0));
+    assert_eq!(island.pick("3"), None);
+    assert_eq!(island.pick("paint it blue"), None);
 }
 
 #[test]
