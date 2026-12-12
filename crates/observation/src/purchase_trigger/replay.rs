@@ -3,71 +3,73 @@ use std::{
     ffi::OsString,
     fs,
     io::{BufRead, Write},
-    num::NonZeroU64,
     path::Path,
 };
 
-use serde::Deserialize;
+use serde::{Serialize, de::DeserializeOwned};
 
-use super::{HandoffWindow, PurchaseTrigger};
+use crate::{
+    event_workflow::{Workflow, WorkflowEngine},
+    request_profiles::RequestProfiles,
+};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WorkflowFile {
-    signal_order: Vec<String>,
-    request_id_comparison: String,
-    window_ms: u64,
-}
-
-impl WorkflowFile {
-    fn parse(json: &str) -> Result<HandoffWindow, Box<dyn Error>> {
-        let workflow: Self = serde_json::from_str(json)?;
-        if workflow.signal_order != ["numbers_request", "finder_selection"] {
-            return Err(r#"signal_order must be ["numbers_request", "finder_selection"]"#.into());
-        }
-        if workflow.request_id_comparison != "equal" {
-            return Err(r#"request_id_comparison must be "equal""#.into());
-        }
-        let window = NonZeroU64::new(workflow.window_ms).ok_or("window_ms must be positive")?;
-        Ok(HandoffWindow(window))
-    }
-}
-
-fn trigger_for(
-    args: impl IntoIterator<Item = OsString>,
-) -> Result<PurchaseTrigger, Box<dyn Error>> {
-    let mut args = args.into_iter();
-    match (args.next(), args.next(), args.next()) {
-        (None, None, None) => Ok(PurchaseTrigger::default()),
-        (Some(flag), Some(path), None) if flag == "--workflow" => {
-            let path = Path::new(&path);
-            let json = fs::read_to_string(path).map_err(|error| {
-                format!("cannot read workflow file {}: {error}", path.display())
-            })?;
-            let handoff_window = WorkflowFile::parse(&json)
-                .map_err(|error| format!("invalid workflow file {}: {error}", path.display()))?;
-            Ok(PurchaseTrigger {
-                handoff_window,
-                ..PurchaseTrigger::default()
-            })
-        }
-        _ => Err("usage: purchase_trigger [--workflow <path.json>] < observations.ndjson".into()),
-    }
-}
+use super::PurchaseTrigger;
 
 pub fn run(
     args: impl IntoIterator<Item = OsString>,
     input: impl BufRead,
-    mut output: impl Write,
+    output: impl Write,
 ) -> Result<(), Box<dyn Error>> {
-    let mut trigger = trigger_for(args)?;
+    let args: Vec<_> = args.into_iter().collect();
+    match args.as_slice() {
+        [] => replay_observations(PurchaseTrigger::default(), input, output),
+        [flag, path] if flag == "--workflow" => {
+            let path = Path::new(path);
+            let workflow = load_workflow(path)?;
+            let trigger = PurchaseTrigger::with_workflow(RequestProfiles::default(), workflow)
+                .map_err(|error| invalid_workflow(path, error))?;
+            replay_observations(trigger, input, output)
+        }
+        [mode, flag, path] if mode == "--signals" && flag == "--workflow" => {
+            let mut engine = WorkflowEngine::new(load_workflow(Path::new(path))?);
+            replay(input, output, |frame| Ok(engine.ingest(frame)?))
+        }
+        _ => Err(
+            "usage: purchase_trigger [[--signals] --workflow <path.json>] < input.ndjson".into(),
+        ),
+    }
+}
+
+fn replay_observations(
+    mut trigger: PurchaseTrigger,
+    input: impl BufRead,
+    output: impl Write,
+) -> Result<(), Box<dyn Error>> {
+    replay(input, output, |event| Ok(trigger.ingest(event)))
+}
+
+fn replay<I: DeserializeOwned, O: Serialize>(
+    input: impl BufRead,
+    mut output: impl Write,
+    mut ingest: impl FnMut(&I) -> Result<Option<O>, Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
     for line in input.lines() {
         let event = serde_json::from_str(&line?)?;
-        if let Some(decision) = trigger.ingest(&event) {
+        if let Some(decision) = ingest(&event)? {
             serde_json::to_writer(&mut output, &decision)?;
             output.write_all(b"\n")?;
             output.flush()?;
         }
     }
     Ok(())
+}
+
+fn load_workflow(path: &Path) -> Result<Workflow, Box<dyn Error>> {
+    let json = fs::read_to_string(path)
+        .map_err(|error| format!("cannot read workflow file {}: {error}", path.display()))?;
+    Workflow::from_json(&json).map_err(|error| invalid_workflow(path, error))
+}
+
+fn invalid_workflow(path: &Path, error: impl std::fmt::Display) -> Box<dyn Error> {
+    format!("invalid workflow file {}: {error}", path.display()).into()
 }
