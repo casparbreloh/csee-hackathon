@@ -141,7 +141,7 @@ pub struct Agent {
     model: Option<Model>,
     watch: observation::Watch,
     active: Arc<Turn>,
-    recent: VecDeque<u64>,
+    recent: VecDeque<(u64, Choice)>,
 }
 
 pub struct Review<S> {
@@ -199,7 +199,7 @@ impl Agent {
             &context.facts,
             &receipt.changes,
         )?;
-        self.recent.clear();
+        self.recent.retain(|(_, choice)| *choice == Choice::Offer);
         Ok(())
     }
 
@@ -246,7 +246,7 @@ impl Agent {
                 let mut key = DefaultHasher::new();
                 before.hash(&mut key);
                 let key = key.finish();
-                if self.recent.contains(&key) {
+                if self.recent.iter().any(|(seen, _)| *seen == key) {
                     return quiet();
                 }
                 if before.facts.is_empty() {
@@ -256,13 +256,13 @@ impl Agent {
                 let Ok(plan) = self.memory.plan(&before, label) else {
                     return failed();
                 };
-                let mut record = || {
-                    self.recent.push_front(key);
+                let mut record = |choice| {
+                    self.recent.push_front((key, choice));
                     self.recent.truncate(64);
                 };
                 match plan {
                     Plan::Local(changes, runs) if surface.can_present(&changes) => {
-                        record();
+                        record(Choice::Offer);
                         (changes, runs)
                     }
                     Plan::Select(mut options)
@@ -286,12 +286,12 @@ impl Agent {
                             return Decision::Failed(measured(report(Choice::Error, 0)));
                         };
                         if id == 0 {
-                            record();
+                            record(Choice::Wait);
                             return Decision::Quiet(measured(report(Choice::Wait, 0)));
                         }
                         let winner = options.swap_remove(id - 1);
                         let Some(edits) = winner.changes else {
-                            record();
+                            record(Choice::Wait);
                             return Decision::Quiet(measured(report(Choice::Wait, 0)));
                         };
                         if surface.read().as_ref().ok() != Some(&before)
@@ -301,7 +301,7 @@ impl Agent {
                             trace.finish(Outcome::Superseded);
                             return Decision::Quiet(trace);
                         }
-                        record();
+                        record(Choice::Offer);
                         measurement = Some((duration, reply.input, reply.output));
                         (edits, winner.examples.len())
                     }

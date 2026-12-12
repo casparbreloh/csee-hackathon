@@ -1,5 +1,5 @@
 use crate::{Agent, Change, Cue, Decision, Observation, Surface};
-use std::io;
+use std::{collections::VecDeque, io};
 use tokio::time::{Duration, Instant};
 
 struct Sample {
@@ -13,8 +13,13 @@ struct Sample {
 pub(crate) struct Watch {
     pending: Option<Sample>,
     settled: Option<Sample>,
-    baseline: Option<Observation>,
-    lesson: Vec<Change>,
+    work: VecDeque<Work>,
+}
+
+struct Work {
+    first: Observation,
+    edits: Vec<Change>,
+    dispatched: bool,
 }
 
 impl Observation {
@@ -60,10 +65,14 @@ impl<T: Surface + ?Sized> Surface for &mut T {
 }
 
 impl Watch {
+    fn in_scope(&self, view: &Observation) -> Option<usize> {
+        self.work.iter().position(|w| w.first.scope == view.scope)
+    }
+
     fn settle(&self, current: &Observation) -> Duration {
         if self
-            .baseline
-            .as_ref()
+            .in_scope(current)
+            .map(|index| &self.work[index].first)
             .is_some_and(|first| first.same_work(current) && first != current)
         {
             Duration::from_millis(300)
@@ -97,30 +106,36 @@ impl Agent {
             return Ok(None);
         }
         let focused = surface.focused();
-        let same = |last: &Sample| {
-            last.view == now
-                && (focused == last.focus.as_deref() || watch.baseline.as_ref() != Some(&now))
-        };
+        let same = |last: &Sample| last.view == now && focused == last.focus.as_deref();
         if watch.settled.as_ref().is_some_and(same) {
             watch.pending = None;
             return Ok(None);
         }
-        let manual = !self
+        if self
             .active
             .dispatched
-            .load(std::sync::atomic::Ordering::Relaxed);
+            .load(std::sync::atomic::Ordering::Relaxed)
+            && let Some(last) = watch.work.back_mut()
+        {
+            last.dispatched = true;
+        }
+        let index = watch.in_scope(&now);
         if !watch.pending.as_ref().is_some_and(same) {
-            if let Some(first) = &watch.baseline {
-                if first.same_work(&now) {
-                    watch.lesson.clear();
+            if let Some(work) = index.map(|i| &mut watch.work[i]) {
+                let first = &work.first;
+                if first.same_work(&now)
+                    && !work.edits.is_empty()
+                    && first.edits(&now) != work.edits
+                {
+                    work.edits.clear();
                 }
-                if manual
+                if !work.dispatched
                     && let Some(commit) = surface.committed().filter(|o| first.same_work(o))
                     && (!now.same_work(first) || *commit == now)
                 {
                     let edits = first.edits(commit);
                     if first.permits(&edits) {
-                        watch.lesson = edits;
+                        work.edits = edits;
                     }
                 }
             }
@@ -132,7 +147,7 @@ impl Agent {
             });
             return Ok(None);
         }
-        let Some(mut pending) = watch.pending.take() else {
+        let Some(pending) = watch.pending.take() else {
             return Ok(None);
         };
         if pending.sampled.elapsed() < watch.settle(&now) {
@@ -140,32 +155,35 @@ impl Agent {
             return Ok(None);
         }
         let start = pending.started;
-        pending.focus = focused.map(str::to_owned);
         watch.settled = Some(pending);
-        if let Some(first) = watch.baseline.as_ref()
-            && first.same_work(&now)
-            && first != &now
-        {
-            let changes = first.edits(&now);
-            if manual
-                && first.permits(&changes)
-                && changes.iter().all(|edit| surface.demonstrated(&edit.field))
-            {
-                watch.lesson = changes;
+        if let Some(mut work) = index.and_then(|i| watch.work.remove(i)) {
+            let first = &work.first;
+            if first.same_work(&now) && first != &now {
+                let changes = first.edits(&now);
+                if !work.dispatched
+                    && first.permits(&changes)
+                    && changes.iter().all(|edit| surface.demonstrated(&edit.field))
+                {
+                    work.edits = changes;
+                }
+                watch.work.push_back(work);
+                return Ok(None);
             }
-            return Ok(None);
+            if !work.edits.is_empty() && first.item != now.item && !work.dispatched {
+                self.memory
+                    .remember(&first.scope, &first.item, &first.facts, &work.edits)?;
+                self.recent
+                    .retain(|(_, choice)| *choice == crate::Choice::Offer);
+            }
         }
-        if let Some(first) = &watch.baseline
-            && !watch.lesson.is_empty()
-            && first.item != now.item
-            && first.scope == now.scope
-        {
-            self.memory
-                .remember(&first.scope, &first.item, &first.facts, &watch.lesson)?;
-            self.recent.clear();
+        if watch.work.len() == 8 {
+            watch.work.pop_front();
         }
-        watch.lesson.clear();
-        watch.baseline = Some(now.clone());
+        watch.work.push_back(Work {
+            first: now.clone(),
+            edits: vec![],
+            dispatched: false,
+        });
         Ok(Some(self.decide(surface, Cue::Focus, Ok(now), start).await))
     }
 }
