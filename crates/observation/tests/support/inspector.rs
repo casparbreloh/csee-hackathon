@@ -352,10 +352,13 @@ impl InspectorDriver {
         let start = context["sequence"].as_u64().unwrap() as usize;
         let mut recording = format!("{context}\n");
         let mut payload = serde_json::Value::Null;
-        for event in self.replay[start..].to_vec() {
+        for index in start..self.replay.len() {
             let (kind, next) = self.message();
             assert_eq!(kind, "purchase_observation");
-            assert_eq!(next["observation"], serde_json::to_value(event).unwrap());
+            assert_eq!(
+                next["observation"],
+                serde_json::to_value(&self.replay[index]).unwrap()
+            );
             recording.push_str(&format!("{}\n", next["observation"]));
             payload = next;
         }
