@@ -234,6 +234,16 @@ impl Talking {
         asked
     }
 
+    pub(super) fn question(&mut self, coordinator: &mut Coordinator, text: &str) -> bool {
+        println!("Talk: question without a selection");
+        let asked = coordinator.question(text, &self.session, now_ms());
+        if asked {
+            self.heard.get_or_insert_with(Instant::now);
+            wake::post(Wake::Talk);
+        }
+        asked
+    }
+
     pub(super) fn miss(&mut self, miss: Miss, mtm: MainThreadMarker) {
         self.heard = None;
         println!("Talk: missed · {}", miss.word());

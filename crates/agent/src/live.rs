@@ -35,6 +35,10 @@ const LEARNED: &str = "learned";
 const RECALLED: &str = "memory";
 const REQUESTED: &str = "request";
 const REQUEST_MS: u64 = 60_000;
+const ASKED: &str = "question";
+const DECISIONS: usize = 6;
+const RECENT: usize = 20;
+const CONTEXT_BYTES: usize = 6_000;
 const LANDING_MS: u64 = 30_000;
 const ECHO_MS: u64 = 60_000;
 
@@ -384,11 +388,20 @@ struct Recall {
 }
 
 #[derive(Clone)]
+struct Asked {
+    transcript: String,
+    focus: Option<Focus>,
+    session_id: String,
+    at_ms: u64,
+}
+
+#[derive(Clone)]
 enum Source {
     Workflow(RoutineTemplate),
     Learned(Learned),
     Request(Box<Request>),
     Recall(Box<Recall>),
+    Question(Box<Asked>),
 }
 
 impl Source {
@@ -398,6 +411,28 @@ impl Source {
             Self::Learned(learned) => learned.app(),
             Self::Request(request) => request.focus.app().unwrap_or_default(),
             Self::Recall(recall) => &recall.app,
+            Self::Question(asked) => asked
+                .focus
+                .as_ref()
+                .and_then(Focus::app)
+                .unwrap_or_default(),
+        }
+    }
+
+    fn explicit(&self) -> bool {
+        matches!(self, Self::Request(_) | Self::Question(_))
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Self::Workflow(template) => format!("workflow template {}", template.workflow_id()),
+            Self::Learned(learned) => learned.describe(),
+            Self::Request(request) => format!("you asked: {}", request.transcript),
+            Self::Recall(recall) => recall.fallback.as_ref().map_or_else(
+                || "memory rules".to_owned(),
+                |learned| format!("memory rules, else {}", learned.describe()),
+            ),
+            Self::Question(asked) => format!("you asked: {}", asked.transcript),
         }
     }
 
@@ -406,6 +441,7 @@ impl Source {
             Self::Workflow(template) => template.reads_focus(),
             Self::Learned(learned) => learned.reads_focus(),
             Self::Request(_) => true,
+            Self::Question(_) => false,
             Self::Recall(recall) => {
                 matches!(recall.at, Spot::Field { .. })
                     || recall.fallback.as_ref().is_some_and(Learned::reads_focus)
@@ -417,7 +453,7 @@ impl Source {
         match self {
             Self::Workflow(template) => template.model,
             Self::Learned(_) | Self::Recall(_) => false,
-            Self::Request(_) => true,
+            Self::Request(_) | Self::Question(_) => true,
         }
     }
 
@@ -430,7 +466,7 @@ impl Source {
             Self::Workflow(template) => template.build(item, session, desk),
             Self::Learned(learned) => learned.build(item, session, desk),
             Self::Recall(recall) => recall.fallback.as_ref()?.build(item, session, desk),
-            Self::Request(_) => None,
+            Self::Request(_) | Self::Question(_) => None,
         }
     }
 
@@ -535,9 +571,10 @@ impl Context {
 
 enum Work {
     Build(Routine),
-    Hear(Box<(Request, Reads)>),
+    Hear(Box<(Request, Reads, String)>),
     Recall(Vec<Change>, Vec<Remembered>),
     Prepared(Box<(Bound, Trace)>),
+    Explain(Box<(String, String)>),
 }
 
 enum Bound {
@@ -562,7 +599,7 @@ pub struct Ready {
 
 impl Ready {
     pub fn explicit(&self) -> bool {
-        matches!(self.context.source, Source::Request(_))
+        self.context.source.explicit()
     }
 }
 
@@ -679,7 +716,7 @@ impl Offered {
     }
 
     pub fn explicit(&self) -> bool {
-        matches!(self.context.source, Source::Request(_))
+        self.context.source.explicit()
     }
 
     pub fn trace_id(&self) -> &str {
@@ -850,6 +887,8 @@ pub struct Coordinator {
     echoes: Vec<Echo>,
     memory: Memory,
     replied: Option<String>,
+    asked: Option<Asked>,
+    decisions: VecDeque<(String, String)>,
 }
 
 pub(crate) fn revision(value: &impl Hash) -> u64 {
@@ -1208,6 +1247,19 @@ impl Coordinator {
         true
     }
 
+    pub fn question(&mut self, transcript: &str, session_id: &str, at_ms: u64) -> bool {
+        if !request::asks(transcript) {
+            return false;
+        }
+        self.asked = Some(Asked {
+            transcript: transcript.trim().to_owned(),
+            focus: None,
+            session_id: session_id.to_owned(),
+            at_ms,
+        });
+        true
+    }
+
     pub fn request(&mut self, request: Request) -> bool {
         if !request.valid() {
             return false;
@@ -1215,6 +1267,15 @@ impl Coordinator {
         if request::cancels(&request.transcript) {
             self.interrupt();
             return false;
+        }
+        if request::asks(&request.transcript) {
+            self.asked = Some(Asked {
+                transcript: request.transcript.trim().to_owned(),
+                focus: Some(request.focus),
+                session_id: request.session_id,
+                at_ms: request.at_ms,
+            });
+            return true;
         }
         let correcting = request.correcting();
         let pending = Pending {
@@ -1300,6 +1361,9 @@ impl Coordinator {
     }
 
     pub fn due<D: Desk>(&mut self, desk: &mut D, now_ms: u64) -> Option<Ready> {
+        if let Some(asked) = self.asked.take() {
+            return Some(self.explaining(asked));
+        }
         if let Some(warm) = &self.warm {
             if now_ms > warm.context.deadline_ms || warm.context.generation != self.generation {
                 let reason = if now_ms > warm.context.deadline_ms {
@@ -1329,6 +1393,10 @@ impl Coordinator {
                 });
             }
         }
+        let known = match self.pending.as_ref().map(|pending| &pending.source) {
+            Some(Source::Request(request)) => self.known(Some(&request.focus)),
+            _ => String::new(),
+        };
         let pending = self.pending.as_mut()?;
         if now_ms > pending.deadline_ms {
             emit(
@@ -1351,7 +1419,14 @@ impl Coordinator {
         }
         let Identity { item, session, .. } = &pending.identity;
         let recalled = match source {
-            Source::Recall(recall) => self.memory.recall(&recall.app, &recall.at, desk),
+            Source::Recall(recall) => {
+                let examples = recall
+                    .fallback
+                    .as_ref()
+                    .map(Learned::items)
+                    .unwrap_or_default();
+                self.memory.recall(&recall.app, &recall.at, &examples, desk)
+            }
             _ => Recalled::Nothing,
         };
         let (work, revision) = if let Source::Request(request) = source {
@@ -1361,15 +1436,36 @@ impl Coordinator {
             };
             let revision = request.revision();
             (
-                Work::Hear(Box::new((request.as_ref().clone(), reads))),
+                Work::Hear(Box::new((request.as_ref().clone(), reads, known))),
                 revision,
             )
         } else if let Recalled::Changes(changes, rules) = recalled {
             let revision = revision(&serde_json::to_string(&changes).unwrap_or_default());
             (Work::Recall(changes, rules), revision)
-        } else if matches!(recalled, Recalled::Quiet)
+        } else if matches!(recalled, Recalled::Quiet | Recalled::Unmatched(_))
             || matches!(source, Source::Recall(recall) if recall.fallback.is_none())
         {
+            let why = match &recalled {
+                Recalled::Unmatched(rule) => Some(format!(
+                    "memory rule {} does not hold for this row, and this row differs from the learned examples",
+                    rule.describe()
+                )),
+                Recalled::Quiet => Some(
+                    "memory rules conflict here, say never, or earlier rows that match went elsewhere"
+                        .to_owned(),
+                ),
+                _ => None,
+            };
+            let app = source.anchor().to_owned();
+            let line = why.map(|why| {
+                format!(
+                    "stayed quiet · {app} · item {item} · {why} · source: {}",
+                    source.describe()
+                )
+            });
+            if let Some(line) = line {
+                self.decide_line(&app, line);
+            }
             self.pending = None;
             return None;
         } else {
@@ -1432,8 +1528,8 @@ impl Coordinator {
                 (Ok(Some(prepared)), trace)
             }
             Work::Hear(heard) => {
-                let (request, reads) = *heard;
-                let (intent, trace) = request::hear(&request, &reads, model).await;
+                let (request, reads, known) = *heard;
+                let (intent, trace) = request::hear_with(&request, &reads, &known, model).await;
                 let bound = match intent {
                     Intent::Remember { rule } => Some(Bound::Rule(Box::new(rule))),
                     Intent::Reply { text } => {
@@ -1443,6 +1539,12 @@ impl Coordinator {
                     intent => request::changes(&request.focus, &intent).map(Bound::Request),
                 };
                 (Ok(bound), trace)
+            }
+            Work::Explain(asked) => {
+                let (question, known) = *asked;
+                let (text, trace) = request::explain(&question, &known, model).await;
+                reply = Some(text);
+                (Ok(None), trace)
             }
             Work::Recall(changes, rules) => {
                 let kinds = changes.iter().map(|change| change.target.kind()).collect();
@@ -1541,6 +1643,9 @@ impl Coordinator {
         let now_ms = sync(self);
         let mut trace = trace?;
         let Some(prepared) = prepared else {
+            if context.generation == self.generation && !context.source.explicit() {
+                self.decided_quiet(&context, "no single consistent change to offer");
+            }
             emit(
                 context.attempt.as_ref(),
                 Fact::Dropped {
@@ -1639,6 +1744,7 @@ impl Coordinator {
                     return None;
                 };
                 if self.vetoes(offer.changes(), desk) {
+                    self.decided_quiet(&context, "a memory rule says never for this change");
                     emit(
                         context.attempt.as_ref(),
                         Fact::Dropped {
@@ -1710,6 +1816,7 @@ impl Coordinator {
             Some(&offered.trace),
         );
         self.remember(key);
+        self.offered(&offered);
         if offered.explicit() {
             return Some(offered);
         }
@@ -1737,6 +1844,126 @@ impl Coordinator {
             self.in_flight = Weak::new();
         }
         offered.end(exit)
+    }
+
+    fn decide_line(&mut self, app: &str, line: String) {
+        self.decisions.retain(|(seen, _)| seen != app);
+        self.decisions.push_back((app.to_owned(), line));
+        if self.decisions.len() > DECISIONS {
+            self.decisions.pop_front();
+        }
+    }
+
+    fn decided_quiet(&mut self, context: &Context, why: &str) {
+        let app = context.source.anchor().to_owned();
+        let line = format!(
+            "stayed quiet · {app} · item {} · {why} · source: {}",
+            context.identity.item,
+            context.source.describe()
+        );
+        self.decide_line(&app, line);
+    }
+
+    fn offered(&mut self, offered: &Offered) {
+        let source = match &offered.offer {
+            Hold::Recall(_, rules) => format!(
+                "memory rules: {}",
+                rules
+                    .iter()
+                    .map(Remembered::describe)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            Hold::Rule(rule, _) => format!("you asked me to remember: {}", rule.describe()),
+            _ => offered.context.source.describe(),
+        };
+        let app = offered.app().to_owned();
+        let line = format!(
+            "offered · {app} · item {} · would {} · source: {source}",
+            offered.context.identity.item,
+            offered
+                .changes()
+                .iter()
+                .map(described)
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        self.decide_line(&app, line);
+    }
+
+    fn explaining(&mut self, asked: Asked) -> Ready {
+        let known = self.known(asked.focus.as_ref());
+        let key = Key {
+            item: format!("{ASKED}-{}", asked.at_ms),
+            session: asked.session_id.clone(),
+            revision: revision(&asked.transcript),
+        };
+        let context = Arc::new(Context {
+            attempt: None,
+            generation: self.generation,
+            identity: Identity {
+                item: key.item.clone(),
+                session: asked.session_id.clone(),
+                at_ms: asked.at_ms,
+            },
+            evidence: Evidence {
+                workflow_id: ASKED.to_owned(),
+                session_id: asked.session_id.clone(),
+                cursor: asked.at_ms,
+                evidence_event_ids: [String::new(), String::new()],
+            },
+            deadline_ms: asked.at_ms.saturating_add(REQUEST_MS),
+            source: Source::Question(Box::new(asked.clone())),
+        });
+        Ready {
+            context,
+            key,
+            work: Work::Explain(Box::new((asked.transcript, known))),
+        }
+    }
+
+    fn known(&self, focus: Option<&Focus>) -> String {
+        let app = focus.and_then(Focus::app);
+        let mut lines = vec![format!(
+            "focus: {}",
+            focus.map_or_else(|| "nothing selected".to_owned(), focused)
+        )];
+        lines.push("decisions, latest last:".to_owned());
+        let (here, elsewhere): (Vec<_>, Vec<_>) = self
+            .decisions
+            .iter()
+            .partition(|(seen, _)| Some(seen.as_str()) == app);
+        lines.extend(
+            elsewhere
+                .into_iter()
+                .chain(here)
+                .map(|(_, line)| line.clone()),
+        );
+        if self.decisions.is_empty() {
+            lines.push("none yet".to_owned());
+        }
+        lines.push("memory rules:".to_owned());
+        lines.extend(self.memory.rules().iter().map(|kept| {
+            let origin = match kept.source {
+                Origin::Correct => "from your correction",
+                Origin::Explicit => "you told me to remember",
+                Origin::Learned => "learned from changes you accepted",
+            };
+            format!("{} · {origin}", kept.rule.describe())
+        }));
+        lines.push("routines:".to_owned());
+        lines.extend(self.history.routines());
+        lines.push("recent changes, latest last:".to_owned());
+        lines.extend(self.history.recent(RECENT));
+        let mut text = lines.join("\n");
+        if text.len() > CONTEXT_BYTES {
+            let mut end = CONTEXT_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
+        text
     }
 
     fn vetoes<D: Desk>(&self, changes: &[Change], desk: &mut D) -> bool {
@@ -1919,6 +2146,55 @@ impl Coordinator {
             _ => {}
         }
         (Ok(done), trace)
+    }
+}
+
+fn focused(focus: &Focus) -> String {
+    match focus {
+        Focus::Table {
+            app,
+            table,
+            rows,
+            column,
+            ..
+        } => format!(
+            "{app} · table {table} · rows {} · column {}",
+            rows.join(", "),
+            column.as_deref().unwrap_or("none")
+        ),
+        Focus::Form { app, field, .. } => format!(
+            "{app} · form · field {}",
+            field.as_deref().unwrap_or("none")
+        ),
+        Focus::Files { app, folder, names } => {
+            format!("{app} · folder {folder} · files {}", names.join(", "))
+        }
+        Focus::Suggestion { changes } => format!(
+            "the visible suggestion: {}",
+            changes.iter().map(described).collect::<Vec<_>>().join("; ")
+        ),
+    }
+}
+
+fn described(change: &Change) -> String {
+    match &change.target {
+        Target::Cells { table, row, values } => format!(
+            "set {} in {table} row {row}",
+            values
+                .iter()
+                .map(|cell| format!("{} to {}", cell.column, cell.value))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Target::Text { fields } => format!(
+            "fill {}",
+            fields
+                .iter()
+                .map(|field| format!("{} with {}", field.label, field.value))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Target::File { name, from, to } => format!("move {name} from {from} to {to}"),
     }
 }
 
