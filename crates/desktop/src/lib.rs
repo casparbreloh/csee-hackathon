@@ -1,3 +1,4 @@
+pub mod browser;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod filing;
 pub mod native;

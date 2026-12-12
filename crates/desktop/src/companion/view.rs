@@ -172,7 +172,16 @@ fn compose(s: &State) -> El {
                 .center_y()
                 .child(button("example", "Try an example", false, State::example))
                 .child(spacer())
-                .child(button("choose", "Choose a window", true, State::choose)),
+                .child(button(
+                    "choose",
+                    if s.browser.is_some() {
+                        "Choose a web field"
+                    } else {
+                        "Choose a window"
+                    },
+                    true,
+                    State::choose,
+                )),
         )
 }
 
@@ -235,6 +244,14 @@ fn body(s: &State) -> El {
                 .iter()
                 .enumerate()
                 .map(|(i, f)| choice(i, f.label(), window.app(), State::field)),
+            back(),
+        ),
+        Stage::Web(fields) => content(
+            "Choose a web field",
+            fields
+                .iter()
+                .enumerate()
+                .map(|(i, f)| choice(i, f.label(), f.origin(), State::field)),
             back(),
         ),
         Stage::Review(review) => {

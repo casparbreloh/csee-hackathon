@@ -4,7 +4,10 @@ use carry_agent::{
     Draft, OfferExit, Receipt, Trace, openai,
     text::{Form, Slot},
 };
-use carry_desktop::native::{Accessibility, Input, Window};
+use carry_desktop::{
+    browser::{Browser, BrowserField},
+    native::{Accessibility, Input, Window},
+};
 use rune::{
     App, AppHandle, AppSpec, CloseResponse, DisplayTarget, Key, KeyEvent, OverlayPlacement,
     QuitResponse, TextEdit, Tx, WindowOptions,
@@ -18,6 +21,7 @@ const CHANGED: &str = "I couldn’t confirm an empty field. Check the target and
 enum Surface {
     Example(String),
     Native(Box<Accessibility>),
+    Web(BrowserField),
 }
 
 impl Form for Surface {
@@ -31,6 +35,7 @@ impl Form for Surface {
                 secure: false,
             }]),
             Self::Native(form) => form.slots(),
+            Self::Web(field) => field.slots(),
         }
     }
 
@@ -41,6 +46,7 @@ impl Form for Surface {
                 Ok(())
             }
             Self::Native(form) => form.write(label, value),
+            Self::Web(field) => field.write(label, value),
         }
     }
 }
@@ -54,6 +60,7 @@ enum Stage {
     Compose,
     Windows(Vec<Window>),
     Fields(Window, Vec<Input>),
+    Web(Vec<BrowserField>),
     Loading(&'static str),
     Review(Box<Review>),
     Applying,
@@ -69,6 +76,7 @@ struct State {
     example: bool,
     headless: bool,
     ai: bool,
+    browser: Option<Browser>,
 }
 
 impl State {
@@ -103,6 +111,14 @@ impl State {
         }
         if self.headless {
             self.transition(Stage::Problem("Use the example to try a draft offline."));
+            return;
+        }
+        if let Some(browser) = self.browser.clone() {
+            self.job(Stage::Loading("Reading the active tab…"), move || match browser.fields() {
+                Ok(fields) if !fields.is_empty() => Stage::Web(fields),
+                Ok(_) => Stage::Problem("No visible, empty text fields with unique labels on this page."),
+                Err(_) => Stage::Problem("Check that Agent Browser is running in the named session on a secure page."),
+            });
             return;
         }
         self.job(
@@ -144,6 +160,23 @@ impl State {
     }
 
     fn field(&mut self, index: usize) {
+        if let Stage::Web(fields) = &mut self.stage {
+            if index >= fields.len() {
+                return;
+            }
+            let field = fields.swap_remove(index);
+            let app = field.origin().into();
+            let title = field.title().into();
+            let label = field.label().into();
+            self.prepare(
+                Surface::Web(field),
+                app,
+                title,
+                label,
+                self.editor.text.clone(),
+            );
+            return;
+        }
         let Stage::Fields(window, fields) = &self.stage else {
             return;
         };
@@ -275,11 +308,16 @@ impl State {
 
 pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let mut ai = false;
+    let mut browser = None;
     let mut flags = Vec::new();
     let mut headless = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--ai" if !ai => ai = true,
+            "--browser" if browser.is_none() => {
+                let name = args.next().ok_or("Missing Agent Browser session name")?;
+                browser = Some(Browser::new("agent-browser", &name)?);
+            }
             "--tree" | "--snap" | "--scale" | "--script" | "--at" => {
                 headless |= matches!(arg.as_str(), "--tree" | "--snap");
                 let value = args
@@ -291,7 +329,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
             "--settle" => flags.push(arg),
             _ => {
                 return Err(
-                    "Usage: carry-desktop --companion [--ai] [--tree PATH | --snap PATH]".into(),
+                    "Usage: carry-desktop --companion [--ai] [--browser SESSION] [--tree PATH | --snap PATH]".into(),
                 );
             }
         }
@@ -300,7 +338,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
         return Err("Headless options require --tree or --snap".into());
     }
     #[cfg(target_os = "macos")]
-    if !headless {
+    if !headless && browser.is_none() {
         objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())?;
     }
     let app = App::new(AppSpec {
@@ -347,6 +385,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
         example: false,
         headless,
         ai,
+        browser,
     })
     .args(flags)
     .run();

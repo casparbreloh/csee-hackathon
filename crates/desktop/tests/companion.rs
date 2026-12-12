@@ -2,6 +2,10 @@ use serde_json::{Value, json};
 use std::process::Command;
 
 fn render(events: Value) -> String {
+    run(&[], events)
+}
+
+fn run(flags: &[&str], events: Value) -> String {
     let dir = tempfile::tempdir().unwrap();
     let tree = dir.path().join("tree.json");
     let script = dir.path().join("script.json");
@@ -10,7 +14,9 @@ fn render(events: Value) -> String {
         .current_dir(dir.path())
         .env_clear()
         .env("HOME", dir.path())
-        .args(["--companion", "--tree"])
+        .arg("--companion")
+        .args(flags)
+        .arg("--tree")
         .arg(&tree)
         .arg("--script")
         .arg(script)
@@ -58,4 +64,21 @@ fn escape_revokes_the_preview_even_if_tab_follows() {
     assert!(tree.contains("Choose a window"));
     assert!(!tree.contains("Insert text"));
     assert!(!tree.contains("Verified"));
+}
+
+#[test]
+fn the_browser_path_names_its_destination_and_headless_actions_stay_isolated() {
+    let flags = ["--browser", "fictional", "--ai"];
+    let home = run(&flags, json!([]));
+    assert!(home.contains("Choose a web field"));
+    assert!(home.contains("Only your request"));
+    let clicked = run(
+        &flags,
+        json!([
+            {"t":0.04,"focus_key":"goal"},
+            {"t":0.08,"type":"type","text":"Hello"},
+            {"t":0.25,"type":"tap","key":"choose"}
+        ]),
+    );
+    assert!(clicked.contains("Use the example"), "{clicked}");
 }
