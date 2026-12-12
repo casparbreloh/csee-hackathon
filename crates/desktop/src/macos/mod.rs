@@ -262,6 +262,9 @@ fn present<E: Eq, D: Demo<E>>(
         .fold(plan.changes[0].summary.clone(), |title, next| {
             format!("{title} and {next}")
         });
+    let Some(approval) = offer.bind(&plan.changes) else {
+        return Ok(());
+    };
     println!("{} ({})", card.title, plan.reason);
     let pick = if let Some((cell, method)) = cell
         && let Some((target, chip)) = carry_desktop::preview::Ghost::Offer.cell(&plan)
@@ -282,7 +285,7 @@ fn present<E: Eq, D: Demo<E>>(
             }
             Err(error) => {
                 cancel("Couldn’t recheck the offer. Nothing was done.");
-                offer.end(OfferExit::RefreshError);
+                approval.end(OfferExit::RefreshError);
                 return Err(error);
             }
         },
@@ -291,7 +294,7 @@ fn present<E: Eq, D: Demo<E>>(
         Pick::Interrupted | Pick::Alternative | Pick::All => return Ok(()),
     };
     if let Some(exit) = exit {
-        offer.end(exit);
+        approval.end(exit);
         return Ok(());
     }
     let surfaces = std::iter::once(desk as &mut (dyn Surface + '_)).chain(
@@ -304,7 +307,7 @@ fn present<E: Eq, D: Demo<E>>(
         .zip(surfaces)
         .map(|(change, surface)| (change, surface as &mut dyn Adapter<Error = Box<dyn Error>>))
         .collect();
-    let applied = offer.accept_changes(&mut steps);
+    let applied = approval.accept_changes(&mut steps);
     for (change, result) in plan.changes.iter().zip(&applied) {
         println!("{}: {result:?}", change.app);
     }
