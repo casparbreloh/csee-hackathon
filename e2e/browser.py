@@ -29,6 +29,15 @@ PAGE = b"""<!doctype html><meta charset="utf-8"><title>Print proofs</title>
 <label>Security code<input aria-label="Code here"></label>
 <input aria-label="Sign in" id="accessPin">
 <input aria-label="Private" readonly placeholder="Enter API key" value="Fictional">
+<span id="hint" hidden>Enter your one-time password</span>
+<span id="api">API key</span><span id="security">Security code</span>
+<input aria-label="Inbox code" aria-describedby="hint">
+<input aria-label="Notes" aria-describedby="hint api" readonly value="Fictional">
+<input aria-label="Digits" aria-labelledby="security">
+<input aria-label="Code A" id="PINCode">
+<input aria-label="Code B" name="OTPInput">
+<input aria-label="Code C" id="cardcvv">
+<input aria-label="Code D" id="userpin">
 <input aria-label="Code" autocomplete="one-time-code">
 <input aria-label="Hidden" hidden>
 <input aria-label="Masked" style="-webkit-text-security:disc">
@@ -60,6 +69,7 @@ def exercise(home, url):
         "PATH": os.environ["PATH"],
         "HOME": home, "TMPDIR": home, "AGENT_BROWSER_SOCKET_DIR": home,
         "AGENT_BROWSER_EXECUTABLE_PATH": str(chromium),
+        "AGENT_BROWSER_NO_VERSION_CHECK": "1",
         "AGENT_BROWSER_ARGS": "--disable-background-networking,--disable-component-update,"
                               "--disable-sync,--no-first-run,--proxy-server=http://127.0.0.1:9",
     }
@@ -105,8 +115,8 @@ def exercise(home, url):
         child = subprocess.Popen([BINARY, session], cwd=home, env=env, text=True,
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         snapshot = send("read")
-        assert snapshot["fields"] == {"Reply": "", "Subject": ""}, list(snapshot["fields"])
-        assert snapshot["facts"] == {"Kind": "Proof"}
+        assert snapshot["fields"] == {"Reply": "", "Subject": ""} and snapshot["facts"] == {"Kind": "Proof"}, (
+            list(snapshot["fields"]), list(snapshot["facts"]))
         print("PASS  sensitive fields and read-only values are excluded")
         for row in [1, 2]:
             assert fresh(row) == "quiet"

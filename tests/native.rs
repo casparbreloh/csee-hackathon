@@ -511,6 +511,16 @@ fn private_labels_and_placeholders_are_ineligible_even_on_plain_text_controls() 
             field("accessPin", "", ""),
             field("otp2", "", ""),
             field("CVV2", "", ""),
+            field("PINCode", "", ""),
+            field("OTPInput", "", ""),
+            field("CVVNumber", "", ""),
+            field("SSNField", "", ""),
+            field("pincode", "", ""),
+            field("userpin", "", ""),
+            field("cardcvv", "", ""),
+            field("TOTP", "", ""),
+            field("IBAN", "", ""),
+            field("Passkey", "", ""),
             field("api_key", "", ""),
         ]);
         f.fields[2].ref_evidence.descriptors.placeholder = Some("Credit card number".into());

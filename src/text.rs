@@ -46,6 +46,7 @@ pub(crate) fn visible(text: &str) -> bool {
 pub(crate) const SENSITIVE_PARTS: &[&str] = &[
     "password",
     "passcode",
+    "passkey",
     "passphrase",
     "secret",
     "token",
@@ -56,18 +57,28 @@ pub(crate) const SENSITIVE_PARTS: &[&str] = &[
     "verificationcode",
     "onetime",
     "apikey",
+    "pincode",
+    "userpin",
+    "cardcvv",
+    "cardcvc",
 ];
-pub(crate) const SENSITIVE_WORDS: &[&str] = &["pin", "otp", "cvv", "cvc", "ssn"];
+pub(crate) const SENSITIVE_WORDS: &[&str] = &["pin", "otp", "totp", "cvv", "cvc", "ssn", "iban"];
 
 pub(crate) fn sensitive(label: &str) -> bool {
-    let mut lower = false;
+    let label = visible_key(label);
+    let mut chars = label.chars().peekable();
+    let mut previous = ' ';
     let mut words = String::new();
-    for c in visible_key(label).chars() {
-        if lower && c.is_ascii_uppercase() {
+    while let Some(c) = chars.next() {
+        if c.is_ascii_uppercase()
+            && (previous.is_ascii_lowercase()
+                || previous.is_ascii_uppercase()
+                    && chars.peek().is_some_and(char::is_ascii_lowercase))
+        {
             words.push(' ');
         }
         words.push(c.to_ascii_lowercase());
-        lower = c.is_ascii_lowercase();
+        previous = c;
     }
     let compact: String = words.chars().filter(char::is_ascii_alphanumeric).collect();
     SENSITIVE_PARTS.iter().any(|term| compact.contains(term))

@@ -2,7 +2,7 @@
   const {origin,href,protocol} = location
   if (window !== top || !isSecureContext || !/^https?:$/.test(protocol) ||
       (request.origin && request.origin !== origin) || document.hidden) return null
-  const key = Symbol.for("carry.observed-fields.v3")
+  const key = Symbol.for("carry.observed-fields.v4")
   if (!window[key]) {
     const bound = new WeakMap()
     const state = window[key] = {bound, id:crypto.randomUUID(), changed:false}
@@ -62,13 +62,12 @@
   if(row && (!header || header.cells.length!==row.cells.length ||
     [...header.cells,...row.cells].some(c=>c.colSpan!==1 || c.rowSpan!==1))) return null
   const column = cell => header?.cells[cell?.cellIndex]?.innerText.trim()
-  const name = field => (field.getAttribute("aria-label") ||
-    field.getAttribute("aria-labelledby")?.split(/\s+/).map(key=>document.getElementById(key)?.innerText).join(" ") ||
-    field.labels?.[0]?.innerText || column(field.closest("td")) || field.placeholder || "").trim()
+  const referenced = (field,attr) => field.getAttribute(attr)?.split(/\s+/)
+    .map(key=>document.getElementById(key)?.textContent).join(" ").trim()
   const normalize = s => s.normalize().toLowerCase().replace(/:\s*$/, "").trim()
   const sensitive = s => {
     const words = s.normalize().replace(/\p{Default_Ignorable_Code_Point}/gu,"")
-      .replace(/([a-z])([A-Z])/g,"$1 $2").toLowerCase()
+      .replace(/([A-Z])([A-Z][a-z])/g,"$1 $2").replace(/([a-z])([A-Z])/g,"$1 $2").toLowerCase()
     const compact = words.replace(/[^a-z0-9]/g,"")
     return request.sensitive.parts.some(term=>compact.includes(term)) ||
       words.split(/[^a-z]+/).some(word=>request.sensitive.words.includes(word))
@@ -91,10 +90,11 @@
     if(next?.tagName === "DD" && eligible(term) && eligible(next)) context(term.innerText.trim(),next.innerText.trim())
   }
   for (const field of fields) {
-    const label=name(field)
-    if (!clean(label) || [label,field.name,field.id,field.placeholder,field.title,
-        field.getAttribute("aria-description"),column(field.closest("td")),
-        ...Array.from(field.labels||[],l=>l.innerText)].some(s=>s && sensitive(s))) continue
+    const labels = [referenced(field,"aria-labelledby"),field.getAttribute("aria-label"),
+      ...Array.from(field.labels||[],l=>l.innerText),column(field.closest("td")),field.placeholder]
+    const label = labels.find(s=>s?.trim())?.trim()
+    if (!clean(label) || [...labels,field.name,field.id,field.title,
+        field.getAttribute("aria-description"),referenced(field,"aria-describedby")].some(s=>s && sensitive(s))) continue
     const key=normalize(label)
     candidates.set(key,candidates.has(key)?null:{label,field})
   }
