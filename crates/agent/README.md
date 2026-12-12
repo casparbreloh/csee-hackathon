@@ -69,8 +69,17 @@ A perfect run has eight correct decisions and **three verified moves out of five
 Pass one or more JSON files in replay order. Identity matching needs no OpenAI credentials. Add `--live` after `--routine` to match descriptions. That sends all current and example `facts` to the model when a call is needed, so use only fictional categorical descriptions there. Configured Langfuse export applies in either mode.
 
 ```sh
-cargo run --locked -p carry-agent --bin carry-evaluate -- --routine crates/agent/tests/fixtures/routine.json
+cargo run --locked -p carry-agent --bin carry-evaluate -- --routine crates/agent/tests/fixtures/routines/*.json
 ```
+
+The [eight fictional fixtures](tests/fixtures/routines) should yield four offers, four waits and zero model calls. Compare each `-offer.json` with its `-wait.json`. One input changes in each pair.
+
+| Target | Offer | Reason to wait |
+| --- | --- | --- |
+| Cells | Route a split spine to Repair | The examples do not cover ink stains |
+| Text | Draft a reminder for a glazing class | The organizer already wrote a reminder |
+| File | Move an interview recording to Voices | Voices is unavailable |
+| Compound | Assign a pickup bin and copy the current print job’s envelope code | The code is missing, so neither edit is offered |
 
 Each [fixture](tests/fixtures/routine.json) contains a `context` (`Routine`) and an `expected` proposal. Include only prior examples, fictional permissions and the snapshot at decision time. Use `{"kind":"wait"}` or an offer with at least one change. For offers, an optional top-level `source_id` names the expected example and must be visible under the same rules as a demonstration ID.
 
