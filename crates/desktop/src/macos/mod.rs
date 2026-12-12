@@ -83,6 +83,7 @@ enum Mode {
     Suggest(String),
     Offer(Proposal),
     Shell(Vec<String>),
+    Live(String),
 }
 
 struct Settled {
@@ -107,12 +108,13 @@ pub(super) async fn run() -> Result<()> {
         ["--preview", path] => Mode::Preview(proposal(path)?),
         ["--suggest", path] => Mode::Suggest(path.into()),
         ["--offer", path] => Mode::Offer(proposal(path)?),
+        ["--shell", "--live", config] => Mode::Live(config.into()),
         ["--shell", ref paths @ ..] if !paths.is_empty() => {
             Mode::Shell(paths.iter().map(|path| (*path).to_owned()).collect())
         }
         _ => {
             return Err(
-                "Usage: carry-desktop [--shell <scenario.json | folder>... | --numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>]".into(),
+                "Usage: carry-desktop [--shell --live <config.json> | --shell <scenario.json | folder>... | --numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>]".into(),
             );
         }
     };
@@ -130,7 +132,8 @@ pub(super) async fn run() -> Result<()> {
         Mode::ProbeD6 => probe_d6(mtm),
         Mode::TextProbe => text::probe(mtm),
         Mode::Offer(proposal) => offer::run(proposal, mtm).await,
-        Mode::Shell(paths) => shell::run(&paths, mtm).await,
+        Mode::Shell(paths) => shell::scenarios(&paths, mtm).await,
+        Mode::Live(config) => shell::live(&config, mtm).await,
         Mode::Numbers { card } | Mode::Both { card } => {
             let mut more: Vec<Box<dyn Surface>> = vec![];
             if matches!(mode, Mode::Both { .. }) {

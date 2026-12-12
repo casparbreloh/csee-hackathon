@@ -12,7 +12,7 @@ use objc2_app_kit::NSScreen;
 use objc2_foundation::NSPoint;
 use std::error::Error;
 
-fn preview_anchor(mtm: MainThreadMarker) -> NSPoint {
+pub(crate) fn preview_anchor(mtm: MainThreadMarker) -> NSPoint {
     let width = NSScreen::screens(mtm).objectAtIndex(0).frame().size.width;
     NSPoint::new(width / 2., 160.)
 }

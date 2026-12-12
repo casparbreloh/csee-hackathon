@@ -121,7 +121,7 @@ fn chip(plan: &Plan, rows: &[usize]) -> Vec<String> {
     chip
 }
 
-fn preview(
+pub(super) fn preview(
     change: &Change,
     areas: &[Option<Area>],
     mtm: MainThreadMarker,
