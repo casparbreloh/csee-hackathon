@@ -1,4 +1,4 @@
-(({suggest,timeout}, slots, current) => {
+function hint({suggest,timeout}, slots, current) {
   let index=0
   const active=document.activeElement
   if (active!==slots.get(suggest[0].field)) return "hidden"
@@ -96,4 +96,4 @@
       if(!point()) finish("moved")
     })
   })
-})
+}

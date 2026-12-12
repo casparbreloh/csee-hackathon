@@ -89,7 +89,7 @@ island_shot() {
     read -r x y w h <<< "$(grep '^Island frame: ' "$LOG" | tail -1 | sed 's/^Island frame: //')"
     [ -n "${h:-}" ] || return 0
     nap 0.4
-    screencapture -x -R "$((x - 40)),$((y - 8)),$((w + 80)),$((h + 40))" "$RUN_DIR/island-$1.png"
+    screencapture -x -R "$((x - 40)),$((y > 8 ? y - 8 : 0)),$((w + 80)),$((h + 40))" "$RUN_DIR/island-$1.png"
 }
 
 table_shot() {
@@ -152,17 +152,22 @@ nap 1
 numbers_window
 
 export CARRY_FILE_ROOT=$DEMO
+if [ "${E2E_DRAW:-0}" = 1 ]; then
+    defaults write carry-desktop CarryDraw -bool true
+else
+    defaults delete carry-desktop CarryDraw > /dev/null 2>&1
+fi
 app_start --shell --live "$CONFIG"
 wait_for '^Status item at ' 15
 read -r ITEM_X ITEM_Y ITEM_W ITEM_H <<< "$(system_events "get {position, size} of $(menu_path)" | tr -d ',')"
 [ -n "${ITEM_H:-}" ] && [ "$ITEM_H" -gt 0 ]
 check "status item in the menu bar" $? || finish
-wait_for '^Island: compact · Carry · watching$' 10
-check "the compact island shows Carry · watching" $? "$(grep -m1 '^Island frame' "$LOG")"
+wait_for '^Island: watching$' 10
+check "the idle notch shows only the watching dot" $? "$(grep -m1 '^Island frame' "$LOG")"
 read -r IX IY IW IH <<< "$(grep '^Island frame: ' "$LOG" | tail -1 | sed 's/^Island frame: //')"
 SCREEN_W=$(osascript -e 'tell application "Finder" to get item 3 of (get bounds of window of desktop)')
-[ $((IX + IW / 2)) -ge $((SCREEN_W / 2 - 1)) ] && [ $((IX + IW / 2)) -le $((SCREEN_W / 2 + 1)) ] && [ "$IY" -ge 20 ] && [ "$IY" -le 40 ]
-check "no notch: the island sits top-centre under the menu bar" $? "x $IX y $IY w $IW · screen $SCREEN_W"
+[ $((IX + IW / 2)) -ge $((SCREEN_W / 2 - 1)) ] && [ $((IX + IW / 2)) -le $((SCREEN_W / 2 + 1)) ] && [ "$IY" = 0 ] && [ "$IH" -ge 20 ] && [ "$IH" -le 40 ]
+check "no notch: the shape hangs from the top centre at menu-bar height" $? "x $IX y $IY w $IW h $IH · screen $SCREEN_W"
 island_shot compact
 
 # (a) Carry active off: nothing offered; the island still opens
@@ -170,8 +175,8 @@ menu_open && menu_click 'Carry active'
 wait_count '^Carry active: off$' 1 5 && wait_count '^Status: paused$' 1 5
 [ "$(item_state)" = "Carry: paused" ]
 check "Carry active off pauses" $? "$(item_state)" || finish
-wait_count '^Island: compact · Carry · paused$' 1 5
-check "the island says Carry · paused" $?
+wait_count '^Island: paused$' 1 5
+check "paused: the dot becomes a hollow ring" $?
 island_shot paused
 OFFERS=$(count_of '^Offer shown')
 select_file P-105.txt
@@ -186,7 +191,7 @@ island_shot chat-paused
 check "the island does not take the front app" $? "$(frontmost_bundle)"
 mark
 press esc
-wait_next '^Island: compact · Carry · paused$' 5
+wait_next '^Island: (paused|hover)$' 5
 check "Esc closes the chat" $?
 menu_open && menu_click 'Carry active'
 wait_count '^Carry active: on$' 1 5 && wait_count '^Status: watching$' 2 5
@@ -229,7 +234,7 @@ island_shot done
 [ "$(queue 5)" = "Vendor review" ] && [ "$(queue 6)" = "Vendor review" ] && [ "$(queue 7)" = "Vendor review" ]
 check "read back: P-104 to P-106 are in Vendor review" $? "$(queue 5); $(queue 6); $(queue 7)"
 wait_next '^Island: collapsed$' 6
-check "done collapses to compact" $?
+check "done returns to watching" $?
 wait_count '^Back to watching$' 2 10
 select_range B3
 "$E2E_INPUT" type "Studio West Ltd"
@@ -261,41 +266,53 @@ nap 0.5
 empty 8 && empty 9
 check "read back: Esc after the answer wrote nothing" $? "$(queue 8); $(queue 9)"
 
-# (d) draw: circle three Queue cells, then ask by typing
-select_range A1
-mark
-menu_open && menu_click 'Draw mode'
-wait_next '^Draw: on$' 5
-wait_for '^Draw: P-109 · Queue at ' 10
-check "draw mode maps the table under the overlay" $? "$(grep -m1 '^Draw: .* elements' "$LOG")"
-read -r X1 Y1 W1 H1 <<< "$(spot P-108)"
-read -r X3 Y3 W3 H3 <<< "$(spot P-110)"
-L=$(awk -v x="$X1" 'BEGIN { printf "%d", x - 14 }')
-R=$(awk -v x="$X1" -v w="$W1" 'BEGIN { printf "%d", x + w + 14 }')
-T=$(awk -v y="$Y1" 'BEGIN { printf "%d", y - 8 }')
-B=$(awk -v y="$Y3" -v h="$H3" 'BEGIN { printf "%d", y + h + 8 }')
-M=$(((L + R) / 2))
-mark
-"$E2E_INPUT" drag "$M,$T" "$R,$T" "$R,$B" "$L,$B" "$L,$T" "$((M - 10)),$((T + 2))"
-wait_next '^Draw: stroke marked 3 new · 3 marked$' 5
-check "a ring marks three Queue cells" $? "$(grep '^Draw: stroke' "$LOG" | tail -1)"
-island_shot drawing
-screencapture -x -R "$((L - 400)),$((T - 330)),$((R - L + 480)),$((B - T + 380))" "$RUN_DIR/draw-strokes.png"
+# (d) draw is hidden unless the CarryDraw default turns it on (E2E_DRAW=1)
 WRITES=$(writes)
-ask "set these to Vendor review"
-wait_next '^Draw: 3 marked → focus$' 5
-check "the drawing becomes the focus" $?
-wait_next '^Offer shown: 3 changes' 15
-check "draw + chat: three ghosts" $? "$(grep -E '^(Draw|Talk|Offer shown|Carry)' "$LOG" | tail -3)"
-grep '^Offer change: ' "$LOG" | tail -3 | grep -E '"row":"P-1(08|09|10)"' | grep -c '"column":"Queue","value":"Vendor review"' | grep -q 3
-check "the ghosts are P-108 to P-110's Queue" $? "$(grep '^Offer change: ' "$LOG" | tail -3 | paste -sd ';' -)"
-table_shot draw-ghosts
-mark
-press esc
-wait_next '^Dismissed$' 10
-nap 0.5
-empty 9 && empty 10 && empty 11 && [ "$(writes)" = "$WRITES" ]
-check "read back: Esc wrote nothing" $? "$(queue 9); $(queue 10); $(queue 11)"
+if [ "${E2E_DRAW:-0}" = 1 ]; then
+    select_range A1
+    mark
+    menu_open && menu_click 'Draw mode'
+    wait_next '^Draw: on$' 5
+    wait_for '^Draw: P-109 · Queue at ' 10
+    check "draw mode maps the table under the overlay" $? "$(grep -m1 '^Draw: .* elements' "$LOG")"
+    read -r X1 Y1 W1 H1 <<< "$(spot P-108)"
+    read -r X3 Y3 W3 H3 <<< "$(spot P-110)"
+    L=$(awk -v x="$X1" 'BEGIN { printf "%d", x - 14 }')
+    R=$(awk -v x="$X1" -v w="$W1" 'BEGIN { printf "%d", x + w + 14 }')
+    T=$(awk -v y="$Y1" 'BEGIN { printf "%d", y - 8 }')
+    B=$(awk -v y="$Y3" -v h="$H3" 'BEGIN { printf "%d", y + h + 8 }')
+    M=$(((L + R) / 2))
+    mark
+    "$E2E_INPUT" drag "$M,$T" "$R,$T" "$R,$B" "$L,$B" "$L,$T" "$((M - 10)),$((T + 2))"
+    wait_next '^Draw: stroke marked 3 new · 3 marked$' 5
+    check "a ring marks three Queue cells" $? "$(grep '^Draw: stroke' "$LOG" | tail -1)"
+    island_shot drawing
+    screencapture -x -R "$((L - 400)),$((T - 330)),$((R - L + 480)),$((B - T + 380))" "$RUN_DIR/draw-strokes.png"
+    WRITES=$(writes)
+    ask "set these to Vendor review"
+    wait_next '^Draw: 3 marked → focus$' 5
+    check "the drawing becomes the focus" $?
+    wait_next '^Offer shown: 3 changes' 15
+    check "draw + chat: three ghosts" $? "$(grep -E '^(Draw|Talk|Offer shown|Carry)' "$LOG" | tail -3)"
+    grep '^Offer change: ' "$LOG" | tail -3 | grep -E '"row":"P-1(08|09|10)"' | grep -c '"column":"Queue","value":"Vendor review"' | grep -q 3
+    check "the ghosts are P-108 to P-110's Queue" $? "$(grep '^Offer change: ' "$LOG" | tail -3 | paste -sd ';' -)"
+    table_shot draw-ghosts
+    mark
+    press esc
+    wait_next '^Dismissed$' 10
+    nap 0.5
+    empty 9 && empty 10 && empty 11 && [ "$(writes)" = "$WRITES" ]
+    check "read back: Esc wrote nothing" $? "$(queue 9); $(queue 10); $(queue 11)"
+else
+    menu_open
+    NAMES=$(system_events "get name of every menu item of menu 1 of $(menu_path)")
+    press esc
+    nap 0.3
+    ! echo "$NAMES" | grep -q 'Draw mode'
+    check "draw mode is hidden from the menu by default" $? "$NAMES"
+    ! grep -q '^Island: drawing$' "$LOG"
+    check "the island never shows drawing" $?
+fi
 
 # (e) listening by speech, unclear and Esc write nothing
 select_range D10:D11
@@ -321,7 +338,7 @@ open_chat
 "$E2E_INPUT" type "set these to Purchasing"
 mark
 press esc
-wait_next '^Island: compact' 5
+wait_next '^Island: (watching|paused|hover)$' 5
 nap 1
 [ "$(count_of '^Chat: ')" = "$CHATS" ]
 check "Esc in the chat sends nothing" $?

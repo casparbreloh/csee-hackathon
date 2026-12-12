@@ -38,6 +38,7 @@ e2e_start() {
     mkdir -p "$RUN_DIR"
     LOG=$RUN_DIR/carry.log
     RESULTS=$RUN_DIR/results.txt
+    export CARRY_MEMORY=${E2E_MEMORY:-$RUN_DIR/memory.json}
     : > "$RESULTS"
     : > "$LOG"
     load_env
@@ -228,7 +229,7 @@ e2e_cleanup() {
 }
 
 finish() {
-    [ "$FAIL_COUNT" = 0 ] || shot failure
+    [ "$FAIL_COUNT" = 0 ] || [ "${E2E_FAILURE_SHOT:-1}" = 0 ] || shot failure
     e2e_cleanup
     local total=$((PASS_COUNT + FAIL_COUNT))
     echo "== $SCENARIO: $PASS_COUNT passed, $FAIL_COUNT failed  ($RUN_DIR)" | tee -a "$RESULTS"

@@ -1,4 +1,4 @@
-(function observe(request, suggest) {
+function observe(request, suggest) {
   const {origin,href,protocol} = location
   if (window !== top || !isSecureContext || !/^https?:$/.test(protocol) ||
       (request.origin && request.origin !== origin) || document.hidden) return null
@@ -167,4 +167,4 @@
   field.setRangeText(value,0,0,"end")
   field.dispatchEvent(new Event("input",{bubbles:true}))
   return true
-})
+}

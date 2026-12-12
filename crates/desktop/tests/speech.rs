@@ -6,7 +6,7 @@ use carry_desktop::speech::{
 };
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -14,20 +14,14 @@ use tempfile::TempDir;
 
 const REPLY: &str =
     r#"{"version": 6, "status": "transcript", "text": " Set Queue to Vendor review "}"#;
+const HEX_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/speech/hex");
 
 fn fake(dir: &Path, name: &str, transcribe: &str) -> PathBuf {
     let bin = dir.join(name);
     fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("transcribe"), transcribe).unwrap();
     let program = bin.join("hex");
-    fs::write(
-        &program,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'hex 0.0.0-fake'; exit 0; fi\n\
-             echo \"$@\" > \"$(dirname \"$0\")/args\"\n{transcribe}\n"
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(HEX_FIXTURE, &program).unwrap();
     program
 }
 
@@ -101,10 +95,12 @@ fn without_hex_auto_and_hex_use_apple_and_say_so() {
 #[test]
 fn a_hex_that_is_not_hex_is_not_found() {
     let dir = TempDir::new().unwrap();
-    let other = dir.path().join("other/hex");
-    fs::create_dir_all(other.parent().unwrap()).unwrap();
-    fs::write(&other, "#!/bin/sh\necho 'usage: pwn hex' >&2\nexit 2\n").unwrap();
-    fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
+    let other = fake(dir.path(), "other", "exit 2");
+    fs::write(
+        other.with_file_name("version"),
+        "echo 'another tool' >&2\nexit 2",
+    )
+    .unwrap();
     assert!(Hex::find([other.clone()]).is_none());
     let real = replying(dir.path());
     assert_eq!(Hex::find([other, real.clone()]).unwrap().program(), real);

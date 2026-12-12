@@ -1,5 +1,7 @@
 # Live event inspector
 
+- Launch Carry with `CARRY_TRACE_INSPECTOR_PORT` to use **Events** and **Carry Trace** live in one Inspector. Switch tabs to see the same capture from two perspectives. Build comparisons belong to the evaluator.
+
 - Standalone developer tool: one Rust process uses `MacosCapture`, serves built React + Mantine assets and streams normalized `Observation` JSON over server-sent events. Capture does not invoke Desktop, Agent, or a model.
 - Build the frontend with a compatible Node.js version (22.12+ on the Node 22 line): `npm --prefix crates/observation/inspector ci && npm --prefix crates/observation/inspector run build`.
 - Run `cargo run --locked -p carry-observation --bin observation-inspector` and open the printed `127.0.0.1` address. Capture starts on the first stream connection. Stop with Ctrl-C.
@@ -8,6 +10,14 @@
 - Add `--profiles PATH` to opt into purchase mode with a local [version 1 profile set](request-profiles.md) instead of the bundled one. Startup reads and validates the file before serving; invalid files stop startup with the path and reason. Native capture and matching share that startup snapshot. Restart after edits; no rebuild or hot reload.
 - The page supports iframes. If the iframe is sandboxed, it must allow scripts and preserve the inspector's origin.
 - **Privacy:** Ordinary editable text can appear in the UI and copied JSON. Use fictional data. The server binds to loopback, checks Host, rejects cross-origin stream requests, and does not write observations to disk. Do not expose it through a proxy or port forward.
+
+## Inspect a Carry run
+
+- **Live:** Build the Inspector frontend as above, then enable `CARRY_TRACE_INSPECTOR_PORT=8787` when [launching Carry](../../trace/README.md#inspect-or-record). Open the loopback URL printed by Carry. **Events** reads the normalized observations from Carry’s capture; **Carry Trace** reads the host collector. Both stay subscribed when you switch tabs. Evidence IDs are clickable while their observations are in the Events buffer.
+- **Saved:** In Carry Trace, choose **Open recording** and select `carry.ndjson`. Or start `observation-inspector --carry-trace PATH` and open its loopback URL after Carry has quit. The same timeline is used in both modes. A header-only recording says **No attempts recorded**; missing completion and trace gaps get separate warnings.
+- **Watching** lists concurrent workflow bindings and learned patterns with their next required input. It is not a list of attempts. Open a row for its detector inputs; open an attempt for its recorded path from match through suggestion, response and verification. Newest attempts appear first; events within each attempt remain chronological. Scroll inside the timeline to review earlier attempts. Rows show the emitter and time elapsed since the run began. Dashed graph stages are not recorded, not necessarily failed; **Verified** requires a recorded execution result after the final read-backs succeed for every promised effect. Recordings without that result still show the individual read-backs.
+- **Open inputs** accepts a local `inputs.ndjson` from the same run. Click a resolved evidence ID or use **Browse inputs** to inspect captured observations even when no attempt started. Desk reads and model decision checkpoints are not displayed. Files are read in the browser, are not uploaded, and are limited to 32 MiB each. Use fictional data; input recordings may include private app content.
+- The served stream keeps the latest 8,192 events in the browser and warns when history is lost. After trace disconnection, the received timeline remains available but does not update. Reload the page to reconnect. Standalone Events can still be run separately without Carry; its observations are not evidence for the live Carry run.
 
 ## Stream behavior
 

@@ -32,6 +32,7 @@ pub(crate) enum Details {
     },
     Routine(Vec<&'static str>),
     Request(Vec<&'static str>),
+    Memory(Vec<&'static str>),
 }
 
 #[derive(Debug, Default)]

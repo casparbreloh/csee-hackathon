@@ -1,17 +1,24 @@
 use crate::{marker::Rect, talk::Key};
 use carry_agent::{
     Change, Target,
+    memory::Rule,
     request::{Focus, Request, Said, parse},
 };
 use std::collections::VecDeque;
 
-pub const GAP: f64 = 6.;
-pub const RADIUS: f64 = 14.;
-pub const BACKGROUND: u32 = 0x111317;
-pub const SECONDARY: u32 = 0x9aa0b2;
-pub const DONE_MS: u64 = 2_400;
+pub const DONE_MS: u64 = 1_000;
 pub const SAID_MS: u64 = 4_000;
 pub const CHOICES: usize = 9;
+pub const FORGET_ALL: &str = "Forget all";
+const FORGET: &str = "✕ ";
+const RECALLS: [&str; 6] = [
+    "what do you remember",
+    "carry remembers",
+    "show memory",
+    "what have you remembered",
+    "forget",
+    "vergiss",
+];
 pub const TURNS: usize = 6;
 const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?";
 
@@ -21,28 +28,6 @@ pub struct Display {
     pub top_inset: f64,
     pub menu_bar: f64,
     pub notch: Option<(f64, f64)>,
-}
-
-pub fn place(display: &Display, width: f64, height: f64) -> Rect {
-    let frame = display.frame;
-    let (centre, width, top) = match display.notch {
-        Some((left, right)) if display.top_inset > 0. && right > left => (
-            (left + right) / 2.,
-            width.max(right - left),
-            display.top_inset,
-        ),
-        _ => (frame.x + frame.width / 2., width, display.menu_bar),
-    };
-    let width = width.min(frame.width);
-    let x = (centre - width / 2.)
-        .max(frame.x)
-        .min(frame.x + frame.width - width);
-    Rect {
-        x,
-        y: frame.y + top + GAP,
-        width,
-        height,
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,6 +225,8 @@ pub struct Island {
     history: History,
     key: &'static str,
     hears: bool,
+    hovered: bool,
+    progress: Option<(usize, usize)>,
 }
 
 impl Island {
@@ -253,6 +240,8 @@ impl Island {
             history: History::default(),
             key: "right ⌥",
             hears: true,
+            hovered: false,
+            progress: None,
         }
     }
 
@@ -306,14 +295,24 @@ impl Island {
         self.chat || self.view != View::Compact
     }
 
-    pub fn caption(&self) -> &'static str {
-        if self.drawing {
-            "Carry · drawing"
-        } else if self.active {
-            "Carry · watching"
-        } else {
-            "Carry · paused"
-        }
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    pub fn hover(&mut self, over: bool) {
+        self.hovered = over;
+    }
+
+    pub fn hovering(&self) -> bool {
+        self.hovered && !self.chat && self.view == View::Compact
+    }
+
+    pub fn background(&mut self, progress: Option<(usize, usize)>) {
+        self.progress = progress;
+    }
+
+    pub fn progress(&self) -> Option<(usize, usize)> {
+        self.progress
     }
 
     pub fn activate(&mut self, active: bool) {
@@ -482,6 +481,23 @@ pub fn answer(changes: &[Change]) -> Vec<String> {
             ];
         }
     }
+    let moves = changes
+        .iter()
+        .map(|change| match &change.target {
+            Target::File { from, to, .. } => Some((from, to)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>();
+    if let Some(moves) = moves
+        && let [(from, to), rest @ ..] = &moves[..]
+        && !rest.is_empty()
+        && rest.iter().all(|(f, t)| f == from && t == to)
+    {
+        return vec![
+            format!("Move {} files to {to}", moves.len()),
+            format!("{from} · {app}"),
+        ];
+    }
     let line = match &first.target {
         Target::Text { fields } => match &fields[..] {
             [field] => format!("Fill {} with {}", field.label, field.value),
@@ -495,6 +511,41 @@ pub fn answer(changes: &[Change]) -> Vec<String> {
     } else {
         vec![format!("{line} and {} more", changes.len() - 1), app]
     }
+}
+
+pub fn remembered(rule: &Rule) -> Vec<String> {
+    let first = match rule {
+        Rule::Never { .. } => "Never suggest this",
+        _ => "Remember this rule",
+    };
+    vec![first.to_owned(), rule.describe()]
+}
+
+pub fn recalls(text: &str) -> bool {
+    let text = folded(text);
+    let text = text.trim_end_matches(['?', '.', '!']);
+    RECALLS.iter().any(|phrase| text.starts_with(phrase))
+}
+
+pub fn remembers(rules: &[String]) -> (String, Vec<String>) {
+    if rules.is_empty() {
+        return ("Carry remembers nothing yet".into(), Vec::new());
+    }
+    let mut options = rules
+        .iter()
+        .take(CHOICES - 1)
+        .map(|rule| format!("{FORGET}{rule}"))
+        .collect::<Vec<_>>();
+    options.push(FORGET_ALL.into());
+    ("Carry remembers · pick one to forget".into(), options)
+}
+
+pub fn forgotten(option: &str, rules: &[String]) -> Option<Option<usize>> {
+    if option == FORGET_ALL {
+        return Some(None);
+    }
+    let rule = option.strip_prefix(FORGET)?;
+    rules.iter().position(|kept| kept == rule).map(Some)
 }
 
 pub fn ask(text: &str, focus: Focus, session: &str, at_ms: u64) -> Request {

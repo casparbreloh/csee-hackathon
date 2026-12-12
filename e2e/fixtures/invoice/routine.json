@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "workflow_id": "numbers-to-finder",
+  "history": { "app": "Numbers", "table": "Invoice orders", "facts": ["Ordered", "Received", "Receipt checked"] },
+  "slots": [
+    {
+      "kind": "cells",
+      "app": "Numbers",
+      "columns": [{ "column": "Review", "rule": { "fixed": ["Receiving review"] } }]
+    },
+    {
+      "kind": "file",
+      "app": "Finder",
+      "from": "Intake",
+      "extension": "txt",
+      "to": "Review",
+      "destinations": ["Receiving review"]
+    }
+  ]
+}
