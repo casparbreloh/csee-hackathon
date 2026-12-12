@@ -1,4 +1,5 @@
 mod background;
+mod completion;
 mod demonstrations;
 mod finder;
 mod island;
@@ -41,7 +42,6 @@ trait Surface: Adapter<Error = Box<dyn Error>> {
 struct LocatedCell {
     area: Area,
     method: &'static str,
-    after_tab: ui::AfterTab,
 }
 
 trait Demo<E = Context>: Surface {
@@ -96,12 +96,13 @@ enum Mode {
     Both,
     ProbeD6,
     TextProbe,
+    Activity(String),
     Preview(Proposal),
     Suggest(String),
     Offer(Proposal),
     Operator { path: String, real_mouse: bool },
     Shell(Vec<String>),
-    Live(String),
+    Live { config: String, activity: bool },
     Background(String),
     Hear(String),
     NotchPreview(String),
@@ -119,11 +120,13 @@ fn proposal(path: &str) -> Result<Proposal> {
 }
 
 const USAGE: &str = "Usage: carry-desktop [OPTION]
-  --shell --live <config.json>       Watch for workflows and enabled learning
+  --shell --live <config.json> [--activity]  Watch workflows with chat and optional autocomplete
   --shell <scenario.json | folder>... Watch for scenarios
   --numbers | --both                 Run a local purchase demo
   --finder                           Run the Finder demo with a model
   --probe-d6 | --text-probe          Check marker placement
+  --activity [bundle-id]             Suggest completions after a pause (Luna)
+  --activity --browser <session>     Suggest in a named Agent Browser session
   --hear <audio>                     Transcribe a recording with the talk engine
   --notch-preview <dir>              Render every island state with and without a notch to PNG
   --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>
@@ -149,6 +152,8 @@ pub(super) async fn run() -> Result<()> {
         ["--both"] => Mode::Both,
         ["--probe-d6"] => Mode::ProbeD6,
         ["--text-probe"] => Mode::TextProbe,
+        ["--activity"] => Mode::Activity(String::new()),
+        ["--activity", app] => Mode::Activity(app.into()),
         ["--preview", path] => Mode::Preview(proposal(path)?),
         ["--suggest", path] => Mode::Suggest(path.into()),
         ["--offer", path] => Mode::Offer(proposal(path)?),
@@ -160,7 +165,11 @@ pub(super) async fn run() -> Result<()> {
             path: path.into(),
             real_mouse: true,
         },
-        ["--shell", "--live", config] => Mode::Live(config.into()),
+        ["--shell", "--live", config] | ["--shell", "--live", config, "--activity"] => Mode::Live {
+            config: config.into(),
+            activity: args.len() == 4,
+        },
+        ["--shell", "--live", ..] => return Err(USAGE.into()),
         ["--background-job", dir] => return background::guest(dir).await,
         ["--background", task, "--dry-run"] => return background::dry_run(task),
         ["--background-apply", dir] => return background::confirm_in_terminal(dir),
@@ -191,13 +200,14 @@ pub(super) async fn run() -> Result<()> {
         Mode::Suggest(path) => ui::suggest(&path, mtm).await,
         Mode::ProbeD6 => probe_d6(mtm),
         Mode::TextProbe => text::probe(mtm),
+        Mode::Activity(app) => completion::run(&app),
         Mode::Offer(proposal) => offer::run(proposal, mtm).await,
         Mode::Operator { path, real_mouse } => {
             let (client, model) = openai()?;
             operator::run(&path, real_mouse, client, model, mtm).await
         }
         Mode::Shell(paths) => shell::scenarios(&paths, mtm).await,
-        Mode::Live(config) => shell::live(&config, mtm).await,
+        Mode::Live { config, activity } => shell::live(&config, activity, mtm).await,
         Mode::Background(task) => background::offer_once(&task, mtm),
         Mode::Hear(path) => talk::hear(path.as_ref()),
         Mode::NotchPreview(dir) => island::preview(dir.as_ref(), mtm),
@@ -331,18 +341,15 @@ fn present<E: Eq, D: Demo<E>>(
         return Ok(());
     };
     println!("{title} ({})", plan.reason);
-    let (mut shown, after_tab) = match (cell, carry_desktop::preview::ghost_cell(&plan)) {
+    let mut shown = match (cell, carry_desktop::preview::ghost_cell(&plan)) {
         (Some(cell), Some(target)) => {
             println!(
                 "Showing {} in D6 (placed via {})",
                 target.value, cell.method
             );
-            (
-                ghosted(&cell.area, target.value.clone(), mtm),
-                cell.after_tab,
-            )
+            ghosted(&cell.area, target.value.clone(), mtm)
         }
-        _ => (ui::anchored_at(anchor.x, anchor.y, mtm), ui::AfterTab::Stay),
+        _ => ui::anchored_at(anchor.x, anchor.y, mtm),
     };
     let exit = match shown.hold(D::APP, false, mtm)? {
         Pick::Primary => match refresh() {
@@ -365,9 +372,7 @@ fn present<E: Eq, D: Demo<E>>(
     };
     if let Some((exit, result)) = exit {
         match exit {
-            OfferExit::ContextChanged | OfferExit::RefreshError => {
-                shown.settle(false, ui::AfterTab::Stay, mtm)
-            }
+            OfferExit::ContextChanged | OfferExit::RefreshError => shown.settle(false, mtm),
             _ => shown.close(),
         }
         approval.end(exit);
@@ -389,7 +394,7 @@ fn present<E: Eq, D: Demo<E>>(
     }
     let result = receipt(&plan.changes, &applied);
     println!("{}", result.title);
-    shown.settle(result.verified, after_tab, mtm);
+    shown.settle(result.verified, mtm);
     Ok(())
 }
 

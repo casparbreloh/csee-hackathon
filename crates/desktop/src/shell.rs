@@ -141,6 +141,15 @@ impl Shell {
         self.permitted && !self.offering && !self.paused(now)
     }
 
+    pub fn may_complete(&self, now: Instant, island: &crate::island::Island) -> bool {
+        self.status(now) == Status::Watching
+            && !island.expanded()
+            && !matches!(
+                self.job(),
+                Some(Background::Running { .. } | Background::Ready { .. })
+            )
+    }
+
     pub fn may_ask(&self) -> bool {
         self.permitted && !self.offering
     }

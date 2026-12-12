@@ -181,3 +181,40 @@ impl<S: Sheet> Adapter for Table<S> {
             .all(|place| same_text(&place.now, &place.cell.value)))
     }
 }
+
+pub(crate) fn selection<'a>(
+    changes: &'a [Change],
+    grid: &[Vec<String>],
+) -> Option<(&'a str, Vec<Edit>)> {
+    let first = changes.first()?;
+    let Target::Cells { table: name, .. } = &first.target else {
+        return None;
+    };
+    let mut edits = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for change in changes {
+        let Target::Cells { table, row, values } = &change.target else {
+            return None;
+        };
+        if change.app != first.app || table != name || row.trim().is_empty() || values.is_empty() {
+            return None;
+        }
+        for bound in place::<()>(grid, change).ok()? {
+            if !seen.insert((bound.row, bound.column))
+                || !grid.get(bound.row)?.get(bound.column)?.is_empty()
+                || !expected(bound.cell).is_empty()
+                || bound.cell.value.trim().is_empty()
+            {
+                return None;
+            }
+            edits.push(Edit {
+                row: bound.row,
+                column: bound.column,
+                key: row.clone(),
+                before: bound.now,
+                value: bound.cell.value.clone(),
+            });
+        }
+    }
+    Some((name, edits))
+}

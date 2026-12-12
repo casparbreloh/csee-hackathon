@@ -55,6 +55,12 @@ pub(super) fn took(step: impl Display, length: Duration) {
 }
 
 pub(super) fn post(wake: Wake) {
+    if matches!(
+        wake,
+        Wake::Trigger | Wake::Activated | Wake::Talk | Wake::Island
+    ) {
+        super::super::completion::interrupt();
+    }
     autoreleasepool(|_| send(wake));
 }
 

@@ -1,9 +1,45 @@
 # Carry
 
-Carry notices repeated work and offers the next change where you are working. Tab approves a preview. Escape dismisses it.
+Carry offers a sentence as you type, recognizes a familiar handoff between Numbers and Finder, and lets you ask for help from the Mac menu bar. **Tab** applies the visible suggestion. **Esc** dismisses it. If the context changes, Carry withdraws the offer.
+
+## Run Carry on a Mac
+
+Use a test session with fictional documents. Install [Rust with rustup](https://rustup.rs/), Xcode Command Line Tools, Python 3 and Apple Numbers. The first run downloads the pinned Rust toolchain and builds the app.
+
+```sh
+git clone https://github.com/casparbreloh/csee-hackathon.git
+cd csee-hackathon
+python3 -B e2e/demo/run.py
+```
+
+This starts the menu-bar app with local purchase and inventory workflows, typed commands and a new sample folder. No API key is needed for the purchase example. Keep the terminal open. **Ctrl+C** or **Quit Carry** stops the session. A new run creates a clean desk with separate memory and leaves the previous one intact.
+
+**For autocomplete and AI chat**, export `OPENAI_API_KEY` in the same terminal before running the command. The launcher checks the exported variable. With a key, eligible foreground text and examples can go to the model. The launcher keeps screen sharing for chat off unless you set `CARRY_CHAT_SCREEN=1`. See [model settings](#shared-model-settings) and [what activity sends](#activity-autocomplete).
+
+Open **Permissions…** in Carry’s menu. Grant Accessibility and Input Monitoring to the responsible app when requested, then restart Carry. Allow Automation for Numbers and Finder. Screen Recording lets Carry place cell previews using a local image of the window. Microphone and Speech Recognition are optional for voice.
+
+### Try a handoff, then a case where Carry stays quiet
+
+1. Press **⇧⌘G** in Finder and paste the printed **Desk** path. Open **Purchase requests.csv** in Numbers. Name the **table** `Purchase requests`. Leave the first nine rows visible. Open **Intake** in Finder in list view.
+2. On row 9, type `New vendor` in **D9** and `Standard` in **E9**. Select **A9** (`P-241`) and pause two seconds. Within a minute select **P-241.txt** in Intake and return to Numbers.
+3. Check that the preview names **all three cells and the file destination**. Tap **Tab** once. Check **F9:H9** for `Vendor review`, `Sam`, `Vendor review` and look for **P-241.txt** in the **Vendor review** folder. For a dismissal test use row 2 (`P-248`), `Renewal` and `Standard`, then **Esc**. The cells should stay blank and the file should stay in Intake.
+4. Repeat on row 4 (`P-246`) with `Software` and `Large`. The history does not resolve the conflict, so there should be no routing offer. Run without a key to isolate the workflow from independent text predictions.
+
+The [demo kit](e2e/demo/README.md) supplies the workflow and 40 completed requests. The current row and file selection trigger it. The history supplies the values. [Learning from your own edits](#learn-from-repeated-edits) is a separate mode.
+
+### Try typing or asking
+
+- **Activity** needs a key. Type `If you have any questions, please` in a new TextEdit document and pause. If a gray continuation appears, tap **Tab** once or keep typing to dismiss it.
+- **Chat** opens from **Chat with Carry…** or a tap of right **⌥**. Try `what do you remember?` to check the shortcut. Hold right **⌥** to speak on a Mac with [on-device speech](crates/desktop/docs/talk.md) available.
+- **No Mac required** for a setup check. Run `python3 -B e2e/demo/run.py --dry-run` to prepare the files and print the launch command. Use `cargo test --locked -p carry-agent --test demo_kit` for the offline workflow scenarios.
+
+If no offer appears, check the permissions, table name, selected ID and filename, then retry with a fresh sample. Carry can stay silent when it cannot identify the target. For a model-free [replay](#replay-a-decision), include quiet cases alongside accepted changes, as in the [Marble challenge](https://github.com/marble-company/make-it-hackathon).
+
+## Other entry points
 
 | What to try | Entry point |
 | --- | --- |
+| [Activity autocomplete](#activity-autocomplete) in a focused field or Numbers selection | `cargo run --locked -p carry-desktop -- --activity` |
 | [Inline suggestions](#inline-suggestions) in an existing browser session or desktop app | `cargo run --locked -p carry -- --help` |
 | [macOS workflows, speech and the menu bar](#try-carry-on-macos) | `cargo run --locked -p carry-desktop -- --help` |
 | [Operator mode](crates/desktop/docs/operator.md) with a model and screenshots | Explicit `carry-desktop --operator` session |
@@ -12,6 +48,24 @@ Carry notices repeated work and offers the next change where you are working. Ta
 [Vision and architecture](VISION.md) · [Contributor guide](AGENTS.md) · [Live observation inspector](crates/observation/docs/inspector.md)
 
 Each Rust package lives under [crates/](crates/) with its own source and integration tests. [Carry](crates/carry/) runs the portable inline app and its evaluator. The [desktop shell](crates/desktop/) combines [observation and workflow matching](crates/observation/), [agent decisions and execution](crates/agent/) and [model access](crates/model/). Both apps have their own approval loop.
+
+## Activity autocomplete
+
+Choose one command. Each enables [live model calls](#shared-model-settings) for the duration of the session.
+
+```sh
+cargo run --locked -p carry-desktop -- --activity com.apple.TextEdit
+cargo run --locked -p carry-desktop -- --activity
+cargo run --locked -p carry-desktop -- --activity --browser work
+```
+
+On macOS, grant Accessibility access and try typing `If you have any questions, please` in a new TextEdit document. Pause briefly. Carry waits 250 ms before asking for a short continuation and can stay silent. A gray preview and a colored Tab shortcut mark the offer. Tab applies it once. Escape, typing and changing focus dismiss it. Stop with Ctrl+C.
+
+Omitting the bundle ID follows supported foreground apps. In Numbers, select blank cells in a column with a repeated pattern and distinct row identifiers. One Tab accepts the whole preview. Readback checks for each change can detect a partial write. Already written cells may remain if another write fails. The window image used for placement stays local. Excel is excluded from passive autocomplete. Some editors hide the insertion point or have their own competing predictions.
+
+For web forms, open a trusted page over HTTPS or loopback in a named Agent Browser session first. Substitute its name for `work`. Carry pins the origin and binds offers to the original field. Run one watcher per target.
+
+Use fictional data for trials. Eligible requests can include field labels, the current prefix, up to three recent matching entries, table examples and feedback counts. Sensitive-field detection is best effort. Do not use this mode with confidential content. The native adapter uses Agent Desktop for process and window identity and interaction leases, macOS Accessibility for text ranges, and Numbers scripting for spreadsheet reads and writes.
 
 ## Inline suggestions
 
@@ -59,7 +113,7 @@ Offline workflows do not read credentials or call a model. See [observation deci
 
 ## Try Carry on macOS
 
-Running `carry-desktop` without arguments or with `--help` prints usage and exits before opening apps or configuring a model. The live shell, `--numbers` and `--both` run locally. The standalone `--finder` demo uses the [shared model settings](#shared-model-settings).
+Running `carry-desktop` without arguments or with `--help` prints usage and exits before opening apps or configuring a model. The sample commands `--numbers` and `--both` run locally. The live shell can use a model when enabled. The standalone `--finder` demo uses the [shared model settings](#shared-model-settings).
 
 Use a dedicated Mac desktop session for interactive tests. Grant Accessibility to the app launching Carry. The [agent evaluation](crates/agent/README.md) runs without focusing apps or sending input.
 

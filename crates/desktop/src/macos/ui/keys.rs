@@ -1,16 +1,12 @@
 use super::{Pick, draw::tick};
 use carry_agent::OfferExit;
-use carry_desktop::marker::{Input, Keys, Point};
+use carry_desktop::marker::{Input, Keys};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
 };
-use objc2_app_kit::{NSEvent, NSWorkspace};
-use std::{
-    cell::{Cell, RefCell},
-    error::Error,
-    time::Instant,
-};
+use objc2_app_kit::NSWorkspace;
+use std::{cell::RefCell, error::Error, time::Instant};
 
 pub(crate) fn front_bundle(app: &str) -> Option<String> {
     let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
@@ -31,11 +27,6 @@ pub(crate) fn frontmost(app_id: &str) -> bool {
         .frontmostApplication()
         .and_then(|app| app.bundleIdentifier())
         .is_some_and(|id| id.to_string() == app_id)
-}
-
-pub(crate) fn pointer() -> Option<Point> {
-    let point = NSEvent::mouseLocation();
-    (NSEvent::pressedMouseButtons() == 0).then_some((point.x, point.y))
 }
 
 fn input(
@@ -74,10 +65,9 @@ pub(crate) fn hold_keys(
     all: bool,
     talk: bool,
     retire: impl FnMut() -> Option<OfferExit>,
-) -> Result<(Pick, Option<Point>), Box<dyn Error>> {
+) -> Result<Pick, Box<dyn Error>> {
     let keys = RefCell::new(Keys::new(talk, retire));
     let start = Instant::now();
-    let origin = Cell::new(None);
     let result = CGEventTap::with_enabled(
         CGEventTapLocation::Session,
         CGEventTapPlacement::HeadInsertEventTap,
@@ -103,11 +93,7 @@ pub(crate) fn hold_keys(
             ) else {
                 return CallbackResult::Keep;
             };
-            let sampled = (input == Input::TabDown).then(pointer);
             if keys.borrow_mut().intercept(input, start.elapsed()) {
-                if let Some(point) = sampled {
-                    origin.set(point);
-                }
                 CallbackResult::Drop
             } else {
                 CallbackResult::Keep
@@ -122,7 +108,5 @@ pub(crate) fn hold_keys(
             }
         },
     );
-    result
-        .map(|pick| (pick, origin.get()))
-        .map_err(|_| "Allow Accessibility for Carry to handle Tab".into())
+    result.map_err(|_| "Allow Accessibility for Carry to handle Tab".into())
 }

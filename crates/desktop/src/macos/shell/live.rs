@@ -6,9 +6,9 @@ use super::{
         island::Shared,
         keyframes::WindowShots,
         numbers::Numbers,
-        offer::{Kind, adapter, bundle, for_field, retained, shown as ghosts},
+        offer::{Kind, adapter, bundle, drawn, for_field, retained},
         text::Accessibility,
-        ui::{self, Area, Offer, Pick},
+        ui::{self, Area, Pick},
     },
     Watch,
     sight::Screen,
@@ -17,7 +17,7 @@ use super::{
     wake,
 };
 use carry_agent::{
-    Change, OfferExit, Receipt,
+    OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Situation, Staged},
     memory::Memory,
     request::{Focus, Said, answers, commands, parse},
@@ -27,7 +27,6 @@ use carry_agent::{
 use carry_desktop::{
     island::{Asked, Miss, Turn, answer, clarify, forgotten, recalls, remembered, remembers},
     locate::Locator,
-    marker::last_marker,
     preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, progress},
     sight::{Glance, SETTING, Sight},
@@ -724,7 +723,7 @@ impl Live {
         };
         println!("{}", receipt.title);
         self.ended(true, Some(&receipt), mtm);
-        shown.settle(receipt.verified, ui::AfterTab::Stay, mtm);
+        shown.settle(receipt.verified, mtm);
         if let Err(error) = trace.export_if_configured().await {
             eprintln!("{error}");
         }
@@ -743,18 +742,6 @@ fn talk_focus(field: Option<&FocusedField>) -> Option<Focus> {
             None
         }
     }
-}
-
-fn drawn(changes: &[Change], placed: &[Vec<Option<Area>>], mtm: MainThreadMarker) -> Option<Offer> {
-    if changes.len() != placed.len() {
-        return None;
-    }
-    let mut shown = Vec::new();
-    for (change, areas) in changes.iter().zip(placed) {
-        shown.extend(ghosts(change, areas, mtm)?.0);
-    }
-    let active = last_marker(placed.iter().flatten().flatten().copied())?;
-    Offer::new(shown, active, mtm)
 }
 
 impl Watch for Live {
@@ -909,6 +896,10 @@ impl Watch for Live {
         if self.question.take().is_some() {
             println!("Question dismissed");
         }
+    }
+
+    fn occupied(&self) -> bool {
+        self.asking || self.prepared || self.question.is_some() || self.operating.is_some()
     }
 
     fn asking(&self) -> bool {
@@ -1072,7 +1063,7 @@ impl Watch for Live {
                 }
                 self.saved();
                 self.ended(explicit, Some(&receipt), mtm);
-                shown.settle(receipt.verified, ui::AfterTab::Follow, mtm);
+                shown.settle(receipt.verified, mtm);
                 (
                     Some(Settled {
                         offer: summary,

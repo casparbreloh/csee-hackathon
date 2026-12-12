@@ -45,6 +45,7 @@ pub(in crate::macos) fn watch(key: TalkKey, wake: fn()) -> Result<()> {
             CGEventType::ScrollWheel,
         ],
         move |_, kind, event| {
+            super::super::completion::observe(kind, event);
             let code = || event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
             if matches!(kind, CGEventType::KeyUp) && code() == i64::from(KeyCode::TAB) {
                 TAB_UPS.fetch_add(1, Ordering::SeqCst);

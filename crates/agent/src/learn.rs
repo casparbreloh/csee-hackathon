@@ -10,6 +10,10 @@ use std::{
     path::Path,
 };
 
+mod completion;
+
+pub use completion::{TableCompletion, TableEvidence, complete_table};
+
 const MIN_EXAMPLES: usize = 2;
 const MAX_EXAMPLES: usize = 16;
 const FACT: &str = "routine";

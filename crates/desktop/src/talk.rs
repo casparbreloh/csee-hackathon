@@ -232,14 +232,15 @@ fn transcribe<S: Speech>(speech: &mut S) -> Result<Transcript, S::Error> {
     Ok(heard.map_or(Transcript::Silence, Transcript::Heard))
 }
 
-fn cell(name: &str) -> Option<(usize, usize)> {
+pub(crate) fn cell(name: &str) -> Option<(usize, usize)> {
     let letters = name.chars().take_while(char::is_ascii_uppercase).count();
     let (column, row) = name.split_at(letters);
     if letters == 0 || row.is_empty() || !row.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
     let column = column.chars().try_fold(0usize, |at, c| {
-        Some(at * 26 + (c as usize - 'A' as usize + 1))
+        at.checked_mul(26)?
+            .checked_add(c as usize - 'A' as usize + 1)
     })?;
     Some((column - 1, row.parse::<usize>().ok()?.checked_sub(1)?))
 }

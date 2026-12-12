@@ -415,7 +415,7 @@ pub(super) fn offer(ready: Ready, mtm: MainThreadMarker) -> Result<Answer> {
     match shown.hold(&app, false, mtm)? {
         ui::Pick::Primary => {
             let recent = accept(&ready)?;
-            shown.settle(recent.verified, ui::AfterTab::Stay, mtm);
+            shown.settle(recent.verified, mtm);
             Ok(Answer::Applied(recent))
         }
         ui::Pick::Dismissed => {

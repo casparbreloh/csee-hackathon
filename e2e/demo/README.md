@@ -71,13 +71,23 @@ DEMO_PACE=1.2 e2e/demo.sh record        # A, C and one conflict, with a cropped 
 
 ## Run it on a Mac
 
-Generate the kit, then open it the way the demo does:
+From a clone with Python 3, Rust via rustup, Xcode Command Line Tools and Numbers, run one command.
 
 ```sh
-python3 e2e/demo/generate.py
-open -b com.apple.Numbers "$HOME/CarryWork/demo/Purchase requests.csv"   # rename the table to "Purchase requests"
-open "$HOME/CarryWork/demo/Intake"                                        # list view
-CARRY_FILE_ROOT=$HOME/CarryWork/demo cargo run --locked -p carry-desktop -- --shell --live e2e/demo/live/demo.json
+python3 -B e2e/demo/run.py
 ```
 
-Then do the prefix by hand. In Numbers, select P-241's ID, then type `New vendor` and `Standard` into Category and Size. Select the ID again, then `P-241.txt` in the `Intake` window, and switch back to Numbers. The ghost shows `Vendor review`, `Sam` and `Vendor review`, and Tab also files the request. Numbers must be at 125% zoom and unscrolled. The open rows are on top so they stay visible. Run `generate.py` again to reset.
+This starts the [combined live shell](live/combined.json) with purchase routing, inventory recount and chat. Each run gets a new temporary Desk, an Inventory folder and separate memory. Keep the terminal open. Stop with Ctrl+C or **Quit Carry**. The first build downloads dependencies. The command leaves the sample files available for inspection.
+
+- Without an exported `OPENAI_API_KEY`, try the local workflows and grammar commands. A key in a project file alone does not switch on autocomplete in this launcher.
+- Export `OPENAI_API_KEY` before launch to enable AI chat and activity autocomplete. Eligible foreground text and examples can go to the model. Use fictional data. To share the front window with context questions, also set `CARRY_CHAT_SCREEN=1` and grant Screen Recording.
+- In **Permissions…** check Accessibility for the launcher, Input Monitoring for the shortcut and Automation for Numbers and Finder. Restart after granting Accessibility. **Chat with Carry…** opens typed chat without a microphone.
+
+In Finder, press **⇧⌘G** and paste the printed Desk path. Open **Purchase requests.csv** in Numbers. Name the table **Purchase requests**, leave the first rows visible at 125% zoom and open **Intake** in Finder list view.
+
+1. Enter **New vendor** in D9 and **Standard** in E9. Select A9 (P-241), wait two seconds, then select **P-241.txt** in Intake within 60 seconds. Return to Numbers.
+2. Wait for the full handoff offer. One **Tab** fills F9:H9 with **Vendor review**, **Sam** and **Vendor review** and moves the file into **Vendor review**. Check both the row and folder.
+3. Repeat with P-248 on row 2 using **Renewal** and **Standard**. Use **Esc**. The cells should remain blank and the file should stay in Intake.
+4. Try P-246 on row 4 with **Software** and **Large**. No matching workflow history exists. For a strict silence test run without a key so independent typing suggestions are off.
+
+The sibling Inventory folder contains [recount fixtures](../scenarios/inventory-recount.md). For an offline setup check, `python3 -B e2e/demo/run.py --dry-run` prepares the fictional files and prints the command without launching Carry. Run the launcher checks with `python3 -B e2e/demo/test_run.py`.

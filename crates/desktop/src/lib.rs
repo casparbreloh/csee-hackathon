@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod actuate;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod background;

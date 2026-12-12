@@ -4,6 +4,18 @@ These scripts drive the real `carry-desktop` app with real mouse and key events,
 
 For longer, manual operator sessions that go beyond current automation, see the [scenario library](scenarios/README.md).
 
+## Activity autocomplete
+
+The browser checks use temporary profiles and a local model fixture. Install the inspector's Playwright dependencies and Chromium, put `agent-browser` on PATH and point `AGENT_BROWSER_EXECUTABLE_PATH` at Chromium.
+
+```sh
+cargo build --locked -p carry-desktop
+node --test e2e/activity-inline.mjs
+python3 -B e2e/activity-inline.py
+```
+
+On a dedicated Mac, use the [activity commands](../README.md#activity-autocomplete) with fictional data. Dismiss once and verify the document stays unchanged. Type a fresh prefix, accept once and verify the saved text and final caret. Also switch documents before Tab, and check that neither document receives a stale edit. In Numbers, check each previewed cell and an adjacent untouched cell.
+
 ## Prerequisites
 
 - macOS with Numbers (Creator Studio). The scripts address it as `application id "com.apple.Numbers"` because a Mac may have two Numbers apps.

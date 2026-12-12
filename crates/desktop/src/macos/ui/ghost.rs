@@ -1,11 +1,14 @@
-use super::draw::{displays, frame, hex, overlay, text_field};
-use carry_agent::{Cell, Field};
-use carry_desktop::marker::{INSET, Placed, Rect, SINGLE_LINE, Spot, lines, place};
+use super::draw::{displays, frame, hex, overlay, screen_height, text_field, width};
+use carry_agent::{Cell, Change, Field};
+use carry_desktop::{
+    marker::{INSET, Placed, Rect, SINGLE_LINE, Spot, TAB_LABEL, fits_inline, lines, place},
+    preview,
+};
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
-use objc2_app_kit::{NSColor, NSFont, NSPanel, NSTextField, NSView};
+use objc2_app_kit::{NSColor, NSFont, NSPanel, NSScreen, NSTextField, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-const GHOST: u32 = 0x9aa0b2;
+const GHOST: u32 = 0x80829c;
 const GUESS: u32 = 0xe08a00;
 const FILE_FONT: f64 = 13.;
 const BODY_FONT: f64 = 13.;
@@ -15,19 +18,17 @@ const LABEL_INSET: f64 = 2.;
 pub(crate) struct Ghost {
     pub(crate) panel: Retained<NSPanel>,
     pub(crate) at: Placed,
-    pub(crate) follow: bool,
 }
 
 impl Ghost {
     fn new(
         panel: Retained<NSPanel>,
-        follow: bool,
         spot: Spot,
         line: Rect,
         mtm: MainThreadMarker,
     ) -> Option<Self> {
         let at = place(spot, line, &displays(mtm))?;
-        Some(Self { panel, at, follow })
+        Some(Self { panel, at })
     }
 }
 
@@ -58,6 +59,47 @@ fn fitted(
     })
 }
 
+pub(crate) fn workflow(changes: &[Change], mtm: MainThreadMarker) -> Option<Ghost> {
+    let safe = NSScreen::mainScreen(mtm)?.visibleFrame();
+    let visible = Rect {
+        x: safe.origin.x,
+        y: safe.origin.y,
+        width: safe.size.width,
+        height: safe.size.height,
+    }
+    .flipped(screen_height(mtm));
+    let font = NSFont::systemFontOfSize_weight(BODY_FONT, 0.12);
+    let key = NSFont::systemFontOfSize_weight(13., 0.42);
+    let key_width = width(TAB_LABEL, &key, mtm) + 14.;
+    let probe = text_field("", &font, mtm);
+    let card = preview::workflow(changes, visible, key_width, |line| {
+        probe.setStringValue(&NSString::from_str(line));
+        (measured(&probe), probe.frame().size.height)
+    })?;
+    let area = card.frame;
+    let last = card.rows.last()?.0;
+    let panel = overlay(frame(area.x, area.y, area.width, area.height, mtm), mtm);
+    panel.setHasShadow(true);
+    let view = panel.contentView()?;
+    let layer = view.layer()?;
+    layer.setCornerRadius(16.);
+    layer.setBackgroundColor(Some(&hex(0x1d1d25).CGColor()));
+    layer.setBorderColor(Some(&hex(0x41414b).CGColor()));
+    layer.setBorderWidth(0.75);
+    let ink = hex(0xf5f5fc);
+    for (row, line) in card.rows {
+        let label = text_field(&line, &font, mtm);
+        label.setTextColor(Some(&ink));
+        if measured(&label) != row.width || label.frame().size.height > row.height {
+            return None;
+        }
+        let y = area.height - (row.y - area.y) - row.height;
+        centre(&label, row.x - area.x, y, row.height);
+        view.addSubview(&label);
+    }
+    Ghost::new(panel, Spot::Field, last, mtm)
+}
+
 pub(crate) fn cell(area: &Rect, cell: &Cell, mtm: MainThreadMarker) -> Option<Ghost> {
     let room = area.room(&displays(mtm))?;
     let size = (area.height * 0.34).clamp(11., 24.);
@@ -86,10 +128,12 @@ pub(crate) fn cell(area: &Rect, cell: &Cell, mtm: MainThreadMarker) -> Option<Gh
         .guessed
         .then(|| text_field("?", &NSFont::boldSystemFontOfSize(size * 0.8), mtm));
     let mark = guess.as_ref().map_or(0., |label| measured(label) + 2.);
-    let value = fitted(&cell.value, room.width - mark, 1, &font, mtm).pop()?;
-    let ink = text_field(&value, &font, mtm);
+    let ink = text_field(&cell.value, &font, mtm);
     ink.setTextColor(Some(&hex(GHOST)));
     let shown = measured(&ink);
+    if !fits_inline(&cell.value, shown, room.width - mark) {
+        return None;
+    }
     centre(&ink, INSET - 1., 0., height);
     view.addSubview(&ink);
     if let Some(guess) = guess {
@@ -99,7 +143,6 @@ pub(crate) fn cell(area: &Rect, cell: &Cell, mtm: MainThreadMarker) -> Option<Gh
     }
     Ghost::new(
         panel,
-        true,
         Spot::Cell,
         Rect {
             width: shown + mark,
@@ -110,12 +153,38 @@ pub(crate) fn cell(area: &Rect, cell: &Cell, mtm: MainThreadMarker) -> Option<Gh
 }
 
 pub(crate) fn text(area: &Rect, field: &Field, mtm: MainThreadMarker) -> Option<Ghost> {
+    field_text(area, &field.value, false, None, mtm)
+}
+
+pub(crate) fn suffix(
+    area: &Rect,
+    value: &str,
+    typography: Option<(super::super::text::caret::Typeface, char)>,
+    mtm: MainThreadMarker,
+) -> Option<Ghost> {
+    let font = typography.and_then(|(face, last)| {
+        let name = NSString::from_str(&face.name);
+        let base = NSFont::fontWithName_size(&name, face.points)?;
+        let width = measured(&text_field(&last.to_string(), &base, mtm));
+        let size = face.size(width, area.height)?;
+        NSFont::fontWithName_size(&name, size)
+    });
+    field_text(area, value, true, font, mtm)
+}
+
+fn field_text(
+    area: &Rect,
+    value: &str,
+    exact: bool,
+    editor_font: Option<Retained<NSFont>>,
+    mtm: MainThreadMarker,
+) -> Option<Ghost> {
     let room = area.room(&displays(mtm))?;
     let panel = overlay(frame(area.x, area.y, area.width, room.height, mtm), mtm);
     let view = panel.contentView()?;
     let spot = Spot::text(area);
     let single = spot == Spot::Field;
-    if single {
+    if single && !exact {
         let inner = (room.height - 2. * BACKING).max(1.);
         let backing = NSView::initWithFrame(
             NSView::alloc(mtm),
@@ -130,12 +199,14 @@ pub(crate) fn text(area: &Rect, field: &Field, mtm: MainThreadMarker) -> Option<
         layer.setCornerRadius(inner / 2.);
         view.addSubview(&backing);
     }
-    let size = if single {
+    let size = if exact {
+        (area.height * 0.90).clamp(11., 24.)
+    } else if single {
         (area.height * 0.55).clamp(11., 16.)
     } else {
         BODY_FONT
     };
-    let font = NSFont::systemFontOfSize(size);
+    let font = editor_font.unwrap_or_else(|| NSFont::systemFontOfSize(size));
     let (top, height, rows) = if single {
         (0., room.height, 1)
     } else {
@@ -144,7 +215,10 @@ pub(crate) fn text(area: &Rect, field: &Field, mtm: MainThreadMarker) -> Option<
         let height = probe.frame().size.height.max(1.);
         (BACKING, height, ((room.height - BACKING) / height) as usize)
     };
-    let values = fitted(&field.value, room.width, rows, &font, mtm);
+    let values = fitted(value, room.width, rows, &font, mtm);
+    if exact && (!single || values.as_slice() != [value]) {
+        return None;
+    }
     let mut last = None;
     for (row, value) in values.iter().enumerate() {
         let label = text_field(value, &font, mtm);
@@ -160,7 +234,7 @@ pub(crate) fn text(area: &Rect, field: &Field, mtm: MainThreadMarker) -> Option<
             height,
         });
     }
-    Ghost::new(panel, true, spot, last?, mtm)
+    Ghost::new(panel, spot, last?, mtm)
 }
 
 pub(crate) fn file(area: &Rect, name: &str, to: &str, mtm: MainThreadMarker) -> Option<Ghost> {
@@ -199,7 +273,6 @@ pub(crate) fn file(area: &Rect, name: &str, to: &str, mtm: MainThreadMarker) -> 
     panel.contentView()?.addSubview(&ink);
     Ghost::new(
         panel,
-        area.height < SINGLE_LINE,
         Spot::File,
         Rect {
             width: shown,

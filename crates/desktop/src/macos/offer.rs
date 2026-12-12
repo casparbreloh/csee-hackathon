@@ -9,7 +9,7 @@ use carry_agent::{
     Adapter, Change, OfferExit, Plan, Proposal, Step, Target, Trace, receipt, text::Text,
 };
 use carry_desktop::{
-    marker::active_marker,
+    marker::{active_marker, last_marker},
     preview::{Targets, items},
     talk::form::FocusedField,
 };
@@ -182,6 +182,25 @@ pub(super) fn shown(
     Some((ghosts, active))
 }
 
+pub(super) fn drawn(
+    changes: &[Change],
+    placed: &[Vec<Option<Area>>],
+    mtm: MainThreadMarker,
+) -> Option<Offer> {
+    if changes.len() > 1 && placed.len() == 1 {
+        return Offer::new(vec![ui::workflow(changes, mtm)?], 0, mtm);
+    }
+    if changes.len() != placed.len() {
+        return None;
+    }
+    let mut layers = Vec::new();
+    for (change, areas) in changes.iter().zip(placed) {
+        layers.extend(shown(change, areas, mtm)?.0);
+    }
+    let active = last_marker(placed.iter().flatten().flatten().copied())?;
+    Offer::new(layers, active, mtm)
+}
+
 pub(super) fn retained(
     mut targets: Targets<Box<dyn Kind>>,
 ) -> impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = Box<dyn Error>>>> {
@@ -343,7 +362,7 @@ impl Staged {
                 }
                 let receipt = receipt(&changes, &applied);
                 println!("{}", receipt.title);
-                offer.settle(receipt.verified, ui::AfterTab::Follow, mtm);
+                offer.settle(receipt.verified, mtm);
                 settled = Some(Settled {
                     offer: format!("{} · {}", change.app, change.summary),
                     receipt,
