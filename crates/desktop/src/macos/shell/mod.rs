@@ -9,11 +9,11 @@ mod wake;
 
 use super::{
     Result, Settled,
-    island::{self, Front, Input, Pressed, Shared},
+    island::{self, Front, Input, Pressed, Shared, open_pane},
     ui,
 };
 use carry_desktop::{
-    island::View,
+    island::{Entry, Pane, View},
     marker::Colour,
     shell::{Background, Recent, Shell, Status, Wake, Wakes},
 };
@@ -65,6 +65,7 @@ pub(super) trait Watch {
     }
 
     fn forget(&mut self, _index: Option<usize>) {}
+    fn recheck(&mut self) {}
 }
 
 fn island_woke() {
@@ -137,6 +138,19 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
                 let on = shown.overlay.is_none();
                 shown.draw(on, mtm);
             }
+            Input::Open => {
+                shown.island.enter(Entry::Click);
+                shown.show(mtm);
+            }
+            Input::Clear => {
+                shown.island.clear();
+                println!("Chat cleared");
+                shown.show(mtm);
+            }
+            Input::Settings(pane) => {
+                println!("Open Settings · {pane:?}");
+                open_pane(pane);
+            }
             Input::Escape => {
                 let open =
                     shown.island.chatting() || matches!(shown.island.view(), View::Question { .. });
@@ -179,8 +193,11 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             }
             shown.show(mtm);
         }
-        let drawing = front.borrow().overlay.is_some();
-        if let Some(status) = bar.render(&shell, drawing, source.remembered(), now, mtm) {
+        let (drawing, hint) = {
+            let shown = front.borrow();
+            (shown.overlay.is_some(), shown.island.hint())
+        };
+        if let Some(status) = bar.render(&shell, drawing, &hint, source.remembered(), now, mtm) {
             println!("Status: {}", status::word(status));
         }
         if !placed
@@ -257,6 +274,13 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
                     let on = shown.overlay.is_none();
                     shown.draw(on, mtm);
                 }
+                target::Action::Chat => {
+                    println!("Chat: from the menu");
+                    let mut shown = front.borrow_mut();
+                    shown.island.enter(Entry::Menu);
+                    shown.show(mtm);
+                }
+                target::Action::Allow => open_pane(Pane::InputMonitoring),
                 target::Action::Colour(index) => {
                     if let Some(&colour) = Colour::ALL.get(index) {
                         ui::set_cursor_colour(colour);
@@ -335,7 +359,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
         }
         if jobs.due() && shell.may_offer(now) {
             shell.offering(true);
-            bar.render(&shell, drawing, source.remembered(), Instant::now(), mtm);
+            bar.render(&shell, drawing, &hint, source.remembered(), Instant::now(), mtm);
             let offered = jobs.offer(mtm);
             shell.offering(false);
             match offered {
@@ -355,6 +379,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
         }
         if now.duration_since(checked) >= RECHECK {
             checked = now;
+            source.recheck();
             shell.permit(permissions::trusted());
             if window.visible() {
                 window.refresh(mtm);
@@ -378,7 +403,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             continue;
         };
         shell.offering(true);
-        bar.render(&shell, drawing, source.remembered(), Instant::now(), mtm);
+        bar.render(&shell, drawing, &hint, source.remembered(), Instant::now(), mtm);
         println!("Status: {}", status::word(Status::Offering));
         let result = source.offer(due, mtm).await;
         shell.offering(false);

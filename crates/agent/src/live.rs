@@ -562,6 +562,7 @@ pub struct Decided {
     key: Key,
     prepared: Option<Bound>,
     trace: Option<Trace>,
+    reply: Option<String>,
 }
 
 struct Warm {
@@ -797,6 +798,7 @@ pub struct Coordinator {
     session: Option<String>,
     echoes: Vec<Echo>,
     memory: Memory,
+    replied: Option<String>,
 }
 
 pub(crate) fn revision(value: &impl Hash) -> u64 {
@@ -1103,6 +1105,10 @@ impl Coordinator {
             .or_else(|| self.warm.as_ref().map(|warm| warm.context.source.anchor()))
     }
 
+    pub fn reply(&mut self) -> Option<String> {
+        self.replied.take()
+    }
+
     pub fn prepared(&self) -> bool {
         self.warm.is_some()
     }
@@ -1201,6 +1207,7 @@ impl Coordinator {
 
     pub async fn decide(ready: Ready, model: Option<Matcher<'_>>) -> Decided {
         let Ready { context, key, work } = ready;
+        let mut reply = None;
         let (result, trace) = match work {
             Work::Prepared(warm) => {
                 let (prepared, trace) = *warm;
@@ -1211,6 +1218,10 @@ impl Coordinator {
                 let (intent, trace) = request::hear(&request, &reads, model).await;
                 let bound = match intent {
                     Intent::Remember { rule } => Some(Bound::Rule(Box::new(rule))),
+                    Intent::Reply { text } => {
+                        reply = Some(text);
+                        None
+                    }
                     intent => request::changes(&request.focus, &intent).map(Bound::Request),
                 };
                 (Ok(bound), trace)
@@ -1236,6 +1247,7 @@ impl Coordinator {
             key,
             trace: result.is_ok().then_some(trace),
             prepared: result.ok().flatten(),
+            reply,
         }
     }
 
@@ -1261,7 +1273,11 @@ impl Coordinator {
             key,
             prepared,
             trace,
+            reply,
         } = decided;
+        if context.generation == self.generation {
+            self.replied = reply;
+        }
         let now_ms = sync(self);
         let mut trace = trace?;
         let Some(prepared) = prepared else {
