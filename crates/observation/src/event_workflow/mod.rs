@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io,
 };
 
@@ -63,10 +63,13 @@ impl TriggerCandidate {
     }
 }
 
+const INTERLEAVED_LIMIT: usize = 32;
+
 pub struct WorkflowEngine {
     workflow: Workflow,
     stream: Stream,
     pending: Option<Binding>,
+    interleaved: VecDeque<ItemBinding>,
     decisions: DecisionMode,
 }
 
@@ -119,6 +122,12 @@ struct Binding {
     gate: usize,
 }
 
+struct ItemBinding {
+    id: String,
+    fact: NamedSignal,
+    expires_at_ms: u64,
+}
+
 pub(crate) enum Check {
     Ignored,
     Progressed,
@@ -157,7 +166,10 @@ pub(crate) enum Transition<'a> {
         event: &'a str,
         matching: bool,
     },
-    Candidate(&'a TriggerCandidate),
+    Candidate {
+        candidate: &'a TriggerCandidate,
+        bind_fact: Option<&'a NamedSignal>,
+    },
 }
 
 impl WorkflowEngine {
@@ -166,6 +178,7 @@ impl WorkflowEngine {
             workflow,
             stream: Stream::default(),
             pending: None,
+            interleaved: VecDeque::new(),
             decisions: DecisionMode::Disabled,
         }
     }
@@ -206,6 +219,9 @@ impl WorkflowEngine {
         }
         if !advance.accept {
             return Ok(None);
+        }
+        if self.workflow.interleaved {
+            return Ok(self.ingest_interleaved(frame, progress));
         }
         if let Some(binding) = self.expire_at(event.observed_at_ms) {
             progress(Transition::Expired(&binding.event_id));
@@ -285,7 +301,10 @@ impl WorkflowEngine {
             let matching = gate.is_none();
             match self.push(event, name, *value) {
                 Check::Triggered(candidate) => {
-                    progress(Transition::Candidate(&candidate));
+                    progress(Transition::Candidate {
+                        candidate: &candidate,
+                        bind_fact: None,
+                    });
                     return Ok(Some(candidate));
                 }
                 Check::Progressed => {
@@ -309,7 +328,89 @@ impl WorkflowEngine {
         Ok(None)
     }
 
+    fn ingest_interleaved(
+        &mut self,
+        frame: &SignalFrame,
+        mut progress: impl FnMut(Transition<'_>),
+    ) -> Option<TriggerCandidate> {
+        let event = &frame.event;
+        let mut expired = None;
+        self.interleaved.retain(|binding| {
+            let keep = (binding.fact.observed_at_ms..=binding.expires_at_ms)
+                .contains(&event.observed_at_ms);
+            if !keep {
+                expired = Some(binding.fact.observation_id.clone());
+            }
+            keep
+        });
+        if self.interleaved.is_empty()
+            && let Some(expired) = expired
+        {
+            progress(Transition::Expired(&expired));
+        }
+        if let Some(fact) = frame
+            .signals
+            .iter()
+            .find(|signal| signal.name == self.workflow.bind_signal)
+        {
+            let Some(SignalValue::Text(id)) = fact
+                .value
+                .as_ref()
+                .filter(|value| matches!(value, SignalValue::Text(id) if !id.trim().is_empty()))
+            else {
+                self.interleaved.clear();
+                progress(Transition::Reset);
+                return None;
+            };
+            self.interleaved.retain(|binding| &binding.id != id);
+            if self.interleaved.len() == INTERLEAVED_LIMIT {
+                self.interleaved.pop_front();
+            }
+            self.interleaved.push_back(ItemBinding {
+                id: id.clone(),
+                fact: fact.clone(),
+                expires_at_ms: self.deadline(event.observed_at_ms),
+            });
+            progress(Transition::Bound {
+                event: &event.event_id,
+                waiting: &self.workflow.match_signal,
+            });
+        }
+        let matching = frame
+            .signals
+            .iter()
+            .find(|signal| signal.name == self.workflow.match_signal)?;
+        let index = self.interleaved.iter().position(|binding| {
+            binding.fact.observation_id != event.event_id
+                && matches!(&matching.value, Some(SignalValue::Text(id)) if *id == binding.id)
+        });
+        let Some(binding) = index.and_then(|index| self.interleaved.remove(index)) else {
+            if !self.interleaved.is_empty() {
+                progress(Transition::Mismatch {
+                    signal: &matching.name,
+                    event: &event.event_id,
+                    matching: true,
+                });
+            }
+            return None;
+        };
+        let candidate = self.candidate(
+            event,
+            binding.id,
+            binding.fact.observation_id.clone(),
+            binding.expires_at_ms,
+        );
+        progress(Transition::Candidate {
+            candidate: &candidate,
+            bind_fact: Some(&binding.fact),
+        });
+        Some(candidate)
+    }
+
     pub(crate) fn awaiting(&self) -> Option<&str> {
+        if !self.interleaved.is_empty() {
+            return Some(&self.workflow.match_signal);
+        }
         self.pending
             .as_ref()
             .map(|binding| self.expected_signal(binding.gate))
@@ -354,9 +455,13 @@ impl WorkflowEngine {
         self.pending = checkpoint.request.map(|item| self.bind(item));
     }
 
+    fn deadline(&self, at_ms: u64) -> u64 {
+        at_ms.saturating_add(self.workflow.window_ms.get())
+    }
+
     fn bind(&self, item: BoundItem) -> Binding {
         Binding {
-            expires_at_ms: item.at_ms.saturating_add(self.workflow.window_ms.get()),
+            expires_at_ms: self.deadline(item.at_ms),
             item,
             gate: 0,
         }
@@ -401,6 +506,7 @@ impl WorkflowEngine {
 
     pub(crate) fn clear_binding(&mut self) {
         self.pending = None;
+        self.interleaved.clear();
     }
 
     pub(crate) fn binding(&self) -> Option<&BoundItem> {
@@ -471,13 +577,28 @@ impl WorkflowEngine {
             return Check::Mismatch;
         }
         let binding = self.pending.take().unwrap();
-        Check::Triggered(TriggerCandidate {
+        Check::Triggered(self.candidate(
+            event,
+            binding.item.id,
+            binding.item.event_id,
+            binding.expires_at_ms,
+        ))
+    }
+
+    fn candidate(
+        &self,
+        event: &EventStamp,
+        request_id: String,
+        bind_event_id: String,
+        expires_at_ms: u64,
+    ) -> TriggerCandidate {
+        TriggerCandidate {
             schema_version: 1,
             workflow_id: self.workflow.id.clone(),
             workflow_version: self.workflow.version,
-            request_id: binding.item.id,
-            evidence_event_ids: [binding.item.event_id, event.event_id.clone()],
-            expires_at_ms: binding.expires_at_ms,
-        })
+            request_id,
+            evidence_event_ids: [bind_event_id, event.event_id.clone()],
+            expires_at_ms,
+        }
     }
 }

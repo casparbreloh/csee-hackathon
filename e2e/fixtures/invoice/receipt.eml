@@ -1,0 +1,11 @@
+From: Receiving Desk <receiving@example.invalid>
+To: Carry Demo <demo@example.invalid>
+Subject: Carry Invoice PO-041 receiving slip
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+Receiving slip for PO-041
+Cumulative quantity received:
+8
+
+The remaining two cartons have not arrived.

@@ -1,7 +1,11 @@
-use serde_json::{Value, json};
-use std::process::{Command, Output};
+#[path = "support/command.rs"]
+mod command;
 
-const CASES: &str = include_str!("../evals/focus.jsonl");
+use command::isolated_command;
+use serde_json::{Value, json};
+use std::process::Output;
+
+const CASES: &str = include_str!("../../../evals/focus.jsonl");
 
 fn run(input: &str, args: &[&str]) -> Output {
     invoke(input, args, &[("LANGFUSE_BASE_URL", "private-setting")])
@@ -11,8 +15,7 @@ fn invoke(input: &str, args: &[&str], settings: &[(&str, &str)]) -> Output {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("private.jsonl");
     std::fs::write(&path, input).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_eval"))
-        .env_clear()
+    let result = isolated_command(env!("CARGO_BIN_EXE_eval"))
         .envs(settings.iter().copied())
         .current_dir(dir.path())
         .args(args)

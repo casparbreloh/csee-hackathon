@@ -2,6 +2,8 @@
 
 These scripts drive the real `carry-desktop` app with real mouse and key events, record the screen, and verify the result. They read Numbers and the filesystem directly, so the result does not depend on Carry's own report.
 
+For longer, manual operator sessions that go beyond current automation, see the [scenario library](scenarios/README.md).
+
 ## Prerequisites
 
 - macOS with Numbers (Creator Studio). The scripts address it as `application id "com.apple.Numbers"` because a Mac may have two Numbers apps.
@@ -132,7 +134,7 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 
 ## What `demo` proves
 
-`e2e/demo.sh` runs the [demo kit](demo/README.md): 48 fictional purchase requests with one shared prefix and five branches, in Numbers and Finder. The prefix is typed with real key events. Selections are made with AppleScript.
+`e2e/demo.sh` runs the [demo kit](demo/README.md): 48 fictional purchase requests with one shared prefix and five branches, in Numbers and Finder. The harness types Category and Size with real key events, selects rows with AppleScript and types the request ID in Finder to select the file.
 
 | Step | Proves |
 | --- | --- |
@@ -140,6 +142,20 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | branches A to E | After the row and then the file are selected, the offer in Numbers writes that branch's Queue, Owner and Folder and moves the file to its folder. It changes nothing by itself. Tab verifies both changes, and Numbers and the folder read them back. |
 | Esc | P-248 (branch B) is offered, and Esc writes nothing |
 | conflicts | Software + Large and New vendor + Large get no offer, and nothing is written. Carry doesn't ask in the island yet. |
+
+## What `memory` proves
+
+`e2e/memory.sh` starts the live shell with a learn-only config written into the run folder and a fresh `CARRY_MEMORY` there. (`lib.sh` gives every script its own memory file, so no run sees another's rules; set `E2E_MEMORY` to override.) The data is the fictional `Lantern requests` table, L-500 to L-507, and `L-601.txt` to `L-603.txt` in `Intake` under a fresh `CARRY_FILE_ROOT`. Speech goes through `CARRY_SPEECH_TRANSCRIPT`; typed requests use the island chat.
+
+| Step | Proves |
+| --- | --- |
+| (a) correct | Two Queue cells typed as `Vendor review`. Return lands on the Renewal row L-504, and the learned routine suggests Vendor review. Holding Tab with "no, Purchasing" corrects it. Nothing is written or remembered before Tab. Tab verifies, the log shows `Memory: remembered Category Renewal → Queue Purchasing · Correct`, and the file holds the rule. The Renewal row L-502 is then offered Purchasing from memory. Tab writes it and counts one use. |
+| (b) restart | Quit and start again with the same file: `Memory: 1 rules`, and the Renewal row L-505 is offered Purchasing. Tab writes it. |
+| (c) remember | With a New vendor row selected, typed "remember: new vendors go to Vendor review" shows `Remember this rule` and the rule in the island. Nothing is stored before Tab. Tab stores it, the island says `✓ Carry remembers`, and no cell changes. The New vendor row L-507 is then offered Vendor review. Esc writes nothing. |
+| (d) forget | "what do you remember?" lists both rules and `Forget all` in the island. The menu's **Carry remembers** submenu lists both with ✕. ✕ on the New vendor rule removes it from the file, and the New vendor row L-506 gets no offer. |
+| (e) files | `L-601.txt` and `L-602.txt` selected in Finder, typed "move these to Vendor review": two file moves, the island answers `Move 2 files to Vendor review`, and nothing moves before Tab. Tab verifies both. The read-back finds both in Vendor review with their content, and the unselected `L-603.txt` still in Intake. |
+
+Screenshots: `island-remember.png`, `island-remembered.png`, `island-remembers.png`, `menu-remembers.png`, `island-files-answer.png`, `files-before.png`, `files-after.png` and `files-vendor-review.png`, each cropped to the island, the menu or the Finder window.
 
 ## What `suggest` proves
 
@@ -151,6 +167,22 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | `cells-esc`, `text-esc` | Esc dismisses the marker. The app is unchanged and no step ran |
 | `cells-stale`, `text-stale` | The routine file changes after the marker appears. Tab reports `Something changed. Nothing was done.` The app is unchanged and no step ran |
 | `cells-edited` | O-311's Status changes in Numbers after the marker appears, while the routine stays the same. The adapter's precheck reports `ContextChanged`, and the user's value remains |
+
+## Run INV-01 on a Mac or VM
+
+```sh
+e2e/invoice-exception.sh tab
+e2e/invoice-exception.sh esc
+e2e/invoice-exception.sh stale
+e2e/invoice-exception.sh corrected
+e2e/invoice-exception.sh corrected --auto-key
+```
+
+- Run from a terminal in a logged-in macOS desktop session, on your Mac or in a VM. **The script closes all open Numbers documents without saving.** Grant the terminal Accessibility and allow the Numbers, Finder and System Events automation prompts. Use an up-to-date `carry-desktop` build.
+- Follow the terminal prompts to copy from local `.eml` files in Mail and paste into Numbers. The script drives the Finder handoff and checks the offer and the independent sheet/file state. In `tab` and `esc`, keep Numbers in front and press the indicated key. `stale` changes the quantity and sends Tab itself; `--auto-key` also sends the final key for `tab` and `esc`, not the earlier Mail/Numbers gestures.
+- `corrected` accepts the first offer, then reveals a corrected slip. Follow the prompts to paste the quantity and receipt revision, then accept the second offer separately. The harness relaunches Carry with the correction routine but keeps the same workbook and files. Readback checks both handoffs and leaves `PO-042` untouched. `--auto-key` sends both Tab presses in this mode.
+- No messages are sent, no screen is recorded, and no model key is needed. `target/e2e/INV-01-*/` contains results, the first `carry.log`, `correction.log` in corrected mode, and disposable fixtures. Existing Langfuse settings can export the interaction, but the script does not check hosted ingestion.
+- See [INV-01](scenarios/invoice-exception.md) for the full journey. Clean-first receipts, wrong-paste provenance, automatic switching to the correction routine, and unattended input are not covered.
 
 ## What `talk` proves
 
@@ -176,7 +208,7 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 
 ## What `island` proves
 
-`e2e/island.sh` starts the live shell with `purchase.json` and drives the [Carry island](../crates/desktop/docs/island.md) with real key and mouse events: `input hold ropt 0.06` taps right ⌥, `input type` and `return` chat, and `input drag X,Y …` draws. Speech goes through `CARRY_SPEECH_TRANSCRIPT`. The data is the fictional purchase table P-100 to P-110. Island screenshots are cropped to the island's logged frame.
+`e2e/island.sh` starts the live shell with `purchase.json` and drives the [Carry island](../crates/desktop/docs/island.md) with real key and mouse events: `input hold ropt 0.06` taps right ⌥, `input type` and `return` chat, and with `E2E_DRAW=1` `input drag X,Y …` draws. Speech goes through `CARRY_SPEECH_TRANSCRIPT`. The data is the fictional purchase table P-100 to P-110. Island screenshots are cropped to the island's logged frame.
 
 | Step | Proves |
 | --- | --- |
@@ -184,5 +216,18 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 | (a) Carry active | Off: `Carry · paused`, and a Finder → Numbers handoff gives no trigger and no offer. A tap still opens the chat without taking the front app. On: the handoff offers again, on the marker only. Esc writes nothing. |
 | (b) chat | P-104 to P-106's Queue selected, "set these to Vendor review": the island answers `Set 3 rows to Vendor review`, three ghosts appear, Numbers stays in front and nothing is written. Tab verifies all three, the island shows done and collapses, and the read-back matches. |
 | (c) question | Supplier to Queue selected for two rows, "set these to Hold": the island asks `Which column gets Hold?`. Key 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |
-| (d) draw | Draw mode maps the table. A dragged ring around P-108 to P-110's Queue marks three cells. "set these to Vendor review" turns the marks into the focus and shows three ghosts. Esc writes nothing. |
-| (e) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows `Didn't catch that`. Esc in the chat sends nothing. Only the accepted chat wrote. |
+| (d) draw hidden | By default the menu has no **Draw mode** and the island never says `Carry · drawing`. With `E2E_DRAW=1` the script sets the `CarryDraw` default and runs the drawing case instead: draw mode maps the table, a dragged ring around P-108 to P-110's Queue marks three cells, "set these to Vendor review" shows three ghosts, and Esc writes nothing. |
+| (e) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows the `not understood` miss. Esc in the chat sends nothing. Only the accepted chat wrote. |
+
+## What `chat` proves
+
+`e2e/chat.sh` starts the live shell with `purchase.json` and drives the [chat in the island](../crates/desktop/docs/island.md#conversation) with real key and mouse events. It clicks the island and its buttons at the frames the app logs (`Island frame:`, `Island button:`). Speech goes through `CARRY_SPEECH_TRANSCRIPT`; the data is the fictional purchase table.
+
+| Step | Proves |
+| --- | --- |
+| (a) menu, reply | **Chat with Carry…** opens the chat. "can you hear me" gets a reply, the history is `you · reply`, focus is back in Numbers and nothing is written. |
+| (b) click, help | A click on the island opens the chat. "help" adds a second reply, which collapses after a few seconds. |
+| (c) request, history | "set these to Vendor review" on three rows: the answer and done become Carry turns, Tab verifies three cells, and the history keeps the last six turns. A click reopens the chat with them. Esc closes it. |
+| (d) inline question | "set these to Hold" on two rows asks `Which column gets Hold?` in the chat. A click on choice 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |
+| (e) misses | "paint it blue" shows the `not understood` miss. Holding right ⌥ with an empty transcript shows the `silence` miss with a Microphone settings button. |
+| (f) Clear | **Clear** empties the history. Only the accepted request wrote. |

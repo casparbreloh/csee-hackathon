@@ -16,6 +16,7 @@ pub struct Workflow {
     pub(crate) version: u32,
     pub(super) bind_signal: String,
     pub(super) window_ms: NonZeroU64,
+    pub(super) interleaved: bool,
     pub(super) gates: Vec<Gate>,
     pub(super) match_signal: String,
     pub(crate) labels: WorkflowLabels,
@@ -62,6 +63,8 @@ struct WorkflowFile {
     schema_version: u32,
     workflow_id: String,
     workflow_version: u32,
+    #[serde(default)]
+    interleaved: bool,
     #[serde(default)]
     labels: WorkflowLabels,
     steps: Vec<Step>,
@@ -133,6 +136,11 @@ impl Workflow {
             }
         }
         let gate_step_count = middle.len();
+        if file.interleaved && gate_step_count != 0 {
+            return Err(invalid(
+                "interleaved workflows cannot have intermediate gates",
+            ));
+        }
         let bind_signal = bind_signal.clone();
         let match_signal = match_signal.clone();
         let mut middle = file.steps.into_iter().skip(3).take(gate_step_count);
@@ -180,6 +188,7 @@ impl Workflow {
             version: file.workflow_version,
             bind_signal,
             window_ms,
+            interleaved: file.interleaved,
             gates,
             match_signal,
             labels: file.labels,
@@ -199,9 +208,13 @@ impl Workflow {
     }
 
     pub(crate) fn require_signals(&self, bind: &str, matching: &str) -> io::Result<()> {
-        if self.bind_signal != bind || self.match_signal != matching || !self.gates.is_empty() {
+        if self.bind_signal != bind
+            || self.match_signal != matching
+            || !self.gates.is_empty()
+            || self.interleaved
+        {
             return Err(invalid(format!(
-                "this observation adapter needs wait signals {bind} then {matching}, without branches; use --signals for named signal frames"
+                "this observation adapter needs wait signals {bind} then {matching}, without gates or interleaving; use --signals for named signal frames"
             )));
         }
         Ok(())

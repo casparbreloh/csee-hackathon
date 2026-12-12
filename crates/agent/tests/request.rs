@@ -317,6 +317,63 @@ fn the_grammar_reads_set_and_no_in_english_and_german() {
     }
 }
 
+#[test]
+fn the_grammar_replies_to_greetings_and_help() {
+    let reply = |text: &str| Said::Reply { text: text.into() };
+    for hello in [
+        "Can you hear me?",
+        "do you hear this, Carry?",
+        "Hello",
+        "hi Carry",
+        "Are you there?",
+    ] {
+        assert_eq!(parse(hello), reply("Yes, I hear you."), "{hello}");
+    }
+    for help in ["help", "What can you do?"] {
+        assert_eq!(
+            parse(help),
+            reply(
+                "Select rows and say \u{201c}set Queue to Vendor review\u{201d}, or \u{201c}no, Purchasing\u{201d} on a suggestion."
+            ),
+            "{help}"
+        );
+    }
+    assert!(matches!(
+        parse("set these to Vendor review"),
+        Said::Set { .. }
+    ));
+    assert_eq!(parse("what is this"), Said::Unclear);
+}
+
+#[tokio::test]
+async fn a_reply_answers_without_an_offer_and_writes_nothing() {
+    let mut office = office();
+    let mut coordinator = Coordinator::default();
+    let offered = said(
+        &mut coordinator,
+        &mut office,
+        "Can you hear me?",
+        selected(),
+        1_000,
+    )
+    .await;
+    assert!(offered.is_none(), "a reply is not an offer");
+    assert_eq!(coordinator.reply().as_deref(), Some("Yes, I hear you."));
+    assert_eq!(coordinator.reply(), None, "a reply is handed out once");
+    assert!(office.log().is_empty());
+
+    let offered = said(
+        &mut coordinator,
+        &mut office,
+        "what was that",
+        selected(),
+        2_000,
+    )
+    .await;
+    assert!(offered.is_none());
+    assert_eq!(coordinator.reply(), None, "unclear speech has no reply");
+}
+
 #[tokio::test]
 async fn do_on_three_selected_rows_ghosts_three_changes_and_writes_nothing() {
     let mut office = office();
@@ -667,6 +724,23 @@ async fn model_answers_are_bound_by_rust() {
         heard(json!({"kind":"do","target":"Category","value":"Renewal"})).await,
         Intent::Do { changes } if changes.len() == 2
     ));
+    assert_eq!(
+        heard(json!({"kind":"reply","text":"I can set the Queue of these three rows."})).await,
+        Intent::Reply {
+            text: "I can set the Queue of these three rows.".into()
+        },
+        "the model may answer in words"
+    );
+    assert_eq!(
+        heard(json!({"kind":"reply","text":"   "})).await,
+        Intent::Unclear,
+        "an empty reply says nothing"
+    );
+    assert_eq!(
+        heard(json!({"kind":"reply","text":"word ".repeat(80)})).await,
+        Intent::Unclear,
+        "a reply stays short"
+    );
     assert_eq!(
         heard(json!({"kind":"offer","source_id":"L-500"})).await,
         Intent::Unclear,

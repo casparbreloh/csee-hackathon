@@ -16,7 +16,7 @@ Hold a key, speak, and let go. Carry answers the way it always does: grey ghosts
 
 ## Marker states
 
-For Do, the [island](island.md) shows the waveform while the key is held, then the transcript, then the answer with `⇥ tab to apply`, and the usual ghosts and marker appear in the app. Unclear speech shows `Didn't catch that`. For Correct, the pill of the [marker](marker.md) shows `● listening` and the grey transcript. The original suggestion stays visible and Tab still accepts it.
+For Do, the [island](island.md) shows the waveform while the key is held, then the transcript, then the answer with `⇥ tab to apply`, and the usual ghosts and marker appear in the app. Speech that gives nothing to do shows a [miss](island.md#misses) that says why: silence, a recognizer error, heard but not understood, nothing selected or a missing on-device dictation language. Greetings and help get a [reply](island.md#replies). For Correct, the pill of the [marker](marker.md) shows `● listening` and the grey transcript. The original suggestion stays visible and Tab still accepts it.
 
 ## Speech
 
@@ -37,7 +37,9 @@ The Permissions window lists **Microphone** and **Speech Recognition** and reads
 
 ## Intent and the coordinator
 
-On release Carry reads the focus: names only. For Numbers this means the table, its column names, the selected row keys and, when the selection spans one column, that column. For other apps it means the field labels. The desktop then calls `Coordinator::request(Request { transcript, focus, session_id, at_ms })`. See [the agent README](../../agent/README.md#explicit-requests) for the model call, the grammar and binding.
+On release Carry reads the focus: names only. For Numbers this means the table, its column names, the selected row keys and, when the selection spans one column, that column. For Finder it means the selected file names and their folder relative to `CARRY_FILE_ROOT` (`carry_desktop::talk::files`). A selection outside the root, across folders or of a folder is no focus. For other apps it means the field labels.
+
+"remember: <when> go to <then>" and "never suggest <value>" become rules in [memory](../../agent/README.md#memory) after Tab confirms them in the [island](island.md#remember-and-forget). A correction that Tab verifies can become a rule too. The desktop then calls `Coordinator::request(Request { transcript, focus, session_id, at_ms })`. See [the agent README](../../agent/README.md#explicit-requests) for the model call, the grammar and binding.
 
 Set `CARRY_TALK_MODEL=1` to let the configured model (`CARRY_MODEL`, default `gpt-6-luna`) interpret free speech. Otherwise the offline grammar runs.
 

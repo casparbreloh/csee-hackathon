@@ -2,7 +2,7 @@ use super::{
     super::{
         Result,
         island::Shared,
-        talk::{self, Engine},
+        talk::{self, Engine, Offline},
         ui::{Offer, tick},
     },
     wake,
@@ -14,7 +14,7 @@ use carry_agent::{
     request::{Focus, Request},
 };
 use carry_desktop::{
-    island::ask,
+    island::{Miss, View, ask, language},
     shell::Wake,
     talk::{HOLD_MS, KEY_SETTING, Key, TalkKey, Transcript, listen},
 };
@@ -28,6 +28,9 @@ use std::{
 const LONGEST: Duration = Duration::from_secs(15);
 
 pub(super) struct Talking {
+    key: TalkKey,
+    hears: bool,
+    offline: bool,
     speech: Engine,
     model: Option<(OpenAI, String)>,
     session: String,
@@ -45,13 +48,28 @@ fn woken() {
     wake::post(Wake::Talk);
 }
 
+pub(super) fn key() -> TalkKey {
+    let stored = NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str(KEY_SETTING))
+        .map(|value| value.to_string());
+    TalkKey::setting(stored.as_deref())
+}
+
+fn heard_key(key: TalkKey) -> bool {
+    match talk::watch(key, woken) {
+        Ok(()) => true,
+        Err(error) => {
+            println!("Talk: {error}");
+            false
+        }
+    }
+}
+
 impl Talking {
     pub(super) fn open(front: Shared) -> Result<Self> {
-        let stored = NSUserDefaults::standardUserDefaults()
-            .stringForKey(&NSString::from_str(KEY_SETTING))
-            .map(|value| value.to_string());
-        let key = TalkKey::setting(stored.as_deref());
-        talk::watch(key, woken)?;
+        let key = key();
+        let hears = heard_key(key);
+        front.borrow_mut().island.hear_key(hears, key.label());
         let speech = Engine::new();
         let model = if env::var("CARRY_TALK_MODEL").is_ok_and(|value| value == "1") {
             let (client, name) = openai()?;
@@ -67,6 +85,9 @@ impl Talking {
             speech.name()
         );
         Ok(Self {
+            key,
+            hears,
+            offline: false,
             speech,
             model,
             session: format!("talk-{}", std::process::id()),
@@ -166,12 +187,19 @@ impl Talking {
             }
             Ok(Transcript::Silence) => {
                 println!("Talk: nothing heard");
-                front.island.unclear(now_ms());
+                front.island.miss(Miss::Silence, now_ms());
                 None
             }
             Err(error) => {
                 println!("Talk: {error}");
-                front.island.unclear(now_ms());
+                let miss = match error.downcast_ref::<Offline>() {
+                    Some(Offline(locale)) if !self.offline => {
+                        self.offline = true;
+                        Miss::Offline(language(locale))
+                    }
+                    _ => Miss::Failed(error.to_string()),
+                };
+                front.island.miss(miss, now_ms());
                 None
             }
         };
@@ -196,16 +224,47 @@ impl Talking {
             wake::post(Wake::Talk);
         } else {
             println!("Carry stays quiet");
-            self.unclear(mtm);
+            self.miss(Miss::Unknown(text.trim().to_owned()), mtm);
         }
         asked
     }
 
-    pub(super) fn unclear(&mut self, mtm: MainThreadMarker) {
+    pub(super) fn miss(&mut self, miss: Miss, mtm: MainThreadMarker) {
         self.heard = None;
+        println!("Talk: missed · {}", miss.word());
         let mut front = self.front.borrow_mut();
-        front.island.unclear(now_ms());
+        front.island.miss(miss, now_ms());
         front.show(mtm);
+    }
+
+    pub(super) fn quiet_reply(&mut self, reply: Option<String>, mtm: MainThreadMarker) {
+        let asked = match self.front.borrow().island.view() {
+            View::Thinking { asked } => Some(asked.clone()),
+            _ => None,
+        };
+        match (reply, asked) {
+            (Some(reply), _) => {
+                self.heard = None;
+                println!("Talk: reply");
+                let mut front = self.front.borrow_mut();
+                front.island.reply(&reply, now_ms());
+                front.show(mtm);
+            }
+            (None, Some(asked)) => self.miss(Miss::Unknown(asked), mtm),
+            (None, None) => {}
+        }
+    }
+
+    pub(super) fn retry(&mut self) {
+        if self.hears || !heard_key(self.key) {
+            return;
+        }
+        self.hears = true;
+        println!("Talk: hears {}", self.key.label());
+        self.front
+            .borrow_mut()
+            .island
+            .hear_key(true, self.key.label());
     }
 
     pub(super) fn correct(
@@ -264,6 +323,7 @@ pub(super) fn describe(focus: &Focus) -> String {
                 .unwrap_or_default()
         ),
         Focus::Form { app, labels, .. } => format!("{app} · {} fields", labels.len()),
+        Focus::Files { app, names, .. } => format!("{app} · {} files", names.len()),
         Focus::Suggestion { changes } => format!("the suggestion · {} changes", changes.len()),
     }
 }

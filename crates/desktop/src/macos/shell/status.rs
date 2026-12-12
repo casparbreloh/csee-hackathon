@@ -3,6 +3,7 @@ use super::{
     target::{Action, Target},
 };
 use carry_desktop::{
+    island::Hint,
     marker::Colour,
     shell::{Background, Shell, Status, ago},
 };
@@ -25,6 +26,9 @@ struct View {
     headline: String,
     paused: bool,
     drawing: bool,
+    draws: bool,
+    remembered: Vec<String>,
+    allow: Option<String>,
     recent: Vec<(String, String, Vec<String>)>,
     colour: Colour,
     background: Option<Background>,
@@ -97,6 +101,8 @@ impl Bar {
         &mut self,
         shell: &Shell,
         drawing: bool,
+        hint: &Hint,
+        remembered: Vec<String>,
         now: Instant,
         mtm: MainThreadMarker,
     ) -> Option<Status> {
@@ -105,6 +111,9 @@ impl Bar {
             headline: shell.headline(now),
             paused: shell.paused(now),
             drawing,
+            draws: ui::draws(),
+            remembered,
+            allow: hint.pane().map(|_| hint.line().to_owned()),
             recent: shell
                 .recent()
                 .map(|entry| {
@@ -204,13 +213,39 @@ impl Bar {
         self.menu.removeAllItems();
         self.add(&format!("Carry · {}", view.headline), None, mtm);
         self.separator(mtm);
+        self.add("Chat with Carry…", Some(Action::Chat), mtm);
+        if let Some(allow) = &view.allow {
+            self.add(&format!("{allow}…"), Some(Action::Allow), mtm);
+        }
+        self.separator(mtm);
         let active = self.add("Carry active", Some(Action::Active), mtm);
         active.setState(isize::from(!view.paused));
         if !view.paused {
             self.add("Pause for 1 hour", Some(Action::PauseHour), mtm);
         }
-        let draw = self.add("Draw mode", Some(Action::Draw), mtm);
-        draw.setState(isize::from(view.drawing));
+        if view.draws {
+            let draw = self.add("Draw mode", Some(Action::Draw), mtm);
+            draw.setState(isize::from(view.drawing));
+        }
+        self.separator(mtm);
+        let remembers = self.add("Carry remembers", None, mtm);
+        remembers.setEnabled(true);
+        let rules = self.submenu(&remembers, "Carry remembers", mtm);
+        if view.remembered.is_empty() {
+            self.add_to(&rules, "Nothing yet", None, mtm);
+        }
+        for (index, rule) in view.remembered.iter().enumerate() {
+            self.add_to(
+                &rules,
+                &format!("✕ {rule}"),
+                Some(Action::Forget(index)),
+                mtm,
+            );
+        }
+        if !view.remembered.is_empty() {
+            rules.addItem(&NSMenuItem::separatorItem(mtm));
+            self.add_to(&rules, "Forget all", Some(Action::ForgetAll), mtm);
+        }
         self.separator(mtm);
         match &view.background {
             Some(ready @ Background::Ready { title, .. }) => {

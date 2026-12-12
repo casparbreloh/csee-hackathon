@@ -1,8 +1,9 @@
 use super::{
     super::{
-        Result, Settled,
+        Result, Settled, demonstrations,
         draw::Surface,
         island::Shared,
+        keyframes::WindowShots,
         numbers::Numbers,
         offer::{Kind, adapter, bundle, retained, shown as ghosts, staged},
         text::Accessibility,
@@ -15,19 +16,21 @@ use super::{
 use carry_agent::{
     Change, OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
-    request::Focus,
+    memory::Memory,
+    request::{Focus, Said, parse},
     table::Sheet,
     text::{Form, Slot},
 };
 use carry_desktop::{
-    island::{Asked, View, answer, clarify},
+    island::{Asked, Miss, answer, clarify, forgotten, recalls, remembered, remembers},
     locate::Locator,
     preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, progress},
     talk::Key,
 };
 use carry_observation::{
-    changes::{ChangeConfig, Edit, Presence},
+    changes::{ChangeConfig, ChangeEvent, Edit, Presence},
+    demonstrations::Recorder,
     live_source::{LiveSource, SourceStatus},
 };
 use objc2::MainThreadMarker;
@@ -85,11 +88,30 @@ impl Desk for Native {
 
     fn folder(&mut self, app: &str, folder: &str) -> Result<Vec<String>> {
         let root = self.root.clone();
-        read(self.stage, "folder", app, || listed(root, app, folder))
+        read(self.stage, "folder", app, || {
+            listed(root, app, folder, false)
+        })
+    }
+
+    fn folders(&mut self, app: &str, folder: &str) -> Result<Vec<String>> {
+        let root = self.root.clone();
+        read(self.stage, "folders", app, || {
+            listed(root, app, folder, true)
+        })
     }
 }
 
-fn listed(root: PathBuf, app: &str, folder: &str) -> Result<Vec<String>> {
+fn memory_path() -> Option<PathBuf> {
+    env::var_os("CARRY_MEMORY").map(PathBuf::from).or_else(|| {
+        env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library/Application Support/Carry")
+                .join("memory.json")
+        })
+    })
+}
+
+fn listed(root: PathBuf, app: &str, folder: &str, folders: bool) -> Result<Vec<String>> {
     if !app.eq_ignore_ascii_case("Finder") {
         return Err(format!("Carry reads folders only in Finder, not {app}").into());
     }
@@ -107,7 +129,13 @@ fn listed(root: PathBuf, app: &str, folder: &str) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(&walked)? {
         let entry = entry?;
-        if entry.file_type()?.is_file() {
+        let kind = entry.file_type()?;
+        let wanted = if folders {
+            kind.is_dir()
+        } else {
+            kind.is_file()
+        };
+        if wanted && !(folders && entry.file_name().to_string_lossy().starts_with('.')) {
             names.push(entry.file_name().to_string_lossy().into_owned());
         }
     }
@@ -124,6 +152,8 @@ pub(super) struct Live {
     front: Shared,
     asking: bool,
     question: Option<(String, Focus)>,
+    forgetting: bool,
+    recorder: Option<Recorder<WindowShots>>,
 }
 
 fn now_ms() -> u64 {
@@ -139,13 +169,28 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
     }
     let learns = config.learns();
     let (watch, coordinator) = config.into_parts();
+    let path = memory_path().ok_or("Set CARRY_MEMORY or HOME for Carry's memory")?;
+    let memory = Memory::open(&path).map_err(|error| {
+        format!(
+            "Carry's memory at {} is unreadable: {error}",
+            path.display()
+        )
+    })?;
+    println!("Memory: {} rules", memory.rules().len());
+    let coordinator = coordinator.with_memory(memory);
     let root = env::var_os("CARRY_FILE_ROOT")
         .or_else(|| env::var_os("HOME"))
         .map(PathBuf::from)
         .ok_or("Set CARRY_FILE_ROOT to the folder that holds the workflow's files")?;
-    let watch = if learns {
+    let changes = ChangeConfig::new().with_file_root(&root);
+    let recorder = demonstrations::enabled()
+        .then(|| demonstrations::recorder(changes.clone()))
+        .transpose()?;
+    if learns {
         println!("Learning from repeated edits");
-        watch.with_changes(ChangeConfig::new().with_file_root(&root))
+    }
+    let watch = if learns || recorder.is_some() {
+        watch.with_changes(changes)
     } else {
         watch
     };
@@ -168,6 +213,8 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         front,
         asking: false,
         question: None,
+        forgetting: false,
+        recorder,
     })
 }
 
@@ -203,9 +250,15 @@ fn kind(edit: &Edit) -> &'static str {
 impl Live {
     fn drain(&mut self) {
         triggers(&self.source, &mut self.coordinator);
+        let mut own: Vec<ChangeEvent> = Vec::new();
+        let mut seen: Vec<Presence> = Vec::new();
         while let Some(change) = self.source.try_recv_change() {
             let (app, kind) = (&change.app.name, kind(&change.change));
-            match self.coordinator.notice(&change) {
+            let noticed = self.coordinator.notice(&change);
+            if !matches!(noticed, Noticed::Own) {
+                own.push(change.clone());
+            }
+            match noticed {
                 Noticed::Recorded => println!(
                     "Learn: recorded {kind} edit in {app} · {} in history",
                     self.coordinator.history().len()
@@ -221,6 +274,9 @@ impl Live {
             .drain(..)
             .chain(std::iter::from_fn(|| self.source.try_recv_presence()))
         {
+            if self.recorder.is_some() {
+                seen.push(presence.clone());
+            }
             self.desk.stage = "arrive";
             let began = Instant::now();
             let landed = self.coordinator.arrive(&presence, &mut self.desk);
@@ -228,6 +284,11 @@ impl Live {
             if landed {
                 println!("Learn: landed on a new item in {}", presence.app.name);
             }
+        }
+        if let Some(recorder) = &mut self.recorder
+            && (!own.is_empty() || !seen.is_empty())
+        {
+            demonstrations::note(recorder, &own, &seen);
         }
     }
 }
@@ -316,11 +377,51 @@ impl Live {
         }
     }
 
+    fn rules(&self) -> Vec<String> {
+        self.coordinator
+            .memory()
+            .rules()
+            .iter()
+            .map(|kept| kept.rule.describe())
+            .collect()
+    }
+
+    fn list(&mut self, mtm: MainThreadMarker) {
+        let (question, options) = remembers(&self.rules());
+        println!(
+            "Memory: list · {} rules",
+            self.coordinator.memory().rules().len()
+        );
+        let mut front = self.front.borrow_mut();
+        if options.is_empty() {
+            front.island.settled(&question, true, now_ms());
+        } else {
+            front.island.ask(&question, options);
+            self.forgetting = true;
+        }
+        front.show(mtm);
+    }
+
+    fn saved(&mut self) {
+        if let Some(error) = self.coordinator.memory_mut().take_error() {
+            eprintln!("Memory: not saved: {error}");
+        }
+    }
+
     fn submit(&mut self, text: &str, mtm: MainThreadMarker) {
         self.question = None;
+        self.forgetting = false;
+        if recalls(text) {
+            self.list(mtm);
+            return;
+        }
         let Some(focus) = self.focus(mtm) else {
+            if let Said::Reply { text: reply } = parse(text) {
+                self.talk.quiet_reply(Some(reply), mtm);
+                return;
+            }
             println!("Talk: nothing is selected");
-            self.talk.unclear(mtm);
+            self.talk.miss(Miss::Unselected, mtm);
             return;
         };
         let grid = match &focus {
@@ -357,8 +458,11 @@ impl Live {
         if !staged.explicit() {
             return;
         }
+        let lines = staged
+            .rule()
+            .map_or_else(|| answer(staged.changes()), remembered);
         let mut front = self.front.borrow_mut();
-        front.island.answer(answer(staged.changes()));
+        front.island.answer(lines);
         front.show(mtm);
     }
 
@@ -377,11 +481,84 @@ impl Live {
     }
 
     fn quiet(&mut self, mtm: MainThreadMarker) {
-        let thinking = matches!(self.front.borrow().island.view(), View::Thinking { .. });
-        if thinking {
-            self.talk.unclear(mtm);
-        }
+        let reply = self.coordinator.reply();
+        self.talk.quiet_reply(reply, mtm);
         self.talk.quiet();
+    }
+}
+
+impl Live {
+    async fn remember(
+        &mut self,
+        candidate: Staged,
+        mtm: MainThreadMarker,
+    ) -> Result<Option<Settled>> {
+        self.answered(&candidate, mtm);
+        let Some(offered) = self
+            .coordinator
+            .present(candidate, &mut self.desk, |coordinator| {
+                sync(&self.source, &mut self.deferred, coordinator)
+            })
+        else {
+            self.quiet(mtm);
+            return Ok(None);
+        };
+        let line = offered
+            .rule()
+            .map(|rule| rule.describe())
+            .unwrap_or_default();
+        let Some(app) = bundle(offered.app()) else {
+            self.ended(true, None, mtm);
+            let trace = self.coordinator.end(offered, OfferExit::ContextChanged);
+            if let Err(error) = trace.export_if_configured().await {
+                eprintln!("{error}");
+            }
+            return Ok(None);
+        };
+        println!("Remember shown: {line}");
+        self.talk.drawn();
+        let mut shown = ui::anchored(mtm);
+        let pick = shown.hold_while(&app, false, mtm, || {
+            self.coordinator.retirement(&offered, |coordinator| {
+                sync(&self.source, &mut self.deferred, coordinator)
+            })
+        })?;
+        if pick != Pick::Primary {
+            println!("Dismissed");
+            self.ended(true, None, mtm);
+            shown.close();
+            let trace = self.coordinator.end(offered, OfferExit::Dismissed);
+            if let Err(error) = trace.export_if_configured().await {
+                eprintln!("{error}");
+            }
+            return Ok(None);
+        }
+        let (kept, trace) = self.coordinator.confirm(offered, now_ms());
+        let receipt = match kept {
+            Ok(Some(rule)) => {
+                println!("Remembered: {}", rule.describe());
+                Receipt {
+                    title: "Carry remembers".into(),
+                    lines: vec![rule.describe()],
+                    verified: true,
+                }
+            }
+            Ok(None) => declined(CHANGED),
+            Err(error) => {
+                eprintln!("Memory: not saved: {error}");
+                declined("Carry couldn't save that")
+            }
+        };
+        println!("{}", receipt.title);
+        self.ended(true, Some(&receipt), mtm);
+        shown.settle(receipt.verified, mtm);
+        if let Err(error) = trace.export_if_configured().await {
+            eprintln!("{error}");
+        }
+        Ok(Some(Settled {
+            offer: format!("Remember · {line}"),
+            receipt,
+        }))
     }
 }
 
@@ -491,7 +668,37 @@ impl Watch for Live {
         }
     }
 
+    fn remembered(&self) -> Vec<String> {
+        self.rules()
+    }
+
+    fn forget(&mut self, index: Option<usize>) {
+        let memory = self.coordinator.memory_mut();
+        let result = match index {
+            Some(index) => memory.forget(index).map(|_| ()),
+            None => memory.forget_all(),
+        };
+        match result {
+            Ok(()) => println!(
+                "Memory: forgot · {} rules left",
+                self.coordinator.memory().rules().len()
+            ),
+            Err(error) => eprintln!("Memory: not saved: {error}"),
+        }
+    }
+
     fn choose(&mut self, option: &str) {
+        if std::mem::take(&mut self.forgetting) {
+            if let Some(index) = forgotten(option, &self.rules()) {
+                self.forget(index);
+            }
+            if let Some(mtm) = MainThreadMarker::new() {
+                let mut front = self.front.borrow_mut();
+                front.island.settled("Forgotten", true, now_ms());
+                front.show(mtm);
+            }
+            return;
+        }
         let (Some(mtm), Some((text, focus))) = (MainThreadMarker::new(), self.question.take())
         else {
             return;
@@ -502,6 +709,7 @@ impl Watch for Live {
     }
 
     fn cancel(&mut self) {
+        self.forgetting = false;
         if self.question.take().is_some() {
             println!("Question dismissed");
         }
@@ -511,11 +719,18 @@ impl Watch for Live {
         self.asking
     }
 
+    fn recheck(&mut self) {
+        self.talk.retry();
+    }
+
     async fn offer(
         &mut self,
         mut candidate: Staged,
         mtm: MainThreadMarker,
     ) -> Result<Option<Settled>> {
+        if candidate.rule().is_some() {
+            return self.remember(candidate, mtm).await;
+        }
         let mut released = None;
         let explicit = candidate.explicit();
         let (offered, targets, shown, summary, pick) = 'offer: loop {
@@ -572,6 +787,7 @@ impl Watch for Live {
                     continue;
                 };
                 let Some(Some(next)) = self.settled().await else {
+                    self.coordinator.reply();
                     println!("Carry stays quiet");
                     shown.ready(mtm);
                     continue;
@@ -591,6 +807,7 @@ impl Watch for Live {
             Pick::Primary => {
                 self.drain();
                 self.desk.stage = "tab";
+                let known = self.coordinator.memory().rules().to_vec();
                 let (result, trace) = self.coordinator.accept(
                     offered,
                     &mut self.desk,
@@ -608,6 +825,20 @@ impl Watch for Live {
                     Err(Declined::Unread) => declined(UNREAD),
                 };
                 println!("{}", receipt.title);
+                for kept in self
+                    .coordinator
+                    .memory()
+                    .rules()
+                    .iter()
+                    .filter(|kept| !known.iter().any(|old| old.rule == kept.rule))
+                {
+                    println!(
+                        "Memory: remembered {} · {:?}",
+                        kept.rule.describe(),
+                        kept.source
+                    );
+                }
+                self.saved();
                 self.ended(explicit, Some(&receipt), mtm);
                 shown.settle(receipt.verified, mtm);
                 (
