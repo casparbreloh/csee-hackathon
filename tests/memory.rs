@@ -1,7 +1,9 @@
-use carry::Change;
-use carry::memory::{Memory, Recall};
+mod support;
+
+use carry::{Agent, Change, Cue, Decision, Observation, memory::Memory};
 use std::collections::BTreeMap;
 use std::{fs, io};
+use support::Form;
 
 fn facts() -> BTreeMap<String, String> {
     BTreeMap::from([
@@ -19,78 +21,104 @@ fn edits() -> Vec<Change> {
         .into()
 }
 
-fn matched(support: usize) -> Recall {
-    Recall::Match {
-        changes: edits(),
-        support,
+fn current() -> Form {
+    Form {
+        view: Observation {
+            scope: "studio".into(),
+            item: "C".into(),
+            revision: "sheet".into(),
+            facts: facts(),
+            fields: edits()
+                .into_iter()
+                .map(|c| (c.field, String::new()))
+                .collect(),
+        },
+        focus: "tray".into(),
+        manual: false,
     }
 }
 
-#[test]
-fn support_counts_distinct_items_and_never_recommends_a_seen_one() -> io::Result<()> {
-    let mut memory = Memory::default();
-    for item in ["A", "A"] {
-        memory.remember("studio", item, &facts(), &edits())?;
+#[tokio::test]
+async fn only_distinct_examples_with_the_same_scope_and_facts_support_new_work() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("memory");
+    let mut left = Memory::open(&path)?;
+    let mut right = Memory::open(&path)?;
+    let mut agent = Agent::new(Memory::open(&path)?);
+    assert!(!path.exists());
+    for writer in [&mut left, &mut right] {
+        writer.remember("studio", "A", &facts(), &edits())?;
     }
-    assert_eq!(memory.recall("studio", "B", &facts())?, matched(1));
-    memory.remember("studio", "B", &facts(), &edits())?;
-    assert_eq!(memory.recall("studio", "A", &facts())?, Recall::None);
-    assert_eq!(memory.recall("studio", "B", &facts())?, Recall::None);
-    assert_eq!(memory.recall("studio", "C", &facts())?, matched(2));
+    assert!(matches!(
+        agent.consider(current(), Cue::Focus).await,
+        Decision::Quiet(_)
+    ));
+    right.remember("studio", "B", &facts(), &edits())?;
     let mut previous = facts();
     previous.insert("size".into(), "large".into());
-    memory.remember("studio", "C", &previous, &edits())?;
-    assert_eq!(memory.recall("studio", "C", &facts())?, Recall::None);
-    assert_eq!(
-        Memory::default().recall("studio", "C", &facts())?,
-        Recall::None
-    );
-    Ok(())
-}
-
-#[test]
-fn both_scope_and_every_categorical_fact_have_to_match_exactly() -> io::Result<()> {
-    let mut memory = Memory::default();
-    memory.remember("studio", "A", &facts(), &edits())?;
-    assert_eq!(memory.recall("Studio", "B", &facts())?, Recall::None);
-    let mut other = facts();
-    other.remove("size");
-    assert_eq!(memory.recall("studio", "B", &other)?, Recall::None);
-    other.insert("size".into(), "Small".into());
-    assert_eq!(memory.recall("studio", "B", &other)?, Recall::None);
-    other.insert("size".into(), "small".into());
-    other.insert("tag".into(), "new".into());
-    assert_eq!(memory.recall("studio", "B", &other)?, Recall::None);
-    memory.remember("studio", "A", &other, &edits()[..1])?;
-    assert_eq!(memory.recall("studio", "B", &facts())?, matched(1));
-    Ok(())
-}
-
-#[test]
-fn a_contradiction_on_the_same_item_cannot_be_voted_away() -> io::Result<()> {
-    let mut memory = Memory::default();
-    let mut revised = edits();
-    revised[1].value = "held".into();
-    for changes in [edits(), revised, edits()] {
-        memory.remember("studio", "A", &facts(), &changes)?;
+    left.remember("studio", "D", &previous, &edits())?;
+    let mut missing = facts();
+    missing.remove("size");
+    let mut changed = facts();
+    changed.insert("size".into(), "Small".into());
+    let mut extra = facts();
+    extra.insert("tag".into(), "new".into());
+    for (scope, item, facts) in [
+        ("studio", "A", facts()),
+        ("studio", "D", facts()),
+        ("Studio", "C", facts()),
+        ("studio", "C", missing),
+        ("studio", "C", changed),
+        ("studio", "C", extra),
+    ] {
+        let mut other = current();
+        other.view.scope = scope.into();
+        other.view.item = item.into();
+        other.view.facts = facts;
+        assert!(matches!(
+            agent.consider(other, Cue::Focus).await,
+            Decision::Quiet(_)
+        ));
     }
-    memory.remember("studio", "B", &facts(), &edits())?;
-    assert_eq!(memory.recall("studio", "C", &facts())?, Recall::Conflict);
-    assert_eq!(memory.recall("studio", "A", &facts())?, Recall::Conflict);
-    memory.forget()?;
-    assert_eq!(memory.recall("studio", "C", &facts())?, Recall::None);
+    let Decision::Offer(review) = agent.consider(current(), Cue::Focus).await else {
+        panic!()
+    };
+    assert_eq!(review.runs(), 2);
+    assert_eq!(review.changes(), edits());
     Ok(())
 }
 
-#[test]
-fn a_prefix_or_reordering_is_not_the_same_approved_change() -> io::Result<()> {
+#[tokio::test]
+async fn a_disputed_step_order_or_value_blocks_reuse_until_forgotten() -> io::Result<()> {
     let mut reversed = edits();
     reversed.reverse();
-    for other in [edits()[..1].to_vec(), reversed] {
-        let mut memory = Memory::default();
-        memory.remember("studio", "A", &facts(), &edits())?;
-        memory.remember("studio", "B", &facts(), &other)?;
-        assert_eq!(memory.recall("studio", "C", &facts())?, Recall::Conflict);
+    let mut revised = edits();
+    revised[1].value = "held".into();
+    for other in [edits()[..1].to_vec(), reversed, revised] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("memory");
+        let mut left = Memory::open(&path)?;
+        let mut right = Memory::open(&path)?;
+        left.remember("studio", "A", &facts(), &edits())?;
+        right.remember("studio", "B", &facts(), &edits())?;
+        left.remember("studio", "A", &facts(), &other)?;
+        left.remember("studio", "A", &facts(), &edits())?;
+        let mut agent = Agent::new(right);
+        assert!(matches!(
+            agent.consider(current(), Cue::Focus).await,
+            Decision::Quiet(_)
+        ));
+        agent.forget()?;
+        left.remember("studio", "D", &facts(), &edits())?;
+        assert!(matches!(
+            agent.consider(current(), Cue::Focus).await,
+            Decision::Quiet(_)
+        ));
+        left.remember("studio", "E", &facts(), &edits())?;
+        assert!(matches!(
+            agent.consider(current(), Cue::Focus).await,
+            Decision::Offer(_)
+        ));
     }
     Ok(())
 }
@@ -111,30 +139,6 @@ fn incomplete_evidence_never_becomes_a_rule() -> io::Result<()> {
     ] {
         assert!(memory.remember(scope, item, &facts, &changes).is_err());
     }
-    assert_eq!(memory.recall("studio", "C", &facts())?, Recall::None);
-    memory.remember("studio", "A", &facts(), &edits())?;
-    assert!(memory.recall("studio", " ", &facts()).is_err());
-    Ok(())
-}
-
-#[test]
-fn separate_writers_preserve_each_others_examples_conflicts_and_resets() -> io::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("memory");
-    let mut left = Memory::open(&path)?;
-    let mut right = Memory::open(&path)?;
-    assert!(!path.exists());
-    let fresh = || Memory::open(&path)?.recall("studio", "C", &facts());
-    left.remember("studio", "A", &facts(), &edits())?;
-    right.remember("studio", "B", &facts(), &edits())?;
-    assert_eq!(fresh()?, matched(2));
-    left.remember("studio", "A", &facts(), &edits()[..1])?;
-    assert_eq!(right.recall("studio", "C", &facts())?, Recall::Conflict);
-    assert_eq!(fresh()?, Recall::Conflict);
-    right.forget()?;
-    assert_eq!(fresh()?, Recall::None);
-    left.remember("studio", "D", &facts(), &edits())?;
-    assert_eq!(fresh()?, matched(1));
     Ok(())
 }
 
@@ -154,7 +158,6 @@ fn damaged_or_unrecognized_stores_never_supply_or_overwrite_evidence() -> io::Re
     ] {
         fs::write(&path, &invalid)?;
         assert!(Memory::open(&path).is_err());
-        assert!(memory.recall("studio", "C", &facts()).is_err());
         assert!(memory.remember("studio", "B", &facts(), &edits()).is_err());
         assert_eq!(fs::read_to_string(&path)?, invalid);
     }
@@ -183,7 +186,7 @@ fn each_write_replaces_the_snapshot_privately_and_refuses_unsafe_paths() -> io::
     assert!(Memory::open(&path).is_err());
     fs::remove_file(&link)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
-    assert!(memory.recall("studio", "C", &facts()).is_err());
+    assert!(Memory::open(&path).is_err());
     Ok(())
 }
 

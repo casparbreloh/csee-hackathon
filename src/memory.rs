@@ -14,16 +14,6 @@ pub struct Memory {
     session: Vec<Example>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub enum Recall {
-    None,
-    Conflict,
-    Match {
-        changes: Vec<Change>,
-        support: usize,
-    },
-}
-
 #[derive(PartialEq, Eq)]
 pub(crate) struct Candidate {
     pub changes: Option<Vec<Change>>,
@@ -87,33 +77,15 @@ impl Memory {
         })
     }
 
-    pub fn recall(
-        &self,
-        scope: &str,
-        item: &str,
-        facts: &BTreeMap<String, String>,
-    ) -> io::Result<Recall> {
-        if item.trim().is_empty() {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let stored = self.examples()?;
-        Ok(exact(&stored, scope, item, facts))
-    }
-
     pub(crate) fn plan(
         &self,
         before: &crate::Observation,
         semantic: Option<&str>,
     ) -> io::Result<Plan> {
-        let examples = self.examples()?;
-        Ok(generalize(&examples, before, semantic))
-    }
-
-    fn examples(&self) -> io::Result<std::borrow::Cow<'_, [Example]>> {
-        match &self.path {
-            Some(path) => Ok(std::borrow::Cow::Owned(load(path)?)),
-            None => Ok(std::borrow::Cow::Borrowed(&self.session)),
-        }
+        Ok(match &self.path {
+            Some(path) => generalize(&load(path)?, before, semantic),
+            None => generalize(&self.session, before, semantic),
+        })
     }
 
     pub fn forget(&mut self) -> io::Result<()> {
@@ -175,34 +147,6 @@ fn load(path: &Path) -> io::Result<Vec<Example>> {
         return Err(ErrorKind::InvalidData.into());
     }
     Ok(examples)
-}
-
-fn exact(
-    examples: &[Example],
-    scope: &str,
-    item: &str,
-    facts: &BTreeMap<String, String>,
-) -> Recall {
-    let mut matches = examples
-        .iter()
-        .filter(|e| e.scope == scope && &e.facts == facts);
-    let Some(first) = matches.next() else {
-        return Recall::None;
-    };
-    let mut items = BTreeSet::from([first.item.as_str()]);
-    for example in matches {
-        if example.changes != first.changes {
-            return Recall::Conflict;
-        }
-        items.insert(&example.item);
-    }
-    if examples.iter().any(|e| e.scope == scope && e.item == item) {
-        return Recall::None;
-    }
-    Recall::Match {
-        changes: first.changes.clone(),
-        support: items.len(),
-    }
 }
 
 pub(crate) enum Plan {
