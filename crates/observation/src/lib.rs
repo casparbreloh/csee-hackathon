@@ -5,7 +5,7 @@ pub mod mail_numbers;
 pub mod purchase_trigger;
 pub mod request_profiles;
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Activity {
     pub time_ms: u64,
     pub app: String,

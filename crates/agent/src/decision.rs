@@ -17,13 +17,13 @@ Wait if that work is already done, unnecessary, forbidden or someone else's resp
 At a settled selection or review, follow demonstrated outcomes for matching facts. One match suffices. Offer a supported queue by citing its example's result.id as source_id. If identical facts lead to different queues, wait.
 Ask only when one missing fact would settle the route. Ask briefly about the item with two or three demonstrated factual choices. Otherwise wait.";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Demonstration {
     pub events: Vec<Activity>,
     pub result: Request,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Context {
     pub demonstrations: Vec<Demonstration>,
     pub recent: Vec<Activity>,
