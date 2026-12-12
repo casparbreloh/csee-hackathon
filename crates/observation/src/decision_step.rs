@@ -211,8 +211,9 @@ fn validate_response(
     if response.len() > MAX_RESPONSE_BYTES {
         return Err(HoldReason::InvalidResponse);
     }
-    let reply: ModelReply =
-        serde_json::from_str(response).map_err(|_| HoldReason::InvalidResponse)?;
+    #[derive(Deserialize)]
+    struct Reply(#[serde(deserialize_with = "carry_model::json::tagged")] ModelReply);
+    let Reply(reply) = serde_json::from_str(response).map_err(|_| HoldReason::InvalidResponse)?;
     let (branch, evidence_ids) = match reply {
         ModelReply::Select {
             branch,

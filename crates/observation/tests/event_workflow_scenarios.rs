@@ -271,6 +271,17 @@ async fn replay_with_openai(
 }
 
 #[test]
+fn each_decision_branch_has_exactly_one_path_even_with_escaped_names() {
+    for (first, last) in [("hold", "continue"), ("continue", "hold")] {
+        let duplicate = AMBIGUOUS.replace(
+            r#""ready_for_archive": "continue""#,
+            &format!(r#""ready_for_archive":"{first}", "ready_for_\u0061rchive":"{last}""#),
+        );
+        assert!(Workflow::from_json(&duplicate).is_err());
+    }
+}
+
+#[test]
 fn every_decision_branch_must_have_a_configured_path() {
     let mut replay = SignalReplay::from_trace(AMBIGUOUS, AMBIGUOUS_TRACE);
     replay.edit_workflow(|workflow| {

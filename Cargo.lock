@@ -243,7 +243,10 @@ name = "carry-model"
 version = "0.1.0"
 dependencies = [
  "dotenvy",
+ "http",
  "rig-core",
+ "schemars",
+ "serde",
  "serde_json",
 ]
 

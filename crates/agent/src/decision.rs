@@ -3,14 +3,18 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use carry_model::completed_openai_text;
+use carry_model::{
+    OpenAI, Output,
+    json::{Object, object, objects},
+    respond,
+};
 use carry_observation::Activity;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::{
     CodePointMapData, CodePointSetData,
     props::{DefaultIgnorableCodePoint, GeneralCategory, JoinControl, VariationSelector},
 };
-use rig_core::{completion::CompletionRequest, providers::openai::OpenAI};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -23,35 +27,31 @@ Ask only when one missing fact would settle the route. Ask briefly about the ite
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Demonstration {
-    #[serde(deserialize_with = "crate::plan::objects")]
+    #[serde(deserialize_with = "objects")]
     pub events: Vec<Activity>,
-    #[serde(deserialize_with = "crate::plan::object")]
+    #[serde(deserialize_with = "object")]
     pub result: Request,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Context {
-    #[serde(deserialize_with = "crate::plan::objects")]
+    #[serde(deserialize_with = "objects")]
     pub demonstrations: Vec<Demonstration>,
-    #[serde(deserialize_with = "crate::plan::objects")]
+    #[serde(deserialize_with = "objects")]
     pub recent: Vec<Activity>,
     #[serde(default, deserialize_with = "selection")]
     pub selected: Option<Request>,
     pub destinations: Vec<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(bound(deserialize = "T: Deserialize<'de>"))]
-struct Record<T>(#[serde(deserialize_with = "crate::plan::object")] T);
-
 fn selection<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Request>, D::Error> {
-    Ok(Option::<Record<Request>>::deserialize(input)?.map(|record| record.0))
+    Ok(Option::<Object<Request>>::deserialize(input)?.map(|record| record.0))
 }
 
 pub(crate) fn read_replay<T: DeserializeOwned>(
     input: impl std::io::Read,
 ) -> Result<T, &'static str> {
-    serde_json::from_reader::<_, Record<T>>(input)
+    serde_json::from_reader::<_, Object<T>>(input)
         .map(|record| record.0)
         .map_err(|_| "Invalid replay JSON")
 }
@@ -139,7 +139,7 @@ impl Context {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Answer {
-    #[serde(deserialize_with = "crate::plan::object")]
+    #[serde(deserialize_with = "object")]
     decision: Choice,
 }
 
@@ -250,26 +250,25 @@ pub(crate) async fn complete<T: DeserializeOwned + JsonSchema>(
     instructions: &str,
     usage: &mut Option<Usage>,
 ) -> Result<T, DecisionError> {
-    let request = CompletionRequest::new(serde_json::to_string(context)?)
-        .preamble(instructions)
-        .output_schema(schemars::schema_for!(T));
+    let input = serde_json::to_string(context)?;
     let usage = usage.insert(Usage {
         model: model.to_owned(),
         demonstrations,
         ..Usage::default()
     });
-    let reply = client
-        .completion(model)
-        .call(request)
-        .await
-        .map_err(|error| DecisionError::Model(error.provider_response_status()))?;
-    usage.input = reply.usage.input_tokens;
-    usage.output = reply.usage.output_tokens;
-    let text = completed_openai_text(&reply).ok_or(DecisionError::Incomplete)?;
-    let mut json = serde_json::Deserializer::from_str(&text);
-    let answer = crate::plan::object(&mut json)?;
-    json.end()?;
-    Ok(answer)
+    let reply = respond(
+        client,
+        model,
+        instructions,
+        input,
+        Output::Structured(schemars::schema_for!(T)),
+    )
+    .await
+    .map_err(DecisionError::Model)?;
+    usage.input = reply.input_tokens;
+    usage.output = reply.output_tokens;
+    let text = reply.text.ok_or(DecisionError::Incomplete)?;
+    Ok(serde_json::from_str::<Object<T>>(&text)?.0)
 }
 
 pub(crate) async fn decide_inner(
