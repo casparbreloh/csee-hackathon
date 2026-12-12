@@ -1,7 +1,7 @@
 use crate::{
     OfferExit, Outcome, Trace,
     execute::{Effect, Timing},
-    trace::Feedback,
+    trace::{Details, Feedback},
 };
 use reqwest::{Client, StatusCode, Url, redirect};
 use serde_json::{Value, json};
@@ -23,6 +23,8 @@ pub enum ExportError {
         "set LANGFUSE_BASE_URL, LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY together, using HTTPS or loopback HTTP"
     )]
     Configuration,
+    #[error("score name is reserved for trace measurements")]
+    ReservedScore,
     #[error("Langfuse request failed")]
     Transport(#[from] reqwest::Error),
     #[error("Langfuse rejected {0} (HTTP {1})")]
@@ -113,6 +115,14 @@ impl Langfuse {
         case: Option<&str>,
         scores: &[(&str, f64)],
     ) -> Result<(), ExportError> {
+        if scores.iter().any(|(name, _)| {
+            matches!(
+                *name,
+                "accepted" | "verified_completion" | "context_changed" | "latency_ms"
+            )
+        }) {
+            return Err(ExportError::ReservedScore);
+        }
         let environment = if case.is_some() {
             "evaluation"
         } else {
@@ -212,16 +222,33 @@ fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
         }
         data
     };
-    let input = json!({"demonstrations": trace.demonstrations, "recent": trace.recent});
-    let decision = json!({"kind": trace.decision, "destination_index": trace.destination_index});
+    let (input, decision, agent, generation) = match &trace.details {
+        Details::Route {
+            recent,
+            destination_index,
+        } => (
+            json!({"demonstrations": trace.demonstrations, "recent": recent}),
+            json!({"kind": trace.decision, "destination_index": destination_index}),
+            "carry-route",
+            "predict-route",
+        ),
+        Details::Routine(kinds) => (
+            json!({"demonstrations": trace.demonstrations}),
+            json!({"kind": trace.decision, "preview_kinds": kinds, "preview_count": kinds.len()}),
+            "carry-routine",
+            "match-example",
+        ),
+    };
     let mut output = decision.clone();
     let mut end = trace.start + trace.decision_time;
     let mut children = Vec::new();
     if let Some(usage) = &trace.usage {
+        let mut generation_input = input.clone();
+        generation_input["demonstrations"] = json!(usage.demonstrations);
         let mut attrs = vec![
             attribute("type", "generation"),
-            attribute("model.name", &trace.model),
-            attribute("input", &input),
+            attribute("model.name", &usage.model),
+            attribute("input", generation_input),
             attribute("output", &decision),
         ];
         let mut tokens = json!({});
@@ -237,7 +264,7 @@ fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
         if trace.decision == "error" {
             attrs.push(attribute("level", "ERROR"));
         }
-        children.push(span(2, "predict-route", trace.start, end, attrs));
+        children.push(span(2, generation, trace.start, end, attrs));
     }
     let mut error = trace.decision == "error";
     match &trace.feedback {
@@ -284,11 +311,7 @@ fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
     }
     let root = span(
         1,
-        if case.is_some() {
-            "carry-eval"
-        } else {
-            "carry-route"
-        },
+        if case.is_some() { "carry-eval" } else { agent },
         trace.start,
         end,
         attrs,

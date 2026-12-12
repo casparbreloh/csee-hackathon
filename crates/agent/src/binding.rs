@@ -1,5 +1,5 @@
 use crate::{
-    Cell, Change, DecisionError, ExampleFacts, Facts, Field, MatchContext, Matcher, Target,
+    Cell, Change, DecisionError, ExampleFacts, Facts, Field, MatchContext, Matcher, Target, Usage,
     decision::{NFC, safe_text, unique, visible, visible_key},
     matching::{comparable, read_facts},
     plan::{edits, object, objects},
@@ -141,6 +141,17 @@ impl Preview<'_> {
 
     pub fn changes_at(&self, current: &Routine) -> Option<&[Change]> {
         (self.routine == current).then_some(&self.changes)
+    }
+
+    pub(crate) fn kinds(&self) -> Vec<&'static str> {
+        self.changes
+            .iter()
+            .map(|change| match change.target {
+                Target::Cells { .. } => "cells",
+                Target::Text { .. } => "text",
+                Target::File { .. } => "file",
+            })
+            .collect()
     }
 }
 
@@ -325,6 +336,18 @@ impl Routine {
         &self,
         matcher: Matcher<'_>,
     ) -> Result<Option<Preview<'_>>, DecisionError> {
+        self.decide(matcher, &mut None).await
+    }
+
+    pub(crate) fn example_count(&self) -> usize {
+        self.0.examples.len()
+    }
+
+    pub(crate) async fn decide(
+        &self,
+        matcher: Matcher<'_>,
+        usage: &mut Option<Usage>,
+    ) -> Result<Option<Preview<'_>>, DecisionError> {
         let Evidence {
             examples,
             current: snapshot,
@@ -378,7 +401,7 @@ impl Routine {
             examples,
         };
         let index = matcher
-            .select_inner(&facts, &mut None, |i| previews[i].is_some())
+            .select_inner(&facts, usage, |i| previews[i].is_some())
             .await?;
         Ok(index.and_then(|i| previews[i].take()))
     }

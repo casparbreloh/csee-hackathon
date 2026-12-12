@@ -218,7 +218,15 @@ impl Matcher<'_> {
         if (0..request.examples.len()).find_map(candidate).is_none() {
             return Ok(None);
         }
-        let Selection { selection } = complete(client, model, request, POLICY, usage).await?;
+        let Selection { selection } = complete(
+            client,
+            model,
+            request,
+            request.examples.len(),
+            POLICY,
+            usage,
+        )
+        .await?;
         Ok((selection as usize)
             .checked_sub(1)
             .filter(|&i| i < request.examples.len())

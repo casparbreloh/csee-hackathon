@@ -13,7 +13,7 @@ pub use execute::Applied;
 pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};
 use trace::Usage;
-pub use trace::{OfferExit, Trace};
+pub use trace::{DecisionTrace, OfferExit, Trace};
 
 pub use decision::{Context, DecisionError, Demonstration};
 pub use matching::{ExampleFacts, Facts, MatchContext, Matcher};
