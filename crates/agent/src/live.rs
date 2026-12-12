@@ -602,10 +602,10 @@ impl Context {
 enum Work {
     Build(Routine),
     Recount(Change),
-    Hear(Box<(Request, Reads, String)>),
+    Hear(Box<(Request, Reads, String, Option<Vec<u8>>)>),
     Recall(Vec<Change>, Vec<Remembered>),
     Prepared(Box<(Bound, Trace)>),
-    Explain(Box<(String, String)>),
+    Explain(Box<(String, String, Option<Vec<u8>>)>),
 }
 
 enum Bound {
@@ -935,6 +935,8 @@ pub struct Coordinator {
     asked: Option<Asked>,
     decisions: VecDeque<(String, String)>,
     situation: Option<Situation>,
+    sight: Option<Vec<u8>>,
+    hint: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -944,6 +946,7 @@ pub struct Situation {
     pub vm: String,
     pub active: bool,
     pub chat: Vec<String>,
+    pub screen: String,
 }
 
 pub(crate) fn revision(value: &impl Hash) -> u64 {
@@ -1537,7 +1540,12 @@ impl Coordinator {
             };
             let revision = request.revision();
             (
-                Work::Hear(Box::new((request.as_ref().clone(), reads, known))),
+                Work::Hear(Box::new((
+                    request.as_ref().clone(),
+                    reads,
+                    known,
+                    self.sight.take(),
+                ))),
                 revision,
             )
         } else if let Recalled::Changes(changes, rules) = recalled {
@@ -1630,8 +1638,9 @@ impl Coordinator {
                 (Ok(Some(prepared)), trace)
             }
             Work::Hear(heard) => {
-                let (request, reads, known) = *heard;
-                let (intent, trace) = request::hear_with(&request, &reads, &known, model).await;
+                let (request, reads, known, image) = *heard;
+                let (intent, trace) =
+                    request::hear_with(&request, &reads, &known, image.as_deref(), model).await;
                 let bound = match intent {
                     Intent::Remember { rule } => Some(Bound::Rule(Box::new(rule))),
                     Intent::Reply { text } => {
@@ -1647,8 +1656,9 @@ impl Coordinator {
                 (Ok(bound), trace)
             }
             Work::Explain(asked) => {
-                let (question, known) = *asked;
-                let (text, trace) = request::explain(&question, &known, model).await;
+                let (question, known, image) = *asked;
+                let (text, trace) =
+                    request::explain(&question, &known, image.as_deref(), model).await;
                 reply = Some(text);
                 (Ok(None), trace)
             }
@@ -1751,7 +1761,10 @@ impl Coordinator {
             goal,
         } = decided;
         if context.generation == self.generation {
-            self.replied = reply;
+            self.replied = reply.map(|text| match self.hint.take() {
+                Some(hint) => format!("{text} {hint}"),
+                None => text,
+            });
             self.operated = goal;
         }
         let now_ms = sync(self);
@@ -2032,12 +2045,17 @@ impl Coordinator {
         Ready {
             context,
             key,
-            work: Work::Explain(Box::new((asked.transcript, known))),
+            work: Work::Explain(Box::new((asked.transcript, known, self.sight.take()))),
         }
     }
 
     pub fn situate(&mut self, situation: Situation) {
         self.situation = Some(situation);
+    }
+
+    pub fn see(&mut self, image: Option<Vec<u8>>, hint: Option<&str>) {
+        self.sight = image;
+        self.hint = hint.map(str::to_owned);
     }
 
     fn known(&self, focus: Option<&Focus>) -> String {
@@ -2052,6 +2070,9 @@ impl Coordinator {
                 "Carry is {}",
                 on(situation.active, "active", "paused")
             ));
+            if !situation.screen.is_empty() {
+                lines.push(format!("screen: {}", situation.screen));
+            }
         }
         lines.push(format!("memory rules: {}", self.memory.rules().len()));
         if let Some(situation) = &self.situation
