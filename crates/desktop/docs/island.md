@@ -94,6 +94,12 @@ Enter sends the text as a `Request` through `carry_desktop::island::ask`, with t
 
 Before the request, `island::clarify` checks a table focus that names no column, for example a selection spanning multiple columns or entire rows. A column named in the request wins. Otherwise, if the value already appears in exactly one column, that column is used. If not, the island asks `Which column gets <value>?` with the candidate columns. `Asked::choose` continues the same request. Clarification questions from the demo paths (`Decision::Ask`, `--preview`) go to the island as well. They don't print as numbered lists anymore.
 
+### Seeing the front window
+
+Text that goes to the context answer, not a clear command, carries one picture of the frontmost app's front window. [`carry_desktop::sight`](../src/sight.rs) decides; [`macos/shell/sight.rs`](../src/macos/shell/sight.rs) captures. The capture happens when the text is sent. It records that window alone (desktop-independent `ScreenCaptureKit` filter), so the island never covers it. It is at most 1280 px wide, JPEG at quality 0.6, and goes into the same single `answer()` call as the text context. It stays in memory; it is never written to disk, logs, Langfuse or checkpoints.
+
+There is no picture when `CARRY_CHAT_SCREEN=0`, no model is configured, Carry itself is in front, the front app is on change capture's `DENIED_APPS`, or the focused element is an `AXSecureTextField`. Without Screen Recording permission Carry answers from text and appends "Allow Screen Recording so I can see your window." once per run. The status block tells the model `screen: front window shared with each question` or `screen: off, <reason>`, so "can you see my screen?" gets a true answer. `carry-desktop --glance` runs the same path once and prints the status, the size and the time, with no picture kept.
+
 ## Code
 
 - [`src/island.rs`](../src/island.rs): states, the history, misses and hints, answer lines, clarification, the remember and forget wording, and the request builder.

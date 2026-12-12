@@ -4,9 +4,9 @@ use std::{
 };
 
 use carry_model::{
-    OpenAI, Output,
+    OpenAI, Output, Screenshot,
     json::{Object, object, objects},
-    respond,
+    respond, respond_seeing,
 };
 use carry_observation::Activity;
 use icu_normalizer::ComposingNormalizerBorrowed;
@@ -249,20 +249,54 @@ pub(crate) async fn complete<T: DeserializeOwned + JsonSchema>(
     instructions: &str,
     usage: &mut Option<Usage>,
 ) -> Result<T, DecisionError> {
+    complete_seeing(
+        client,
+        model,
+        context,
+        demonstrations,
+        instructions,
+        None,
+        usage,
+    )
+    .await
+}
+
+pub(crate) async fn complete_seeing<T: DeserializeOwned + JsonSchema>(
+    client: &OpenAI,
+    model: &str,
+    context: &impl Serialize,
+    demonstrations: usize,
+    instructions: &str,
+    image: Option<&[u8]>,
+    usage: &mut Option<Usage>,
+) -> Result<T, DecisionError> {
     let input = serde_json::to_string(context)?;
     let usage = usage.insert(Usage {
         model: model.to_owned(),
         demonstrations,
         ..Usage::default()
     });
-    let reply = respond(
-        client,
-        model,
-        instructions,
-        input,
-        Output::Structured(schemars::schema_for!(T)),
-    )
-    .await
+    let schema = schemars::schema_for!(T);
+    let reply = match image {
+        Some(image) => {
+            let screenshot = Screenshot {
+                image,
+                effort: None,
+                examples: &[],
+            };
+            respond_seeing(client, model, instructions, input, screenshot, schema).await
+        }
+        None => {
+            respond(
+                client,
+                model,
+                instructions,
+                input,
+                Output::Structured(schema),
+            )
+            .await
+        }
+    }
     .map_err(DecisionError::Model)?;
     usage.input = reply.input_tokens;
     usage.output = reply.output_tokens;
