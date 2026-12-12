@@ -1,7 +1,10 @@
 use std::{
     io::{self, BufRead, BufReader, Read},
     process::{Child, ChildStdout},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -25,6 +28,7 @@ pub struct CaptureOptions {
 pub(crate) struct MacosSource {
     child: Arc<Mutex<Child>>,
     stdout: BufReader<ChildStdout>,
+    stopping: Arc<AtomicBool>,
     ended: bool,
 }
 
@@ -76,6 +80,7 @@ impl MacosSource {
         Ok(Self {
             child: Arc::new(Mutex::new(child)),
             stdout,
+            stopping: Arc::default(),
             ended: false,
         })
     }
@@ -89,7 +94,10 @@ impl MacosSource {
     }
 
     pub(crate) fn stopper(&self) -> CaptureStop {
-        CaptureStop(self.child.clone())
+        CaptureStop {
+            child: self.child.clone(),
+            stopping: self.stopping.clone(),
+        }
     }
 
     fn child(&self) -> MutexGuard<'_, Child> {
@@ -106,13 +114,21 @@ impl MacosSource {
         if read == 0 {
             self.ended = true;
             let status = self.child().wait()?;
-            return if status.success() {
+            return if status.success() || (self.stopping.load(Ordering::Acquire) && killed(status))
+            {
                 Ok(None)
             } else {
                 Err(io::Error::other(format!(
                     "native observation source exited: {status}"
                 )))
             };
+        }
+        if !line.ends_with(b"\n") && line.len() as u64 <= MAX_EVENT_BYTES {
+            let status = self.child().wait()?;
+            if self.stopping.load(Ordering::Acquire) && killed(status) {
+                self.ended = true;
+                return Ok(None);
+            }
         }
         decode_event(&line).map(Some)
     }
@@ -147,16 +163,32 @@ impl Drop for MacosSource {
     }
 }
 
+#[cfg(unix)]
+fn killed(status: std::process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal() == Some(9)
+}
+
+#[cfg(not(unix))]
+fn killed(_: std::process::ExitStatus) -> bool {
+    false
+}
+
 #[derive(Clone)]
-pub(crate) struct CaptureStop(Arc<Mutex<Child>>);
+pub(crate) struct CaptureStop {
+    child: Arc<Mutex<Child>>,
+    stopping: Arc<AtomicBool>,
+}
 
 impl CaptureStop {
     pub(crate) fn stop(&self) {
         let mut child = self
-            .0
+            .child
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = child.kill();
+        if matches!(child.try_wait(), Ok(None)) && child.kill().is_ok() {
+            self.stopping.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -194,6 +226,7 @@ mod tests {
         MacosSource {
             child: Arc::new(Mutex::new(child)),
             stdout,
+            stopping: Arc::default(),
             ended: false,
         }
     }

@@ -14,6 +14,7 @@
 | `LiveSource::replay_signals(config, reader, interval)` | Replays `SignalFrame` NDJSON, for example signals from [app profiles](app-profiles.md). |
 | `LiveSource::replay_changes(config, reader, interval)` | Replays `ChangeEvent` NDJSON through the change receiver. |
 | `recv_change_timeout(duration)`, `try_recv_change()` | Next `ChangeEvent`, from a second receiver. Changes don't expire. |
+| `try_recv_captured_change()`, `try_recv_captured_presence()` | A derived edit or presence with the ID of the observation that produced it. `replay_changes` has no observation IDs. |
 | `recv_timeout(duration)`, `try_recv()` | Next fresh `Trigger`. A candidate past its `expires_at_ms` is dropped on receipt (wall clock live, replay cursor in replay). |
 | `pause()`, `resume()`, `stop()`, `status()`, `wait(timeout)` | Pause stops the native helper and clears pending runs; resume starts a new capture session. Drop also stops. `wait` blocks until a replay finishes, stops or fails; then `try_recv` judges staleness at the final cursor. |
 | `progress()` | One `WorkflowProgress` per workflow: `state` (`watching`, `pending`, `held`, `candidate`) and the latest steps with labels, signal names and evidence IDs. |
@@ -35,6 +36,7 @@ Facts are limited to the workflow's wait signals. They include no Accessibility 
 - **Focus:** switching to an app that does not produce the signal a workflow waits for next clears that workflow's binding. A permission change, unavailable Accessibility data, a pause, a session change or a sequence gap clears every binding. This is the generic form of the "switch directly" rule. `PurchaseTrigger` and `MailNumbersCorrelator` keep their stricter app-pair rules and their hold reasons.
 - **Interleaved handoffs:** an opt-in workflow can collect multiple item IDs in the source app and match them one by one in the next app. The focus rule still applies; this does not restore evidence after switching away. Each trigger carries only its own item's facts; workflow progress shows the latest update, not every pending item.
 - **Delivery:** each `(workflow_id, workflow_version, evidence_event_ids)` is delivered once per source, even if the same events are replayed in a later session.
+- **Trace:** `WatchConfig::with_trace` reports each bound workflow’s accepted inputs and next required signal. Match, reset and capture shutdown clear that watch. Only a delivered match allocates an attempt; the trace includes input names and observation IDs, not values.
 - **Privacy:** capture rejects `DecisionMode::Live`, so live screen data is never sent to a model. `Recorded` and `Disabled` are allowed.
 
 ## Try it

@@ -8,7 +8,7 @@ use std::{
 
 use async_stream::stream;
 use axum::{
-    Router,
+    Json, Router,
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
@@ -26,6 +26,17 @@ use super::{
     workflow::Progress,
 };
 use crate::{capture::CaptureOptions, purchase_trigger::ReplayContext};
+
+#[derive(serde::Serialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub(super) enum InspectorMode {
+    Events,
+    LiveTrace,
+    SavedTrace {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
+    },
+}
 
 #[derive(serde::Serialize)]
 struct InitialStatus {
@@ -51,19 +62,26 @@ pub(super) fn router(
     assets: PathBuf,
     capture: Option<CaptureOptions>,
 ) -> Router {
-    let state = StreamState {
-        inspector,
-        capture,
-        start: Arc::new(Once::new()),
-    };
-    Router::new()
-        .route("/api/events", get(events))
+    observation_routes(inspector, capture)
+        .route(
+            "/api/inspector-mode",
+            get(async || Json(InspectorMode::Events)),
+        )
         .fallback_service(ServeDir::new(assets))
-        .with_state(state)
         .layer(middleware::from_fn_with_state(address, local_requests_only))
 }
 
-async fn local_requests_only(
+pub(super) fn observation_routes(inspector: Inspector, capture: Option<CaptureOptions>) -> Router {
+    Router::new()
+        .route("/api/events", get(events))
+        .with_state(StreamState {
+            inspector,
+            capture,
+            start: Arc::new(Once::new()),
+        })
+}
+
+pub(super) async fn local_requests_only(
     State(address): State<SocketAddr>,
     request: Request,
     next: Next,
@@ -104,7 +122,7 @@ fn same_origin(headers: &HeaderMap, address: SocketAddr) -> bool {
             .is_none_or(|site| site == "same-origin" || site == "none")
 }
 
-fn encode(name: &'static str, data: impl serde::Serialize) -> Event {
+pub(super) fn encode(name: &'static str, data: impl serde::Serialize) -> Event {
     Event::default()
         .event(name)
         .json_data(data)

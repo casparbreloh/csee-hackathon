@@ -33,11 +33,12 @@ export class InspectorDriver {
   private events = new Map<string, ReturnType<typeof fixture>>();
   constructor(private page: Page, private context: BrowserContext) {}
 
-  async open(purchaseMode = false, signalReplay = false) {
+  async open(purchaseMode = false, signalReplay = false, configure?: (path: string | undefined, response: ServerResponse) => boolean) {
     this.purchaseMode = purchaseMode;
     if (purchaseMode) this.profiles = JSON.parse(await readFile('../profiles/purchase.v1.json', 'utf8'));
     const dist = resolve('dist');
     const server = createServer(async (req, res) => {
+      if (configure?.(req.url, res)) return;
       if (req.url === '/api/events') {
         this.subscriptions++;
         this.response = res;
@@ -74,7 +75,7 @@ export class InspectorDriver {
       };
     });
     await this.page.goto(url);
-    await this.shouldShowLive();
+    if (!configure) await this.shouldShowLive();
   }
 
   async dispose() {
@@ -119,6 +120,13 @@ export class InspectorDriver {
   private eventButton(id: string) { return this.page.getByRole('button', { name: `Inspect ${id}`, exact: true }); }
   private details() { return this.page.getByRole('complementary', { name: 'Event details' }); }
   async selectEvent(id: string) { await this.eventButton(id).click(); }
+  async switchView(name: 'Events' | 'Carry Trace') {
+    await this.page.getByRole('tablist', { name: 'Inspector views' }).getByRole('tab', { name, exact: true }).click();
+  }
+
+  async waitForEventSubscription() {
+    await expect.poll(() => this.subscriptions).toBeGreaterThan(0);
+  }
 
   async publishSelection(id: string, selection: Record<string, unknown> = requestSelection.selection, windowTitle: string | null = requestSelection.window_title) {
     this.emit(fixture(id, { ...requestSelection, selection, window_title: windowTitle }));
@@ -237,14 +245,14 @@ export class InspectorDriver {
   async shouldShowMatchingOverviewAndJson(id: string) {
     const fixture = this.events.get(id);
     if (!fixture) throw new Error(`Unknown fixture: ${id}`);
-    await this.page.getByRole('tab', { name: 'Overview' }).click();
-    const panel = this.page.getByRole('tabpanel');
+    await this.details().getByRole('tab', { name: 'Overview' }).click();
+    const panel = this.details().getByRole('tabpanel', { name: 'Overview' });
     await expect(panel).toContainText('Live macOS');
     await expect(panel.locator('dt').filter({ hasText: /^Sequence$/ }).locator('+ dd')).toHaveText(String(fixture.sequence));
     await expect(panel.locator('dt').filter({ hasText: /^Session$/ }).locator('+ dd')).toHaveText(fixture.session_id);
     await expect(panel.locator('dt').filter({ hasText: /^Observed$/ }).locator('+ dd')).toHaveText(new Date(fixture.observed_at_ms).toISOString());
-    await this.page.getByRole('tab', { name: 'JSON' }).click();
-    await expect.poll(async () => JSON.parse(await this.page.getByRole('tabpanel').innerText())).toEqual(fixture);
+    await this.details().getByRole('tab', { name: 'JSON' }).click();
+    await expect.poll(async () => JSON.parse(await this.details().getByRole('tabpanel', { name: 'JSON' }).innerText())).toEqual(fixture);
   }
 
   async copySelectedEvent() { await this.page.getByRole('button', { name: 'Copy event JSON' }).click(); }
@@ -356,7 +364,7 @@ export class InspectorDriver {
   }
 
   async shouldShowDeniedPermissionWithoutApp() {
-    const panel = this.page.getByRole('tabpanel');
+    const panel = this.details().getByRole('tabpanel', { name: 'Overview' });
     await expect(panel).toContainText('Denied');
     await expect(panel.locator('dt').filter({ hasText: /^App$/ }).locator('+ dd')).toHaveText('—');
   }

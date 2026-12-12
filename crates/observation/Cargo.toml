@@ -13,6 +13,7 @@ name = "import-marble-purchase"
 path = "src/marble_purchase/main.rs"
 
 [dependencies]
+carry-trace = { path = "../trace" }
 async-stream = "0.3"
 axum = "0.8"
 carry-model = { path = "../model" }
