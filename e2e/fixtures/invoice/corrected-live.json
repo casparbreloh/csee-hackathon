@@ -1,0 +1,9 @@
+{
+  "profiles": "profile.json",
+  "workflows": [
+    {
+      "workflow": "../../../crates/observation/workflows/numbers-finder.json",
+      "routine": "corrected-routine.json"
+    }
+  ]
+}
