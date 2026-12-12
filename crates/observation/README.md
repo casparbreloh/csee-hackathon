@@ -7,6 +7,7 @@
 - Field values may contain sensitive text; output is not redacted or encrypted. Secure text-field values are not read. Use fictional data.
 - [Live event inspector](docs/inspector.md): standalone local browser UI for recent capture events.
 - [Configurable event workflows](docs/event-workflows.md): offline named-signal replay and candidate handoff.
+- [OCEL export](docs/ocel-export.md): import a fictional replay into Propel for offline analysis.
 - [Numbers → Finder purchase trigger](docs/purchase-trigger.md): observation-only decision rule for live capture or NDJSON replay.
 - [Historical Marble purchase replay](docs/marble-purchase.md): offline import with time-bounded replay and separate evaluation labels.
 - [Mail → Numbers request correlation](docs/mail-numbers.md): subject-only Mail capture and a matching selected request, without Finder.
