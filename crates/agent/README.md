@@ -105,6 +105,34 @@ Use the one-based `ordinal` to locate a fixture. The input’s supported targets
 
 `carry_agent::live` turns a workflow trigger from observation's `LiveSource` into a routine offer. A `RoutineTemplate` per workflow says how to build the `Routine` from the host's `Desk` reads, and the `Coordinator` owns the lifecycle: pending candidate, deadline, item switches, dedup, decision, fresh reads and Tab. See the [live loop guide](../desktop/docs/live-loop.md).
 
+## Learn from repetition
+
+`carry_agent::learn` turns the user's own repeated edits into routines, without a workflow file or a routine template. Two consistent examples on different items are enough. The third similar item gets an offer.
+
+- **Input:** `ObservedEdit { at_ms, app, item: ItemKey, target: Target }`. The `target` is a `Cells`, `Text` or `File` target with `before` values.
+  - For a table row, the `ItemKey` is the row key and must equal `target.row`.
+  - For a form, the key names the window or document and its field set.
+  - For a file, the key is the name stem and must match `target.name`.
+  - `History::record` rejects an edit whose key names another item.
+- **History:** `History` holds the last `History::CAPACITY` edits of a session, in memory only. Edits on the same item merge from the first `before` to the last `after`. A value the user reverted drops out, so repeating work on one item counts once.
+- **Shapes:** examples group by app and shape.
+  - Cells: the table and the set of edited columns.
+  - Text: the set of field labels, compared like `same_label`.
+  - File: the from-folder and the to-folder.
+- **Landing:** `History::learned(&Landing)` returns a `Learned` routine only when all of these hold:
+  - exactly one shape fits the landing's `Place` (`Table`, `Form` with the labels present, or `Folder`);
+  - that shape has at least two examples;
+  - the landed item is not one of them.
+- **Binding decides.** `Learned::routine(item, session, desk)` builds an ordinary `Routine` from fresh `Desk` reads. Every example shares one constant fact, so `Matcher::Identity` compares them as one group. Each column or field gets a rule:
+  - `fixed` when every example wrote the same value;
+  - `current` when every example's value equals a fact of its own row, read fresh from the table.
+  - When no rule fits all examples, the latest example's value is written as `fixed`, and the quiet-twin rule keeps the group silent.
+  - When several rules fit but predict different values for the new item, the snapshot is marked incomplete, so the decision is Wait.
+  - A new item that already holds the values stays quiet, because nothing would change.
+  - Forms and files learn constants only. Their examples cannot be reread.
+- **Offer:** `Coordinator::record(edit)` stores an edit. `Coordinator::land(landing)` starts the same pending decision as a workflow trigger: `due`, `decide`, `settle` and `accept` run unchanged. That keeps the fresh reads before display and on Tab, the generation checks, the deadline and (item, session, revision) dedup, where the revision is a hash of the built routine. Learned routines never call a model. `Coordinator::evidence(trace_id)` names the last two example items, in process. `Coordinator::forget()` clears the history, for example when a new capture session starts.
+- **Privacy:** the edit values stay in process. The trace exports the same kinds, counts and scores as any routine offer.
+
 ## Langfuse
 
 Set `LANGFUSE_BASE_URL` to your project’s HTTPS origin, plus `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the process environment. Omit all three to disable export. Only loopback endpoints allow plain HTTP. Keep keys out of fixture files.
