@@ -200,3 +200,19 @@ fn targets_require_something_to_fill() {
         assert!(Proposal::from_json(&serde_json::to_vec(&data).unwrap()).is_err());
     }
 }
+
+#[test]
+fn preview_requires_named_kinds() {
+    for data in [
+        json!({"kind":0}),
+        json!({"kind":1,"question":"Which queue?"}),
+        json!({"kind":2,"action":{"branch":"route","item":"P-104","destination":"Review"},"reason":"Matched","runs":2}),
+    ] {
+        for input in [data.clone(), json!({"expected":data})] {
+            assert!(
+                Proposal::from_json(&serde_json::to_vec(&input).unwrap()).is_err(),
+                "{input}"
+            );
+        }
+    }
+}

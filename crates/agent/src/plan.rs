@@ -176,16 +176,12 @@ pub enum Proposal {
 impl Proposal {
     pub fn from_json(bytes: &[u8]) -> serde_json::Result<Self> {
         #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Input {
-            Scenario { expected: Object<Proposal> },
-            Bare(Proposal),
+        struct Scenario {
+            expected: Object<Proposal>,
         }
-        let Object(input) = serde_json::from_slice(bytes)?;
-        Ok(match input {
-            Input::Scenario { expected } => expected.0,
-            Input::Bare(proposal) => proposal,
-        })
+        serde_json::from_slice::<Object<Scenario>>(bytes)
+            .map(|scenario| scenario.0.expected.0)
+            .or_else(|_| serde_json::from_slice::<Object<Proposal>>(bytes).map(|p| p.0))
     }
 }
 
