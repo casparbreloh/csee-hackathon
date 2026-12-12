@@ -396,13 +396,18 @@ pub struct Evidence {
     pub evidence_event_ids: [String; 2],
 }
 
-#[derive(PartialEq, Eq)]
 struct Identity {
     item: String,
     session: String,
+    at_ms: u64,
 }
 
 impl Identity {
+    fn keeps(&self, incoming: &Self) -> bool {
+        self.at_ms > incoming.at_ms
+            || (self.session == incoming.session && self.item == incoming.item)
+    }
+
     fn at(presence: &Presence) -> Option<Self> {
         let item = match &presence.at {
             Spot::Row { row_key, .. } => row_key.clone(),
@@ -416,6 +421,7 @@ impl Identity {
         Some(Self {
             item,
             session: presence.session_id.clone(),
+            at_ms: presence.at_ms,
         })
     }
 }
@@ -756,14 +762,14 @@ impl Coordinator {
         let identity = Identity {
             item: trigger.candidate.request_id.clone(),
             session: trigger.session_id.clone(),
+            at_ms: trigger
+                .facts
+                .iter()
+                .map(|fact| fact.observed_at_ms)
+                .max()
+                .unwrap_or_default(),
         };
-        let matched_ms = trigger
-            .facts
-            .iter()
-            .map(|fact| fact.observed_at_ms)
-            .max()
-            .unwrap_or_default();
-        if self.keeps(&identity, matched_ms) {
+        if self.keeps(&identity) {
             return true;
         }
         self.start(Pending {
@@ -833,7 +839,7 @@ impl Coordinator {
                 if !self.history.learns(app, "text") {
                     return false;
                 }
-                if self.keeps(&identity, presence.at_ms) {
+                if self.keeps(&identity) {
                     return true;
                 }
                 let Ok(slots) = desk.fields(app) else {
@@ -866,7 +872,7 @@ impl Coordinator {
 
     fn leave(&mut self, app: &str, here: &Identity) {
         let left = |source: &Source, identity: &Identity| {
-            matches!(source, Source::Learned(_)) && source.anchor() == app && identity != here
+            matches!(source, Source::Learned(_)) && source.anchor() == app && !identity.keeps(here)
         };
         if self
             .pending
@@ -902,8 +908,9 @@ impl Coordinator {
         let identity = Identity {
             item: landing.item.as_str().to_owned(),
             session: landing.session_id.clone(),
+            at_ms: landing.at_ms,
         };
-        if self.keeps(&identity, landing.at_ms) {
+        if self.keeps(&identity) {
             return true;
         }
         let evidence = Evidence {
@@ -931,6 +938,7 @@ impl Coordinator {
             identity: Identity {
                 item: format!("{REQUESTED}-{}-{:x}", request.at_ms, request.revision()),
                 session: request.session_id.clone(),
+                at_ms: request.at_ms,
             },
             evidence: Evidence {
                 workflow_id: REQUESTED.to_owned(),
@@ -951,13 +959,12 @@ impl Coordinator {
         true
     }
 
-    fn keeps(&self, identity: &Identity, at_ms: u64) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|pending| pending.identity == *identity && pending.deadline_ms >= at_ms)
-            || self.in_flight.upgrade().is_some_and(|context| {
-                context.identity == *identity && context.valid(self.generation, at_ms)
-            })
+    fn keeps(&self, identity: &Identity) -> bool {
+        self.pending.as_ref().is_some_and(|pending| {
+            pending.identity.keeps(identity) && pending.deadline_ms >= identity.at_ms
+        }) || self.in_flight.upgrade().is_some_and(|context| {
+            context.identity.keeps(identity) && context.valid(self.generation, identity.at_ms)
+        })
     }
 
     fn start(&mut self, pending: Pending) {

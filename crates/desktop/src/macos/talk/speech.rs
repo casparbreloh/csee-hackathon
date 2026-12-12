@@ -1,12 +1,20 @@
-use super::super::{Result, ui::tick};
+use super::{
+    super::{Result, ui::tick},
+    focus,
+};
 use block2::RcBlock;
-use carry_desktop::talk::Speech;
+use carry_desktop::{
+    speech::{By, Choice, ENGINE_SETTING, Hex, choose, recognize, status},
+    talk::Speech,
+};
 use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
 use objc2_avf_audio::{
     AVAudioApplication, AVAudioApplicationRecordPermission, AVAudioRecorder, AVFormatIDKey,
     AVNumberOfChannelsKey, AVSampleRateKey,
 };
-use objc2_foundation::{NSDictionary, NSError, NSLocale, NSNumber, NSString, NSURL};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSError, NSLocale, NSNumber, NSString, NSURL, NSUserDefaults,
+};
 use objc2_speech::{
     SFSpeechRecognitionResult, SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus,
     SFSpeechURLRecognitionRequest,
@@ -62,6 +70,30 @@ pub(in crate::macos) fn microphone() -> Grant {
     }
 }
 
+fn choice() -> Choice {
+    let stored = NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str(ENGINE_SETTING))
+        .map(|value| value.to_string());
+    Choice::setting(stored.as_deref())
+}
+
+pub(in crate::macos) fn engine() -> String {
+    let choice = choice();
+    status(choice, choose(choice, Hex::locate).as_ref())
+}
+
+pub(in crate::macos) fn hear(file: &Path) -> Result<()> {
+    let mut apple = Apple::new();
+    apple.file = Some(file.to_owned());
+    println!("Talk engine: {}", apple.engine());
+    apple.start()?;
+    match apple.finish()? {
+        Some(text) if !text.trim().is_empty() => println!("Heard: {}", text.trim()),
+        _ => println!("Talk: nothing heard"),
+    }
+    Ok(())
+}
+
 pub(in crate::macos) enum Engine {
     Apple(Apple),
     Transcript(PathBuf),
@@ -108,6 +140,9 @@ impl Speech for Engine {
 }
 
 pub(in crate::macos) struct Apple {
+    choice: Choice,
+    hex: Option<Hex>,
+    hints: Vec<String>,
     locale: String,
     file: Option<PathBuf>,
     recorder: Option<Retained<AVAudioRecorder>>,
@@ -120,7 +155,11 @@ impl Apple {
             .ok()
             .filter(|locale| !locale.trim().is_empty())
             .unwrap_or_else(|| "en-US".into());
+        let choice = choice();
         Self {
+            choice,
+            hex: choose(choice, Hex::locate),
+            hints: Vec::new(),
             locale,
             file: env::var_os("CARRY_SPEECH_FILE").map(PathBuf::from),
             recorder: None,
@@ -129,10 +168,15 @@ impl Apple {
     }
 
     fn engine(&self) -> String {
-        match &self.file {
-            Some(_) => format!("Apple on-device · {} · file", self.locale),
-            None => format!("Apple on-device · {} · microphone", self.locale),
-        }
+        let source = match &self.file {
+            Some(_) => "file",
+            None => "microphone",
+        };
+        format!(
+            "{} · {} · {source}",
+            status(self.choice, self.hex.as_ref()),
+            self.locale
+        )
     }
 
     fn record(&mut self) -> Result<()> {
@@ -203,9 +247,15 @@ impl Apple {
         let request = unsafe {
             SFSpeechURLRecognitionRequest::initWithURL(SFSpeechURLRecognitionRequest::alloc(), &url)
         };
+        let hints = self
+            .hints
+            .iter()
+            .map(|hint| NSString::from_str(hint))
+            .collect::<Vec<_>>();
         unsafe {
             request.setRequiresOnDeviceRecognition(true);
             request.setShouldReportPartialResults(false);
+            request.setContextualStrings(&NSArray::from_retained_slice(&hints));
         }
         let answer: Answer = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&answer);
@@ -249,10 +299,12 @@ impl Speech for Apple {
     type Error = Box<dyn std::error::Error>;
 
     fn start(&mut self) -> Result<()> {
-        if self.file.is_some() {
-            return Ok(());
+        if self.file.is_none() {
+            self.record()?;
         }
-        self.record()
+        self.hints = focus::hints().unwrap_or_default();
+        println!("Talk: {} hints", self.hints.len());
+        Ok(())
     }
 
     fn finish(&mut self) -> Result<Option<String>> {
@@ -264,7 +316,23 @@ impl Speech for Apple {
                 self.recording.clone()
             }
         };
-        let heard = self.recognize(&path);
+        let heard = recognize(
+            self.hex.as_ref(),
+            &path,
+            || tick(0.01),
+            |path, miss| {
+                if let Some(miss) = miss {
+                    println!("Talk: {miss} · Apple on-device answers");
+                }
+                self.recognize(path)
+            },
+        )
+        .map(|heard| {
+            if heard.by == By::Hex {
+                println!("Talk: heard by Hex");
+            }
+            heard.text
+        });
         if self.file.is_none() {
             let _ = std::fs::remove_file(&self.recording);
         }

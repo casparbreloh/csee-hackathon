@@ -1,5 +1,12 @@
 use crate::OpenAI;
-use rig_core::completion::{CompletionRequest, CompletionResponse, message::StopReason};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rig_core::completion::{
+    CompletionRequest, CompletionResponse,
+    message::{
+        DocumentSourceKind, Image, ImageDetail, ImageMediaType, Message, StopReason, UserContent,
+    },
+};
+use serde_json::json;
 
 pub enum Output {
     Structured(schemars::Schema),
@@ -24,6 +31,43 @@ pub async fn respond(
         Output::Structured(schema) => request.output_schema(schema),
         Output::Text { max_tokens } => request.max_tokens(max_tokens),
     };
+    send(client, model, request).await
+}
+
+pub struct Screenshot<'a> {
+    pub image: &'a [u8],
+    pub effort: Option<&'a str>,
+}
+
+pub async fn respond_seeing(
+    client: &OpenAI,
+    model: &str,
+    instructions: &str,
+    input: String,
+    screenshot: Screenshot<'_>,
+    schema: schemars::Schema,
+) -> Result<Response, Option<http::StatusCode>> {
+    let image = Image {
+        data: DocumentSourceKind::Base64(STANDARD.encode(screenshot.image)),
+        media_type: Some(ImageMediaType::sniff(screenshot.image).unwrap_or(ImageMediaType::PNG)),
+        detail: Some(ImageDetail::High),
+        native: None,
+    };
+    let prompt = Message::from(vec![UserContent::text(input), UserContent::Image(image)]);
+    let mut request = CompletionRequest::new(prompt)
+        .preamble(instructions)
+        .output_schema(schema);
+    if let Some(effort) = screenshot.effort {
+        request = request.additional_params(json!({"reasoning": {"effort": effort}}));
+    }
+    send(client, model, request).await
+}
+
+async fn send(
+    client: &OpenAI,
+    model: &str,
+    request: CompletionRequest,
+) -> Result<Response, Option<http::StatusCode>> {
     let reply = client
         .completion(model)
         .call(request)

@@ -62,9 +62,12 @@ pub(crate) enum Mark {
     Stale,
     Listening,
     Heard(String),
+    Bare,
+    Typing(String),
 }
 
 enum Face<'a> {
+    Bare,
     Tab,
     Sign(&'a str),
     Words(&'a str, u32),
@@ -136,15 +139,34 @@ fn layered(rect: NSRect, mtm: MainThreadMarker) -> (Retained<NSView>, Retained<C
 
 impl Marker {
     pub(crate) fn new(at: Placed, mtm: MainThreadMarker) -> Self {
+        Self::showing(at, Mark::Tab, mtm)
+    }
+
+    pub(crate) fn showing(at: Placed, mark: Mark, mtm: MainThreadMarker) -> Self {
         let marker = Self {
             panel: overlay(frame(at.x, at.y, 1., 1., mtm), mtm),
             at,
-            mark: Mark::Tab,
+            mark,
             ink: cursor_colour().hex(),
         };
         marker.draw(mtm);
         marker.panel.orderFrontRegardless();
         marker
+    }
+
+    pub(crate) fn shift(&mut self, x: f64, y: f64, mtm: MainThreadMarker) {
+        self.at = Placed { x, y, ..self.at };
+        let size = self.panel.frame().size;
+        self.panel
+            .setFrame_display(frame(x - PAD, y - PAD, size.width, size.height, mtm), true);
+    }
+
+    pub(crate) fn at(&self) -> Placed {
+        self.at
+    }
+
+    pub(crate) fn ink(&self) -> u32 {
+        self.ink
     }
 
     pub(crate) fn place(&mut self, at: Placed, mtm: MainThreadMarker) {
@@ -162,7 +184,7 @@ impl Marker {
         let scale = size / 24.;
         let em = PILL_FONT * size / CURSOR;
         let ink = hex(match self.mark {
-            Mark::Tab | Mark::Done | Mark::Listening => self.ink,
+            Mark::Tab | Mark::Done | Mark::Listening | Mark::Bare | Mark::Typing(_) => self.ink,
             Mark::Stale => STALE,
             Mark::Heard(_) => GHOST,
         });
@@ -170,6 +192,8 @@ impl Marker {
         let word = NSFont::systemFontOfSize_weight(em, 0.23);
         let glyph = NSFont::systemFontOfSize_weight(em * 1.3, 0.4);
         let face = match &self.mark {
+            Mark::Bare => Face::Bare,
+            Mark::Typing(text) => Face::Words(text, self.ink),
             Mark::Tab => Face::Tab,
             Mark::Done => Face::Sign("✓"),
             Mark::Stale => Face::Sign("×"),
@@ -178,12 +202,16 @@ impl Marker {
         };
         let icon = 1.05 * em;
         let pill_width = match face {
+            Face::Bare => 0.,
             Face::Tab => 0.45 * em + icon + 0.26 * em + width("tab", &word, mtm) + 0.55 * em,
             Face::Sign(sign) => (width(sign, &glyph, mtm) + 0.9 * em).max(pill_height),
             Face::Words(text, _) => width(text, &word, mtm) + 1.1 * em,
         };
         let height = 2. * PAD + size.max(pill_height);
-        let total = 2. * PAD + size + GAP + pill_width;
+        let total = match face {
+            Face::Bare => 2. * PAD + size,
+            _ => 2. * PAD + size + GAP + pill_width,
+        };
         self.panel.setFrame_display(
             frame(self.at.x - PAD, self.at.y - PAD, total, height, mtm),
             true,
@@ -208,6 +236,10 @@ impl Marker {
         let fill = ink.CGColor();
         layer.addSublayer(&shape(&kite, Some(&fill), &fill, 3.6 * scale));
         root.addSubview(&cursor);
+        if matches!(face, Face::Bare) {
+            self.panel.setContentView(Some(&root));
+            return;
+        }
         let (pill, paper_layer) = layered(
             NSRect::new(
                 NSPoint::new(PAD + size + GAP, middle - pill_height / 2.),
@@ -234,6 +266,7 @@ impl Marker {
             pill.addSubview(&label);
         };
         match face {
+            Face::Bare => {}
             Face::Tab => {
                 let (mark, strokes) = layered(
                     NSRect::new(

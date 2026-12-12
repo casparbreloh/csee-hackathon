@@ -217,7 +217,7 @@ pub(super) struct Window {
 
 impl Window {
     pub(super) fn new(target: Retained<Target>, mtm: MainThreadMarker) -> Self {
-        let height = TOP + ROW * ALL.len() as f64 + 16.;
+        let height = TOP + ROW * (ALL.len() + 1) as f64 + 16.;
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
@@ -337,6 +337,19 @@ impl Window {
             ));
             view.addSubview(&button);
         }
+        let engine = talk::engine();
+        println!("Speech engine: {engine}");
+        label(
+            view,
+            &format!("Speech engine · {engine}"),
+            NSRect::new(
+                NSPoint::new(20., height - TOP - ROW * (ALL.len() + 1) as f64 + 10.),
+                NSSize::new(WIDTH - 40., 20.),
+            ),
+            13.,
+            &muted,
+            mtm,
+        );
     }
 
     pub(super) fn close(&self) {
