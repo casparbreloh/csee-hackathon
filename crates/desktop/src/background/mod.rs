@@ -576,7 +576,7 @@ impl JobDir {
     }
 
     pub fn asked(&self) -> Option<String> {
-        if self.reply().exists() {
+        if self.stopping() || self.reply().exists() {
             return None;
         }
         let asked: Asked = read_json(&self.question()).ok()?;
@@ -584,6 +584,9 @@ impl JobDir {
     }
 
     pub fn answer(&self, go_on: bool) -> io::Result<()> {
+        if go_on && self.asked().is_none() {
+            return Err(io::Error::other("No pending question to approve"));
+        }
         if !go_on {
             self.stop()?;
         }
@@ -601,7 +604,7 @@ impl JobDir {
         let started = Instant::now();
         let answer = loop {
             if let Ok(text) = fs::read_to_string(self.reply()) {
-                break text.trim() == "continue";
+                break !self.stopping() && text.trim() == "continue";
             }
             if self.stopping() {
                 break false;

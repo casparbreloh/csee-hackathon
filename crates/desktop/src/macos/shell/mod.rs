@@ -239,12 +239,18 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             wake::mark(format_args!("shell woke · {woke:?}"));
             wakes.wake(woke);
         }
-        for pressed in island::pressed() {
+        let keys = island::pressed();
+        let escape = keys.contains(&Pressed::Escape)
+            || inputs.iter().any(|input| matches!(input, Input::Escape));
+        for pressed in keys {
             match pressed {
                 Pressed::Escape => inputs.push(Input::Escape),
                 Pressed::Tab => {
                     let mut shown = front.borrow_mut();
-                    if matches!(shown.island.view(), View::Waiting { .. }) && jobs.answer(true) {
+                    if !escape
+                        && matches!(shown.island.view(), View::Waiting { .. })
+                        && jobs.answer(true)
+                    {
                         println!("Gate: continue");
                         shown.island.working(0, "Continuing");
                         shown.show(mtm);
@@ -268,7 +274,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             front.borrow().island.view(),
             View::Working { .. } | View::Waiting { .. }
         );
-        if working && inputs.iter().any(|input| matches!(input, Input::Escape)) && jobs.stop() {
+        if working && escape && jobs.stop() {
             println!("Background: stop requested");
         }
         handle(&mut source, &front, inputs, mtm);

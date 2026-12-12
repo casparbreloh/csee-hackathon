@@ -673,3 +673,14 @@ async fn esc_at_the_gate_stops_the_guest_and_nothing_is_offered() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn a_late_tab_cannot_approve_a_job_after_escape() -> Result {
+    let office = office()?;
+    let task = Task::operate(GOAL, &office.folder)?;
+    let job = Layout::new(&office.root).create(&task, "job-late-tab")?;
+    job.stop()?;
+    assert!(job.answer(true).is_err());
+    assert!(job.stopping());
+    Ok(())
+}
