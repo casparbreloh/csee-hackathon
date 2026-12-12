@@ -170,3 +170,24 @@ async fn a_changed_or_unreadable_snapshot_at_tab_writes_nothing() {
         assert!(!built);
     }
 }
+
+#[tokio::test]
+async fn the_live_numbers_and_textedit_routines_each_offer_one_named_edit() {
+    for (routine, row) in [
+        (
+            include_str!("../../agent/tests/fixtures/routine-numbers.json"),
+            r#"Numbers · Orders · row "O-311" · Status → "Shipped""#,
+        ),
+        (
+            include_str!("../../agent/tests/fixtures/routine-textedit.json"),
+            r#"TextEdit · Body → "Friendly reminder: this invoice is overdue. Could you confirm when payment is scheduled?""#,
+        ),
+    ] {
+        let shown = suggest(|| Ok(routine.as_bytes().to_vec()), |_| true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.items.concat(), row);
+        assert_eq!(shown.runs, 1);
+    }
+}

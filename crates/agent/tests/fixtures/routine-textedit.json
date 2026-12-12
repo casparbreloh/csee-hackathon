@@ -1,0 +1,24 @@
+{
+  "examples": [
+    {
+      "item":"INV-118", "facts":{"Stage":"Overdue"},
+      "changes":[{"app":"TextEdit","summary":"Draft the reminder","target":{
+        "kind":"text","fields":[{"label":"Body","value":"Friendly reminder: this invoice is overdue. Could you confirm when payment is scheduled?"}]
+      }}]
+    },
+    {
+      "item":"INV-120", "facts":{"Stage":"Paid"},
+      "changes":[{"app":"TextEdit","summary":"Draft the thank-you","target":{
+        "kind":"text","fields":[{"label":"Body","value":"Thanks, your payment arrived."}]
+      }}]
+    }
+  ],
+  "current": {
+    "item":"INV-2041", "session":"Invoices", "focused":"draft", "complete":true,
+    "facts":{"Stage":"Overdue"},
+    "slots":[{"item":"INV-2041","handle":"draft","app":"TextEdit","target":{
+      "kind":"text","focus":"Body",
+      "fields":[{"label":"Body","observed":"","rule":{"fixed":["Thanks, your payment arrived.","Friendly reminder: this invoice is overdue. Could you confirm when payment is scheduled?"]}}]
+    }}]
+  }
+}
