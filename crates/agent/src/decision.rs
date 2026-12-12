@@ -1,4 +1,7 @@
-use std::{borrow::Cow, collections::HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use carry_observation::Activity;
 use icu_normalizer::ComposingNormalizerBorrowed;
@@ -42,8 +45,15 @@ fn valid_events(events: &[Activity]) -> bool {
             .all(|event| visible(&event.item) && visible(&event.app) && has_text(&event.activity))
 }
 
+fn actions(events: &[Activity]) -> Vec<(Cow<'_, str>, Cow<'_, str>)> {
+    events
+        .iter()
+        .map(|event| (NFC.normalize(&event.app), NFC.normalize(&event.activity)))
+        .collect()
+}
+
 impl Context {
-    fn eligible_selection(&self) -> Option<&Request> {
+    fn eligible_sources(&self) -> Option<(&Request, Vec<&Demonstration>)> {
         let selected = self.selected.as_ref()?;
         if self.recent.last()?.item != selected.id
             || !valid_events(&self.recent)
@@ -61,8 +71,9 @@ impl Context {
         let queues = self.destinations.iter().map(String::as_str);
         canonical_keys(ids.chain([selected.id.as_str()]), visible)?;
         canonical_keys(queues.chain([selected.queue.as_str()]), visible)?;
-        let mut supported = false;
-        for Demonstration { events, result } in &self.demonstrations {
+        let mut groups = HashMap::<_, Vec<_>>::new();
+        for demo in &self.demonstrations {
+            let Demonstration { events, result } = demo;
             if !valid_events(events)
                 || events.iter().any(|event| event.item != result.id)
                 || !visible(&result.queue)
@@ -70,9 +81,37 @@ impl Context {
             {
                 return None;
             }
-            supported |= self.destinations.contains(&result.queue);
+            groups.entry(actions(events)).or_default().push(demo);
         }
-        supported.then_some(selected)
+        let current = self
+            .recent
+            .iter()
+            .all(|event| event.item == selected.id)
+            .then(|| actions(&self.recent));
+        let mut sources = Vec::new();
+        let mut ask_only = false;
+        for (key, group) in groups {
+            let queue = &group[0].result.queue;
+            let supported = self.destinations.contains(queue)
+                && group.iter().all(|demo| demo.result.queue == *queue);
+            if current.as_ref() == Some(&key) {
+                if supported {
+                    return Some((selected, group));
+                }
+                ask_only = true;
+            }
+            if supported {
+                sources.extend(group);
+            }
+        }
+        let first = sources.first()?;
+        if ask_only {
+            if sources.iter().all(|d| d.result.queue == first.result.queue) {
+                return None;
+            }
+            sources.clear();
+        }
+        Some((selected, sources))
     }
 }
 
@@ -249,7 +288,7 @@ pub(crate) async fn decide_inner(
     context: &Context,
     usage: &mut Option<Usage>,
 ) -> Result<Decision, DecisionError> {
-    let Some(selected) = context.eligible_selection() else {
+    let Some((selected, sources)) = context.eligible_sources() else {
         return Ok(Decision::Wait);
     };
     let answer: Answer = complete(
@@ -274,16 +313,9 @@ pub(crate) async fn decide_inner(
         }
         Choice::Ask { .. } => Decision::Wait,
         Choice::Offer { source_id } => {
-            let Some(example) = context
-                .demonstrations
-                .iter()
-                .find(|d| d.result.id == source_id)
-            else {
+            let Some(example) = sources.into_iter().find(|d| d.result.id == source_id) else {
                 return Ok(Decision::Wait);
             };
-            if !context.destinations.contains(&example.result.queue) {
-                return Ok(Decision::Wait);
-            }
             Decision::Offer(Offer {
                 feedback: Default::default(),
                 request: selected.clone(),

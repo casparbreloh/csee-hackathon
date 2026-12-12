@@ -6,6 +6,8 @@ Keep `kind` first in every variant of the response schema. In live Luna replays,
 
 Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each example needs a distinct request ID, visible events for that ID and a final result. The latest event must name the selection exactly. Use one spelling of the selected ID throughout the activity and omit the current queue from the destinations. Carry rejects duplicate request IDs or destinations, including canonically equivalent Unicode spellings. Citations and queue permissions still require exact strings. Treat a demonstrated final queue as terminal for this single-step workflow. Invalid context yields `Wait` before the model call. Invalid model output is an error.
 
+For model-backed routing, examples with the same ordered app and activity text must all lead to one permitted queue. Text comparison preserves case, spacing and event order with Unicode canonical equivalence. IDs identify the items and timestamps establish order. When all recent events belong to the selected item and match a group exactly, only that group can supply the citation. If the exact group cannot support a move, Carry can still ask a question when other consistent groups support different permitted queues. With no available move or clarification it waits locally. The model sees the full history whenever it is called.
+
 Live routes and description matching expect the OpenAI Responses format. A completed response must contain one completed assistant answer with text parts and no error or refusal. Reasoning may precede the answer if its status is absent, null or completed. A gateway that omits completion status or returns multiple messages fails this check. Carry records the attempted generation and any usage but excludes failed decisions from model latency scores.
 
 Decision errors retain the HTTP status when available or the JSON error category for malformed answers. The agent discards response bodies, headers and request URLs from these errors.
@@ -48,13 +50,13 @@ From the repository root, run the offline suite with no credentials. It exercise
 cargo test --locked -p carry-agent
 ```
 
-Set `OPENAI_API_KEY` in the process environment or the main checkout’s ignored `.env`. When running inside a Git worktree, Carry locates the shared checkout via `git rev-parse --git-common-dir` and reads only the OpenAI key. A custom endpoint requires both `OPENAI_BASE_URL` and `OPENAI_API_KEY` in the environment. Optionally select a model with `CARRY_MODEL`. The command makes eight model requests and simulates acceptance in memory. It never operates the desktop.
+Set `OPENAI_API_KEY` in the process environment or the main checkout’s ignored `.env`. When running inside a Git worktree, Carry locates the shared checkout via `git rev-parse --git-common-dir` and reads only the OpenAI key. A custom endpoint requires both `OPENAI_BASE_URL` and `OPENAI_API_KEY` in the environment. Optionally select a model with `CARRY_MODEL`. The eight cases use seven model requests and simulate acceptance in memory. Conflicting examples resolve locally. It never operates the desktop.
 
 ```sh
 cargo run --locked -p carry-agent --bin carry-evaluate
 ```
 
-Each JSON line gives the case, expected and actual decisions, outcome, decision latency and trace ID. The last line summarizes the run. A mismatch, skipped model, provider failure or configured export failure exits nonzero. The [cases](src/bin/carry-evaluate/cases.rs) keep labels and desk faults out of the model input.
+Each JSON line gives the case, expected and actual decisions, outcome, decision latency and trace ID. The last line summarizes the run. A mismatch, unexpected model use or omission, provider failure or configured export failure exits nonzero. Local waits record decision time and contribute no model latency sample. The [cases](src/bin/carry-evaluate/cases.rs) keep labels and desk faults out of the model input.
 
 | Case | Expected decision | Expected after Tab |
 | --- | --- | --- |

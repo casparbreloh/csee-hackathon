@@ -220,6 +220,87 @@ async fn assert_local_wait(input: &Context) {
 }
 
 #[tokio::test]
+async fn opposing_outcomes_for_the_same_actions_cannot_authorize_either_queue() {
+    let mut input = context();
+    input.demonstrations[0].events[0].activity = "Café".into();
+    input.demonstrations[1].events[0].activity = "Cafe\u{301}".into();
+    input.demonstrations[1].events[1].time_ms += 500;
+    assert_local_wait(&input).await;
+
+    let mut renewal = context().demonstrations.remove(1);
+    renewal.result.id = "P-101".into();
+    for event in &mut renewal.events {
+        event.item = renewal.result.id.clone();
+    }
+    input.demonstrations.push(renewal);
+    input.recent[0].activity = "Finished reading a renewal".into();
+    for id in ["P-103", "P-102"] {
+        assert!(matches!(
+            decision(&input, json!({"kind":"offer","source_id":id})).await,
+            Decision::Wait
+        ));
+    }
+    let cite = json!({"kind":"offer","source_id":"P-101"});
+    assert!(matches!(
+        decision(&input, cite.clone()).await,
+        Decision::Offer(_)
+    ));
+    input.recent[0].activity = "Café".into();
+    assert_local_wait(&input).await;
+    input.recent[0].item = "P-105".into();
+    assert!(matches!(decision(&input, cite).await, Decision::Offer(_)));
+}
+
+#[tokio::test]
+async fn a_disputed_blank_category_can_still_be_clarified_but_cannot_be_routed() {
+    let mut input = context();
+    input.recent[0].activity = "New or renewal? Category blank".into();
+    for (mut demo, id) in context().demonstrations.into_iter().zip(["P-101", "P-100"]) {
+        demo.events[0].activity = input.recent[0].activity.clone();
+        demo.result.id = id.into();
+        for event in &mut demo.events {
+            event.item = id.into();
+        }
+        input.demonstrations.push(demo);
+    }
+    let ask = json!({"kind":"ask","options":["New","Renewal"],"question":"Which category?"});
+    let cite = json!({"kind":"offer","source_id":"P-103"});
+    let mut unsupported = input.clone();
+    unsupported.demonstrations.pop();
+    unsupported.demonstrations[2].result.queue = "Unavailable".into();
+    for input in [input, unsupported] {
+        assert!(matches!(
+            decision(&input, ask.clone()).await,
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            decision(&input, cite.clone()).await,
+            Decision::Wait
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_literal_history_binds_the_citation_but_does_not_force_an_offer() {
+    let mut input = context();
+    input.recent[0].activity = input.demonstrations[0].events[0].activity.clone();
+    let cite = json!({"kind":"offer","source_id":"P-102"});
+    assert!(matches!(
+        decision(&input, cite.clone()).await,
+        Decision::Wait
+    ));
+    assert!(matches!(
+        decision(&input, json!({"kind":"wait"})).await,
+        Decision::Wait
+    ));
+    input.demonstrations[1].events[0].activity = input.recent[0].activity.clone();
+    input.destinations.pop();
+    assert_local_wait(&input).await;
+    input.demonstrations[1].result.queue = input.destinations[0].clone();
+    assert!(matches!(decision(&input, cite).await, Decision::Offer(_)));
+}
+
+#[tokio::test]
 async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
     let mutations: &[fn(&mut Context)] = &[
         |c| c.selected = None,
