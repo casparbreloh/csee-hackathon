@@ -5,9 +5,12 @@ valid:
   - 'const NAME: &str = "#[test]";'
   - 'pub fn test() {}'
   - '#[derive(Debug)] struct Tested;'
+  - 'fn f() { let v = vec![test]; }'
 invalid:
   - '#[test] fn one_is_one() {}'
   - '#[cfg(test)] mod tests {}'
   - '#[tokio::test] async fn waits() {}'
   - '#[cfg(all(test, unix))] fn unix_only() {}'
   - '#![cfg(test)]'
+  - 'macro_rules! m { () => { #[test] fn generated() {} }; }'
+  - 'macro_rules! n { () => { #[cfg(test)] mod tests {} }; }'
