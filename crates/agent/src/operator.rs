@@ -1,11 +1,5 @@
 use crate::{Adapter, Applied, Change, OpenAI, Outcome, Step, execute};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use rig_core::completion::{
-    CompletionRequest,
-    message::{
-        DocumentSourceKind, Image, ImageDetail, ImageMediaType, Message, StopReason, UserContent,
-    },
-};
+use carry_model::{Screenshot, respond_seeing};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -374,10 +368,6 @@ impl ModelPilot {
     }
 }
 
-fn media(image: &[u8]) -> ImageMediaType {
-    ImageMediaType::sniff(image).unwrap_or(ImageMediaType::PNG)
-}
-
 impl Pilot for ModelPilot {
     async fn next(
         &mut self,
@@ -396,26 +386,23 @@ impl Pilot for ModelPilot {
             "accessibility": frame.text,
             "previous_actions": history,
         });
-        let image = Image {
-            data: DocumentSourceKind::Base64(STANDARD.encode(&frame.image)),
-            media_type: Some(media(&frame.image)),
-            detail: Some(ImageDetail::High),
-            native: None,
-        };
-        let prompt = Message::from(vec![
-            UserContent::text(brief.to_string()),
-            UserContent::Image(image),
-        ]);
-        let mut request = CompletionRequest::new(prompt)
-            .preamble(INSTRUCTIONS)
-            .output_schema(schemars::schema_for!(Choice));
-        if let Some(effort) = &self.effort {
-            request = request.additional_params(json!({"reasoning": {"effort": effort}}));
-        }
-        let reply = self.client.completion(&self.model).call(request).await?;
-        if reply.stop() != StopReason::Stop {
-            return Err("model did not complete the action".into());
-        }
-        Ok(serde_json::from_str(&reply.text())?)
+        let reply = respond_seeing(
+            &self.client,
+            &self.model,
+            INSTRUCTIONS,
+            brief.to_string(),
+            Screenshot {
+                image: &frame.image,
+                effort: self.effort.as_deref(),
+            },
+            schemars::schema_for!(Choice),
+        )
+        .await
+        .map_err(|status| match status {
+            Some(status) => format!("model request failed with {status}"),
+            None => "model request failed".to_owned(),
+        })?;
+        let text = reply.text.ok_or("model did not complete the action")?;
+        Ok(serde_json::from_str(&text)?)
     }
 }

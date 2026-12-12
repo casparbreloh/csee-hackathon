@@ -28,6 +28,7 @@
     --decision-record "$fixture.record.json" --replay-interval-ms 2000
   ```
 
+- Replay runs through the [live source](live-source.md) `Watch`, so the sidebar shows the same progress a desktop consumer receives.
 - Open the printed address to watch the replay or inspect its latest timeline. Replay starts once per process, independently of browser connections. The interval paces frames, not model calls. Restart to replay again; reload does not rerun it.
 - Reconnect receives the current snapshot and subsequent updates. The sidebar retains up to 24 transitions from the current run. Pause freezes the browser view; it does not pause replay.
 - Named signals are not native capture events, so the event table stays empty. Chevrons show the rule, step, branch and evidence IDs, not named-signal values, raw model replies or prompts. In purchase capture, evidence links open available event rows.

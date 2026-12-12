@@ -86,7 +86,7 @@ else
     wait_for '^(Verified in Numbers|Both changes verified|Check )' 20
     check "accepted" $? "$(tail -1 "$LOG")"
     info "apply latency" "key → result $(since "$KEY_TIME") s"
-    nap 0.5
+    nap 0.15
     shot result
 fi
 app_finish 10

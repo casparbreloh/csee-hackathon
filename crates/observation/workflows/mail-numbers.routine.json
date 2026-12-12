@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "workflow_id": "mail-to-numbers",
+  "history": { "app": "Numbers", "table": "Purchase requests", "facts": ["Category"] },
+  "slots": [
+    {
+      "kind": "cells",
+      "app": "Numbers",
+      "columns": [{ "column": "Queue", "rule": { "fixed": ["Vendor review", "Purchasing"] } }]
+    }
+  ]
+}

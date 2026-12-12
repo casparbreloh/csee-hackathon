@@ -84,6 +84,7 @@ enum Step {
     },
     Decide {
         decision: DecisionStep,
+        #[serde(deserialize_with = "carry_model::json::unique_fields")]
         paths: BTreeMap<String, Path>,
     },
     MatchItemId,
@@ -189,6 +190,12 @@ impl Workflow {
         self.gates
             .iter()
             .any(|gate| matches!(gate.check, GateCheck::Decide { .. }))
+    }
+
+    pub(crate) fn wait_signals(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.bind_signal.as_str())
+            .chain(self.gates.iter().map(|gate| gate.signal.as_str()))
+            .chain(std::iter::once(self.match_signal.as_str()))
     }
 
     pub(crate) fn require_signals(&self, bind: &str, matching: &str) -> io::Result<()> {

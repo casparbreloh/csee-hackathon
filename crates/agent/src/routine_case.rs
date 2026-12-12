@@ -1,4 +1,5 @@
-use crate::{Plan, Proposal, Routine, decision::visible, plan::object};
+use crate::{Plan, Proposal, Routine, decision::visible};
+use carry_model::json::Object;
 use serde::Deserialize;
 
 pub struct RoutineCase {
@@ -11,7 +12,7 @@ pub struct RoutineCase {
 #[serde(deny_unknown_fields)]
 struct Fixture {
     context: Routine,
-    #[serde(deserialize_with = "object")]
+    #[serde(deserialize_with = "carry_model::json::object")]
     expected: Proposal,
     #[serde(default, deserialize_with = "citation")]
     source_id: Option<String>,
@@ -27,9 +28,7 @@ fn citation<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>
 
 impl RoutineCase {
     pub fn from_json(bytes: &[u8]) -> Option<Self> {
-        #[derive(Deserialize)]
-        struct Named(#[serde(deserialize_with = "object")] Fixture);
-        let Named(Fixture {
+        let Object(Fixture {
             context,
             expected,
             source_id,

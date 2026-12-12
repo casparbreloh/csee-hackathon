@@ -1,6 +1,86 @@
-use rig_core::completion::{CompletionResponse, message::StopReason};
+use crate::OpenAI;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rig_core::completion::{
+    CompletionRequest, CompletionResponse,
+    message::{
+        DocumentSourceKind, Image, ImageDetail, ImageMediaType, Message, StopReason, UserContent,
+    },
+};
+use serde_json::json;
 
-pub fn completed_openai_text(reply: &CompletionResponse) -> Option<String> {
+pub enum Output {
+    Structured(schemars::Schema),
+    Text { max_tokens: u64 },
+}
+
+pub struct Response {
+    pub text: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+pub async fn respond(
+    client: &OpenAI,
+    model: &str,
+    instructions: &str,
+    input: String,
+    output: Output,
+) -> Result<Response, Option<http::StatusCode>> {
+    let request = CompletionRequest::new(input).preamble(instructions);
+    let request = match output {
+        Output::Structured(schema) => request.output_schema(schema),
+        Output::Text { max_tokens } => request.max_tokens(max_tokens),
+    };
+    send(client, model, request).await
+}
+
+pub struct Screenshot<'a> {
+    pub image: &'a [u8],
+    pub effort: Option<&'a str>,
+}
+
+pub async fn respond_seeing(
+    client: &OpenAI,
+    model: &str,
+    instructions: &str,
+    input: String,
+    screenshot: Screenshot<'_>,
+    schema: schemars::Schema,
+) -> Result<Response, Option<http::StatusCode>> {
+    let image = Image {
+        data: DocumentSourceKind::Base64(STANDARD.encode(screenshot.image)),
+        media_type: Some(ImageMediaType::sniff(screenshot.image).unwrap_or(ImageMediaType::PNG)),
+        detail: Some(ImageDetail::High),
+        native: None,
+    };
+    let prompt = Message::from(vec![UserContent::text(input), UserContent::Image(image)]);
+    let mut request = CompletionRequest::new(prompt)
+        .preamble(instructions)
+        .output_schema(schema);
+    if let Some(effort) = screenshot.effort {
+        request = request.additional_params(json!({"reasoning": {"effort": effort}}));
+    }
+    send(client, model, request).await
+}
+
+async fn send(
+    client: &OpenAI,
+    model: &str,
+    request: CompletionRequest,
+) -> Result<Response, Option<http::StatusCode>> {
+    let reply = client
+        .completion(model)
+        .call(request)
+        .await
+        .map_err(|error| error.provider_response_status())?;
+    Ok(Response {
+        text: completed_openai_text(&reply),
+        input_tokens: reply.usage.input_tokens,
+        output_tokens: reply.usage.output_tokens,
+    })
+}
+
+fn completed_openai_text(reply: &CompletionResponse) -> Option<String> {
     (reply.stop() == StopReason::Stop && completed_answer(&reply.raw)).then(|| reply.text())
 }
 

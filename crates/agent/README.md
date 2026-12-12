@@ -101,6 +101,82 @@ An offer must match every app and target in order, including `before`, `guessed`
 
 Use the one-based `ordinal` to locate a fixture. The input’s supported targets determine `target_kind` for offers and quiet cases alike. A single target produces a `decision_correct_cells`, `decision_correct_text` or `decision_correct_file` score. Several targets produce `decision_correct_compound`. No targets means only global scores apply. Every evaluation records `model_called` and elapsed `decision_ms`, including local and failed decisions. The latency mean still covers successful model responses only.
 
+## Live loop
+
+`carry_agent::live` turns a workflow trigger from observation's `LiveSource` into a routine offer. A `RoutineTemplate` per workflow says how to build the `Routine` from the host's `Desk` reads, and the `Coordinator` owns the lifecycle: pending candidate, deadline, item switches, dedup, decision, fresh reads and Tab. See the [live loop guide](../desktop/docs/live-loop.md).
+
+A live decision tries exact matching first. Only a miss can use an enabled description matcher. Both attempts share one measurement. If the fresh read fails or changes before display, `Trace::superseded()` is true and the offer receives no acceptance score. A new item or an interruption while the marker is visible also ends the offer without scoring it.
+
+## Learn from repetition
+
+`carry_agent::learn` turns the user's own repeated edits into routines, without a workflow file or a routine template. Two consistent examples on different items are enough. The third similar item gets an offer.
+
+- **Input:** `ObservedEdit { at_ms, app, item: ItemKey, target: Target }`. The `target` is a `Cells`, `Text` or `File` target with `before` values.
+  - For a table row, the `ItemKey` is the row key and must equal `target.row`.
+  - For a form, the key names the window or document and its field set.
+  - For a file, the key is the name stem and must match `target.name`.
+  - `History::record` rejects an edit whose key names another item.
+- **History:** `History` holds the last `History::CAPACITY` edits of a session, in memory only. Edits on the same item merge from the first `before` to the last `after`. A value the user reverted drops out, so repeating work on one item counts once.
+- **Shapes:** examples group by app and shape.
+  - Cells: the table and the set of edited columns.
+  - Text: the set of field labels, compared like `same_label`.
+  - File: the from-folder and the to-folder.
+- **Landing:** `History::learned(&Landing)` returns a `Learned` routine only when all of these hold:
+  - exactly one shape fits the landing's `Place` (`Table`, `Form` with the labels present, or `Folder`);
+  - that shape has at least two examples;
+  - the landed item is not one of them.
+- **Binding decides.** `Learned::routine(item, session, desk)` builds an ordinary `Routine` from fresh `Desk` reads. Every example shares one constant fact, so `Matcher::Identity` compares them as one group. Each column or field gets a rule:
+  - `fixed` when every example wrote the same value;
+  - `current` when every example's value equals a fact of its own row, read fresh from the table.
+  - When no rule fits all examples, the latest example's value is written as `fixed`, and the quiet-twin rule keeps the group silent.
+  - When several rules fit but predict different values for the new item, the snapshot is marked incomplete, so the decision is Wait.
+  - A new item that already holds the values stays quiet, because nothing would change.
+  - Forms and files learn constants only. Their examples cannot be reread.
+- **Offers.** `Coordinator::record(edit)` stores an edit. `Coordinator::land(landing)` follows the same [live lifecycle](../desktop/docs/live-loop.md#lifecycle) as workflow triggers. Call `present` after layout to check the foreground app, generation and deadline before display. Tab repeats these checks around a fresh read. Deduplication uses the item, session and a hash of the built routine. Learned routines never call a model. `Coordinator::evidence(trace_id)` names the last two example items in process. `Coordinator::forget()` clears the history, for example when a new capture session starts.
+- **Privacy:** the edit values stay in process. The trace exports the same kinds, counts and scores as any routine offer.
+
+### From live capture
+
+The host does not build `ObservedEdit`s or `Landing`s itself. It passes what [change capture](../observation/docs/change-capture.md) reports:
+
+- **`Coordinator::notice(&ChangeEvent) -> Noticed`** maps the change with `ObservedEdit::from_change`, then records it.
+  - A cell becomes `Cells { table, row: row_key }` with item = row key.
+  - A field becomes `Text` with item = window title.
+  - A file move becomes `File { name, from, to }` with item = name stem.
+  - A change without a window, label or name stem, or one that `record` rejects, returns `Rejected`.
+- **`Coordinator::arrive(&Presence, desk) -> bool`** turns where the user is into a `land` with a 30 s deadline.
+  - A selected row gives `Place::Table`.
+  - A selected file gives `Place::Folder` of its parent.
+  - A focused field lands only when a text shape is already learned for that app and the window is not the one already pending. Then one `desk.fields` read supplies `Place::Form(labels)`; secure fields are left out.
+  - A presence on another item in the same app ends the learned offer that is pending, prepared, deciding or showing. A form offer read in one window can't write into the next.
+- **Carry's own writes are not examples.** After a Tab, `accept(offered, desk, sync, adapters)` marks the app, target and before and after values for each written cell, field or file move. The first clock reading from `sync` starts the window. A captured change that matches a mark within 60 s consumes it and returns `Own`. The same value on another item, a different value, or a match after 60 s is recorded as usual.
+- **Sessions.** A change or presence from a new capture session calls `forget()` first. `forget()` also drops the marks.
+
+## Explicit requests
+
+`carry_agent::request` is the entry point for something the user asks for directly, such as speech from [Talk to Carry](../desktop/docs/talk.md). It is the third source next to workflow triggers and learned repetitions.
+
+- **Input:** `Coordinator::request(Request { transcript, focus, session_id, at_ms })`. `Focus` holds names only:
+  - `Table { app, table, columns, rows, column }`: the selected row keys, plus the focused column if the selection spans exactly one;
+  - `Form { app, labels, field }`;
+  - `Suggestion { changes }`: the offer on screen, for a correction.
+- **Path:** the usual `due → decide → settle → accept`.
+  - `due` reads the table or form.
+  - `decide` interprets the request.
+  - `settle` rereads and checks every `before`.
+  - On Tab, `accept` checks the generation, rereads, and runs the shared executor with its precheck and read-back.
+  - Requests have their own dedup key, and `Ready::explicit()` and `Offered::explicit()` tell them apart.
+- **Intent:** `request::hear` returns `Intent::Do { changes }`, `Intent::Correct { value }` or `Intent::Unclear`, plus a `Trace`.
+  - **Do:** writes one value into one column or field, for every selected row. Rows that already hold the value are skipped. The key column, unknown names and an empty result are `Unclear`.
+  - **Correct:** replaces the ghost value of the visible suggestion everywhere the offer writes it: cells and fields with that value, and a companion file move whose `to` equals it. The destination folder must exist on the fresh read.
+  - **Snapping:** a spoken value is trimmed of trailing punctuation and snapped to the spelling of an existing value in the same column, compared case-insensitively. This happens in-process. Values never leave it.
+  - **Unclear:** stays quiet.
+- **Model:** one call site, opt-in. Pass `Matcher::Description` to `Coordinator::decide`. The model sees the transcript and the focus names, and answers `{"intent":{"kind":"do","target","value"} | {"kind":"correct","value"} | {"kind":"unclear"}}`. Rust binds that answer, so the model can't pick rows, write the key column or invent a target. It never sees cell values or screenshots.
+- **Grammar:** `request::parse` is used without a model. It understands `set <column|these|it> to <value>`, `make it <value>`, `no, <value>` and the German `setze … auf …` and `nein, …`.
+- **Correct keeps the original.** A correcting request doesn't bump the generation. If it is unclear, the visible suggestion is still valid. If it succeeds, the shell ends the original with `Coordinator::end(…, Dismissed)` and shows the corrected offer.
+- **Learning:** accepted requests, including corrections, leave no echo mark, so the captured change counts as an ordinary example through `notice`. There is no second learning path.
+- **Langfuse:** a `carry-request` agent span and, when the model ran, an `interpret-request` generation. They carry kinds and counts only: no transcript, names, values or session.
+
 ## Langfuse
 
 Set `LANGFUSE_BASE_URL` to your project’s HTTPS origin, plus `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the process environment. Omit all three to disable export. Only loopback endpoints allow plain HTTP. Keep keys out of fixture files.
@@ -111,9 +187,16 @@ For a typed route, call `offer.bind(&plan.changes)` before display. A route can 
 
 The one-use `Approval` borrows the displayed changes. Call `accept_changes` for the whole plan or `accept_primary` for the first in-place edit and all companions outside its app and target kind. Use `end` for dismissal or expiry. A mismatch in scope, order or content stops before the first adapter call. The executor checks all targets before writing, applies and reads back in order, stops at the first unverified change, then rereads the earlier changes.
 
-For a typed routine, call `Trace::decide_routine(matcher, &routine)` to receive the same decision as `routine.preview(matcher)` plus a read-only `Trace`. It can report time and export a decision. It cannot accept a route or record a dismissal. A routine span includes the demonstration count, decision kind and the ordered target kinds and count. The citation, facts, edit contents, paths and session identifiers stay out of the trace. Local decisions emit no generation. A semantic request emits one `match-example` generation, including when the provider fails. Its input counts only the examples sent after grouping and identity filtering.
+For a typed routine, call `Trace::decide_routine(matcher, &routine)` to receive the same decision as `routine.preview(matcher)` plus a read-only `Trace`. It can report time and export a decision. It cannot accept a route or record a dismissal.
 
-`decision_ms()` measures every decision before export. `latency_ms()` returns that duration only for a valid decision involving a model. The local routine replay and read-only previews do not export. The exporter rejects caller-supplied `accepted`, `verified_completion`, `context_changed` and `latency_ms` scores before transmitting any data. Those scores come from the trace itself.
+To act on a routine, call `Trace::offer_routine(matcher, routine, fresh)`. It makes the same decision, then calls `fresh()` once for a new snapshot and binds the changes with `changes_at`. If there is no preview, `fresh` is never called. A failed read or a changed snapshot returns no offer. The returned `RoutineOffer` owns the trace's feedback slot and exposes the bound `changes()` for presentation. Resolve it once:
+
+- `offer.end(exit)` for Esc, timeout or focus loss. No adapter is built.
+- `offer.accept(&current, adapter)` on Tab. Pass a snapshot read at that moment. If it differs from the bound one, Carry records `context_changed` and returns `None` without building an adapter. Otherwise `adapter(change)` supplies one adapter per change, by target kind, and an `Approval` bound to exactly those changes runs them through `accept_changes`. A kind without an adapter fails its precheck, so nothing is written. `Executed::receipt()` gives the shared receipt.
+
+The caller chooses the matcher. Identity matching never calls a model. Telemetry for the offer and its feedback uses the same redacted spans and scores as a route. A routine span includes the demonstration count, decision kind and the ordered target kinds and count. The citation, facts, edit contents, paths and session identifiers stay out of the trace. Local decisions emit no generation. A semantic request emits one `match-example` generation, including when the provider fails. Its input counts only the examples sent after grouping and identity filtering.
+
+`decision_ms()` measures every decision before export. `latency_ms()` returns that duration only for a valid decision involving a model. The local routine replay and read-only previews do not export. A presented routine offer can export after its interaction. The exporter rejects caller-supplied `accepted`, `verified_completion`, `context_changed` and `latency_ms` scores before transmitting any data. Those scores come from the trace itself.
 
 The live desktop flow and route replay can export after the interaction. An export failure leaves the decision and verification result intact. The evaluation runner reports export errors separately. Look up a trace ID from the JSON output in Langfuse. Inspect the agent span and any model generation or execution spans. The evaluation environment separates simulated actions from desktop feedback.
 

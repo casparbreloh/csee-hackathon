@@ -1,19 +1,29 @@
-use super::{
-    Card, Pick,
-    draw::{panel, tick},
+use super::{Pick, draw::tick};
+use carry_agent::OfferExit;
+use carry_desktop::{
+    marker::Keys,
+    talk::{Key, Press},
 };
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
 };
-use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSPanel, NSWorkspace};
-use objc2_foundation::NSPoint;
-use std::{
-    cell::Cell,
-    error::Error,
-    time::{Duration, Instant},
-};
+use objc2_app_kit::NSWorkspace;
+use std::{cell::RefCell, error::Error, time::Instant};
+
+pub(crate) fn front_bundle(app: &str) -> Option<String> {
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let id = front.bundleIdentifier()?.to_string();
+    (id == app
+        || front
+            .localizedName()
+            .is_some_and(|name| name.to_string() == app))
+    .then_some(id)
+}
+
+pub(crate) fn in_front(app: &str) -> bool {
+    front_bundle(app).is_some()
+}
 
 pub(crate) fn frontmost(app_id: &str) -> bool {
     NSWorkspace::sharedWorkspace()
@@ -22,33 +32,16 @@ pub(crate) fn frontmost(app_id: &str) -> bool {
         .is_some_and(|id| id.to_string() == app_id)
 }
 
-pub(crate) fn accept(
-    app_id: &str,
-    anchor: NSPoint,
-    card: &Card,
-    alternative: bool,
-    mtm: MainThreadMarker,
-) -> Result<Pick, Box<dyn Error>> {
-    hold(app_id, vec![panel(anchor, card, mtm)], alternative)
-}
-
-pub(crate) fn hold(
-    app_id: &str,
-    panels: Vec<Retained<NSPanel>>,
-    alternative: bool,
-) -> Result<Pick, Box<dyn Error>> {
-    hold_keys(app_id, panels, alternative, false)
-}
-
 pub(crate) fn hold_keys(
     app_id: &str,
-    panels: Vec<Retained<NSPanel>>,
-    alternative: bool,
     all: bool,
+    talk: bool,
+    retire: impl FnMut() -> Option<OfferExit>,
 ) -> Result<Pick, Box<dyn Error>> {
-    let response = Cell::new(None);
+    let keys = RefCell::new(Keys::new(retire));
+    let press = RefCell::new(Press::default());
     let start = Instant::now();
-    let expired = || start.elapsed() >= Duration::from_secs(15);
+    let since = || start.elapsed().as_millis() as u64;
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate
@@ -60,30 +53,44 @@ pub(crate) fn hold_keys(
         CGEventTapOptions::Default,
         vec![
             CGEventType::KeyDown,
+            CGEventType::KeyUp,
             CGEventType::LeftMouseDown,
             CGEventType::RightMouseDown,
             CGEventType::ScrollWheel,
         ],
         |_, kind, event| {
-            if response.get().is_some() || expired() {
-                return CallbackResult::Keep;
+            let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+            let repeat = event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0;
+            if matches!(kind, CGEventType::KeyUp) {
+                if !talk || code != i64::from(KeyCode::TAB) {
+                    return CallbackResult::Keep;
+                }
+                return match press.borrow_mut().up(since()) {
+                    Some(Key::Tap) => {
+                        keys.borrow_mut().intercept(Pick::Primary, start.elapsed());
+                        CallbackResult::Drop
+                    }
+                    Some(Key::Hold) => CallbackResult::Drop,
+                    None => CallbackResult::Keep,
+                };
             }
-            let key = (matches!(kind, CGEventType::KeyDown)
-                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0)
-                .then(|| event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE));
+            if talk && repeat && code == i64::from(KeyCode::TAB) && press.borrow().pressed() {
+                return CallbackResult::Drop;
+            }
+            let key = (matches!(kind, CGEventType::KeyDown) && !repeat).then_some(code);
             let held = event.get_flags() & modifiers;
             let enter = |code| {
                 code == i64::from(KeyCode::RETURN) || code == i64::from(KeyCode::ANSI_KEYPAD_ENTER)
             };
             let pick = match key {
-                Some(code) if code == i64::from(KeyCode::TAB) && frontmost(app_id) => {
-                    if held.is_empty() {
-                        Pick::Primary
-                    } else if alternative && held == CGEventFlags::CGEventFlagAlternate {
-                        Pick::Alternative
-                    } else {
-                        Pick::Interrupted
+                Some(code)
+                    if code == i64::from(KeyCode::TAB) && held.is_empty() && frontmost(app_id) =>
+                {
+                    if talk && keys.borrow_mut().poll(start.elapsed()).is_none() {
+                        press.borrow_mut().down(since());
+                        return CallbackResult::Drop;
                     }
+                    Pick::Primary
                 }
                 Some(code)
                     if all
@@ -102,28 +109,27 @@ pub(crate) fn hold_keys(
                 }
                 _ => Pick::Interrupted,
             };
-            response.set(Some(pick));
-            if matches!(pick, Pick::Primary | Pick::Alternative | Pick::All) {
+            if keys.borrow_mut().intercept(pick, start.elapsed()) {
                 CallbackResult::Drop
             } else {
                 CallbackResult::Keep
             }
         },
         || {
-            while !expired() {
-                tick(0.03);
-                if let Some(answer) = response.get() {
+            loop {
+                if let Some(answer) = keys.borrow_mut().poll(start.elapsed()) {
                     return answer;
+                }
+                if press.borrow_mut().held(since()) {
+                    keys.borrow_mut().intercept(Pick::Talk, start.elapsed());
+                    continue;
                 }
                 if !frontmost(app_id) {
                     return Pick::Interrupted;
                 }
+                tick(0.03);
             }
-            Pick::TimedOut
         },
     );
-    for panel in &panels {
-        panel.orderOut(None);
-    }
     result.map_err(|_| "Allow Accessibility for Carry to handle Tab".into())
 }

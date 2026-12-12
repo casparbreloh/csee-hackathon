@@ -1,6 +1,6 @@
 use super::{
     domain::{Change, Context, NativeEvent, Observation, Source},
-    infra::{CaptureOptions, MacosSource},
+    infra::{CaptureOptions, CaptureStop, MacosSource},
 };
 use std::{
     io,
@@ -32,6 +32,10 @@ impl MacosCapture {
 
     pub fn context(&self) -> &Context {
         self.session.context()
+    }
+
+    pub(crate) fn stopper(&self) -> CaptureStop {
+        self.source.stopper()
     }
 }
 
@@ -104,11 +108,17 @@ impl CaptureSession {
                 }
                 self.context.element = element.clone();
             }
-            Change::SelectionChanged { app, .. } => {
+            Change::SelectionChanged { app, .. }
+            | Change::FieldFocused { app, .. }
+            | Change::FieldValue { app, .. }
+            | Change::FieldLeft { app, .. }
+            | Change::TableRead { app, .. }
+            | Change::FileSelected { app, .. } => {
                 if !self.can_observe(app) {
                     return None;
                 }
             }
+            Change::FileMoved { .. } => {}
             Change::AccessibilityUnavailable { app, reason } => {
                 if self.context.app.as_ref() != Some(app) {
                     return None;

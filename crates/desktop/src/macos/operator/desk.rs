@@ -55,6 +55,20 @@ impl Ax {
         element
     }
 
+    fn application(pid: i32) -> Self {
+        let element = Ax(unsafe { AXUIElementCreateApplication(pid) });
+        unsafe { AXUIElementSetMessagingTimeout(element.0, 1.0) };
+        element
+    }
+
+    fn hit(&self, point: Point) -> Option<Self> {
+        let mut found: AXUIElementRef = std::ptr::null_mut();
+        let error = unsafe {
+            AXUIElementCopyElementAtPosition(self.0, point.x as f32, point.y as f32, &mut found)
+        };
+        (error == kAXErrorSuccess && !found.is_null()).then(|| Ax(found))
+    }
+
     fn attribute(&self, name: &str) -> Option<CFType> {
         let name = CFString::new(name);
         let mut value = std::ptr::null();
@@ -214,31 +228,48 @@ fn number(dictionary: &CFDictionary<CFString, CFType>, key: &str) -> Option<i64>
         .and_then(|value| value.to_i64())
 }
 
-fn window_of(pid: i32, point: Point) -> Option<Window> {
+fn windows() -> Option<CFArray<CFDictionary<CFString, CFType>>> {
     let list = unsafe {
         CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
             kCGNullWindowID,
         )
     };
-    if list.is_null() {
-        return None;
-    }
-    let windows: CFArray<CFDictionary<CFString, CFType>> =
-        unsafe { CFArray::wrap_under_create_rule(list.cast()) };
-    windows.iter().find_map(|window| {
+    (!list.is_null()).then(|| unsafe { CFArray::wrap_under_create_rule(list.cast()) })
+}
+
+fn bounds_around(window: &CFDictionary<CFString, CFType>, point: Point) -> Option<CGRect> {
+    let bounds = window
+        .find(CFString::new("kCGWindowBounds"))
+        .and_then(|value| value.downcast::<CFDictionary>())
+        .and_then(|value| CGRect::from_dict_representation(&value))?;
+    let inside = (bounds.origin.x..bounds.origin.x + bounds.size.width).contains(&point.x)
+        && (bounds.origin.y..bounds.origin.y + bounds.size.height).contains(&point.y);
+    inside.then_some(bounds)
+}
+
+fn window_of(pid: i32, point: Point) -> Option<Window> {
+    windows()?.iter().find_map(|window| {
         let owner = number(&window, "kCGWindowOwnerPID")?;
         let layer = number(&window, "kCGWindowLayer")?;
-        let bounds = window
-            .find(CFString::new("kCGWindowBounds"))
-            .and_then(|value| value.downcast::<CFDictionary>())
-            .and_then(|value| CGRect::from_dict_representation(&value))?;
-        let inside = (bounds.origin.x..bounds.origin.x + bounds.size.width).contains(&point.x)
-            && (bounds.origin.y..bounds.origin.y + bounds.size.height).contains(&point.y);
-        (owner == i64::from(pid) && layer == 0 && inside).then(|| Window {
+        let bounds = bounds_around(&window, point)?;
+        (owner == i64::from(pid) && layer == 0).then(|| Window {
             number: number(&window, "kCGWindowNumber").unwrap_or_default(),
             bounds,
         })
+    })
+}
+
+fn owner_under(own: i32, point: Point) -> Option<i32> {
+    windows()?.iter().find_map(|window| {
+        let owner = i32::try_from(number(&window, "kCGWindowOwnerPID")?).ok()?;
+        let visible = window
+            .find(CFString::new("kCGWindowAlpha"))
+            .and_then(|value| value.downcast::<CFNumber>())
+            .and_then(|value| value.to_f64())
+            .is_none_or(|alpha| alpha > 0.);
+        bounds_around(&window, point)?;
+        (owner != own && visible).then_some(owner)
     })
 }
 
@@ -309,24 +340,19 @@ impl Desk for MacDesk {
     type Handle = Ax;
 
     fn at(&mut self, point: Point) -> Option<Spot<Ax>> {
-        let system = Ax::system();
-        let mut found: AXUIElementRef = std::ptr::null_mut();
-        let error = unsafe {
-            AXUIElementCopyElementAtPosition(system.0, point.x as f32, point.y as f32, &mut found)
+        let element = Ax::system().hit(point)?;
+        let element = if element.pid() == Some(self.own) {
+            Ax::application(owner_under(self.own, point)?).hit(point)?
+        } else {
+            element
         };
-        if error != kAXErrorSuccess || found.is_null() {
-            return None;
-        }
-        let element = Ax(found);
         let pid = element.pid().filter(|pid| *pid != self.own)?;
         Some(element.describe(pid))
     }
 
     fn focused(&mut self) -> Option<Spot<Ax>> {
         let pid = self.focused_pid()?;
-        let app = Ax(unsafe { AXUIElementCreateApplication(pid) });
-        unsafe { AXUIElementSetMessagingTimeout(app.0, 1.0) };
-        Some(match app.element("AXFocusedUIElement") {
+        Some(match Ax::application(pid).element("AXFocusedUIElement") {
             Some(element) => element.describe(pid),
             None => Spot { pid, element: None },
         })

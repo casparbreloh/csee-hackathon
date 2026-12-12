@@ -1,4 +1,6 @@
-use carry_agent::{Cell, Change, Matcher, Plan, Routine, Target};
+use carry_agent::{
+    Adapter, Cell, Change, Executed, Matcher, OfferExit, Plan, Routine, RoutineOffer, Target, Trace,
+};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -20,51 +22,18 @@ fn visible(text: &str) -> String {
     result
 }
 
-pub enum Ghost {
-    Offer,
-    Preview,
-}
-
-impl Ghost {
-    pub fn cell(self, plan: &Plan) -> Option<(&Cell, Vec<String>)> {
-        let (change, also) = plan.in_place()?;
-        let Target::Cells { values, .. } = &change.target else {
-            return None;
-        };
-        let [cell] = values.as_slice() else {
-            return None;
-        };
-        if cell.guessed || cell.value.trim().is_empty() {
-            return None;
-        }
-        let hint = match self {
-            Self::Offer => "Tab accept · Esc dismiss",
-            Self::Preview if visible(&cell.value) == cell.value => "Preview",
-            Self::Preview => return None,
-        };
-        let mut chip = vec![hint.to_owned()];
-        for other in also {
-            let Target::File { name, to, .. } = &other.target else {
-                return None;
-            };
-            let app = &other.app;
-            chip.push(match self {
-                Self::Offer => format!("+ also moves {name} to {to} in {app}"),
-                Self::Preview => {
-                    if [name, to, app].into_iter().any(|s| visible(s) != *s) {
-                        return None;
-                    }
-                    format!(r#"+ also moves "{name}" to "{to}" in "{app}""#)
-                }
-            });
-        }
-        match plan.runs {
-            0 => {}
-            1 => chip.push("like 1 past run".into()),
-            n => chip.push(format!("like {n} past runs")),
-        }
-        Some((cell, chip))
-    }
+pub fn ghost_cell(plan: &Plan) -> Option<&Cell> {
+    let (change, also) = plan.in_place()?;
+    let Target::Cells { values, .. } = &change.target else {
+        return None;
+    };
+    let [cell] = values.as_slice() else {
+        return None;
+    };
+    let files = also
+        .iter()
+        .all(|other| matches!(other.target, Target::File { .. }));
+    (files && !cell.guessed && !cell.value.trim().is_empty()).then_some(cell)
 }
 
 fn display_units(text: &str) -> impl Iterator<Item = &str> {
@@ -216,27 +185,61 @@ fn layout(
 pub struct Suggestion {
     pub items: Vec<String>,
     pub runs: usize,
+    pub offer: RoutineOffer,
+    pub trace: Trace,
+}
+
+fn parse(bytes: std::io::Result<Vec<u8>>) -> Option<Routine> {
+    bytes.ok().and_then(|bytes| Routine::from_json(&bytes).ok())
 }
 
 pub async fn suggest(
-    mut read: impl FnMut() -> std::io::Result<Vec<u8>>,
+    mut read: impl AsyncFnMut() -> std::io::Result<Vec<u8>>,
     fits: impl Fn(&str) -> bool,
 ) -> Result<Option<Suggestion>, Box<dyn std::error::Error>> {
-    let routine = Routine::from_json(&read()?).map_err(|_| "Invalid routine JSON")?;
-    let Some(preview) = routine.preview(Matcher::Identity).await? else {
+    let routine = Routine::from_json(&read().await?).map_err(|_| "Invalid routine JSON")?;
+    let (prepared, mut trace) = Trace::prepare_routine(Matcher::Identity, routine).await;
+    let Some(prepared) = prepared? else {
         return Ok(None);
     };
-    let Some(fresh) = read()
-        .ok()
-        .and_then(|bytes| Routine::from_json(&bytes).ok())
-    else {
+    let Some(offer) = trace.confirm(prepared, parse(read().await)) else {
         return Ok(None);
     };
-    Ok(preview
-        .changes_at(&fresh)
-        .and_then(|changes| items(changes, fits))
-        .map(|items| Suggestion {
-            items,
-            runs: preview.runs(),
-        }))
+    Ok(items(offer.changes(), fits).map(|items| Suggestion {
+        items,
+        runs: offer.runs(),
+        offer,
+        trace,
+    }))
+}
+
+pub async fn suggest_file(
+    path: impl AsRef<std::path::Path>,
+    fits: impl Fn(&str) -> bool,
+) -> Result<Option<Suggestion>, Box<dyn std::error::Error>> {
+    suggest(|| tokio::fs::read(path.as_ref()), fits).await
+}
+
+pub async fn accept_file<'s, E: 's>(
+    offer: RoutineOffer,
+    path: impl AsRef<std::path::Path>,
+    adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
+) -> Result<Executed<E>, &'static str> {
+    let current = tokio::fs::read(path).await;
+    accept(offer, || current, adapter)
+}
+
+pub const CHANGED: &str = "Something changed. Nothing was done.";
+pub const UNREAD: &str = "Couldn’t recheck the offer. Nothing was done.";
+
+pub fn accept<'s, E: 's>(
+    offer: RoutineOffer,
+    read: impl FnOnce() -> std::io::Result<Vec<u8>>,
+    adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
+) -> Result<Executed<E>, &'static str> {
+    let Some(current) = parse(read()) else {
+        offer.end(OfferExit::RefreshError);
+        return Err(UNREAD);
+    };
+    offer.accept(&current, adapter).ok_or(CHANGED)
 }

@@ -1,6 +1,6 @@
 # Event workflows
 
-- The Observation engine reads versioned JSON and runs one workflow over one ordered observation stream. The engine does not look at app names, read Accessibility, or perform actions. A workflow with an explicit `decide` gate may use an opt-in model provider.
+- The Observation engine reads versioned JSON and runs one workflow over one ordered observation stream. The [live source](live-source.md) runs several workflows over one capture or replay. The engine does not look at app names, read Accessibility, or perform actions. A workflow with an explicit `decide` gate may use an opt-in model provider.
 - The [Mail → Numbers](../workflows/mail-numbers.json) and [Numbers → Finder](../workflows/numbers-finder.json) adapters still own profile extraction, permission and foreground checks, and Finder's new-selection baseline. They use the same engine as named-signal replay. Named-signal producers are responsible for supplying eligible signals; replay does not reapply native guards.
 
 ## Config v1

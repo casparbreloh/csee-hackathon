@@ -6,7 +6,11 @@ publish.workspace = true
 
 [dependencies]
 carry-agent = { path = "../agent" }
+carry-observation = { path = "../observation" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 unicode-segmentation = "1.13.3"
+tokio = { version = "1", features = ["fs"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
@@ -16,30 +20,31 @@ tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tempfile = "3"
-serde_json = "1"
 accessibility-sys = "0.2"
-block2 = "0.6"
-core-foundation = "0.10"
 libc = "0.2"
 foreign-types = "0.5"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGPath", "CGColor"] }
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = [
     "std", "block2", "libc", "objc2-core-graphics", "SCShareableContent", "SCScreenshotManager", "SCStream",
 ] }
-carry-observation = { path = "../observation" }
 agent-desktop-core = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
 agent-desktop-macos = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
 objc2 = "0.6"
+block2 = "0.6"
+core-foundation = "0.10"
 core-graphics = "0.25"
+objc2-speech = { version = "0.3", default-features = false, features = ["std", "block2", "SFSpeechRecognizer", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFTranscription"] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioApplication", "AVAudioRecorder", "AVAudioSettings"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "NSApplication", "NSBitmapImageRep", "NSImageRep", "NSColor", "NSControl", "NSFont", "NSGraphics",
+    "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep",
+    "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem",
     "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSTextField", "NSView",
     "NSWindow", "NSWorkspace", "libc", "NSFontDescriptor", "objc2-quartz-core", "objc2-core-graphics", "objc2-core-foundation",
 ] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAShapeLayer", "CATransaction", "objc2-core-graphics", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSError", "NSData", "NSValue", "NSAppleEventDescriptor", "NSAppleScript", "NSDictionary", "NSDate", "NSRunLoop", "NSString", "NSURL"] }
-tokio = { version = "1", features = ["macros", "rt"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColor", "CGPath"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAppleEventDescriptor", "NSAppleScript", "NSData", "NSDictionary", "NSDate", "NSEnumerator", "NSError", "NSLocale", "NSValue", "NSOperation", "NSSet", "NSNotification", "NSObjCRuntime", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

@@ -16,6 +16,7 @@ mod config;
 
 pub use crate::app_profiles::{NamedSignal, SignalValue};
 pub use config::Workflow;
+pub(crate) use config::WorkflowLabels;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +47,7 @@ impl From<&Observation> for EventStamp {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TriggerCandidate {
     pub schema_version: u32,
     pub workflow_id: String,
@@ -97,6 +98,12 @@ pub(crate) struct Checkpoint {
     sequence: u64,
     last_event_id: String,
     request: Option<BoundItem>,
+}
+
+impl Checkpoint {
+    pub(crate) fn position(&self) -> (&str, u64) {
+        (&self.session_id, self.sequence)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -300,6 +307,12 @@ impl WorkflowEngine {
             }
         }
         Ok(None)
+    }
+
+    pub(crate) fn awaiting(&self) -> Option<&str> {
+        self.pending
+            .as_ref()
+            .map(|binding| self.expected_signal(binding.gate))
     }
 
     fn expected_signal(&self, gate: usize) -> &str {

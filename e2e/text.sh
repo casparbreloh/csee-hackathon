@@ -41,7 +41,7 @@ if [ "$MODE" = tab ]; then
     wait_for '^TextEdit: ' 15
     check "Tab applied the change" $?
     info "apply latency" "Tab → result $(since "$KEY_TIME") s"
-    nap 0.5
+    nap 0.15
     shot result
     grep -q '^TextEdit: .*Outcome(Verified)' "$LOG"
     check "Carry reports TextEdit verified" $? "$(grep '^TextEdit: ' "$LOG")"
