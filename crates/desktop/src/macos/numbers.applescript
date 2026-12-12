@@ -28,10 +28,10 @@ tell application id "com.apple.Numbers"
     end if
 
     try
-        if operation is "focus" then
+        if operation is "focus" or operation is "recount" then
             if not frontmost then return ""
             set bookKey to id of front document
-            if bookID is not "" and bookKey is not bookID then return ""
+            if bookID is not "" and (bookKey as text) is not bookID then return ""
             set nested to {tables of active sheet of document id bookKey}
         else
             if bookID is "" then
@@ -48,7 +48,7 @@ tell application id "com.apple.Numbers"
         set found to {}
         repeat with inner in nested
             repeat with grid in inner
-                if operation is not "focus" or tableName is "" or name of grid is tableName then set end of found to contents of grid
+                if (operation is not "focus" and operation is not "recount") or tableName is "" or name of grid is tableName then set end of found to contents of grid
             end repeat
         end repeat
         if (count of found) is 0 then return "error:No table named " & tableName
@@ -61,7 +61,15 @@ tell application id "com.apple.Numbers"
             end try
         end if
         tell item 1 of found
-            if operation is "grid" or operation is "focus" or measured then
+            if operation is "recount" then
+                set picked to selection range
+                if count of rows of picked is not 1 then return ""
+                set pickedRow to address of row of cell 1 of picked
+                considering case
+                    if my cellText(value of cell 1 of row pickedRow) is not expectedRowKey then return ""
+                end considering
+            end if
+            if operation is "grid" or operation is "focus" or operation is "recount" or measured then
                 set layout to ""
                 if measured then
                     set origin to ""

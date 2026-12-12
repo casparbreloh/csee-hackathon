@@ -17,6 +17,7 @@ pub struct Workflow {
     pub(super) bind_signal: String,
     pub(super) window_ms: NonZeroU64,
     pub(super) interleaved: bool,
+    pub(crate) resume_on_app_switch: bool,
     pub(super) gates: Vec<Gate>,
     pub(super) match_signal: String,
     pub(crate) labels: WorkflowLabels,
@@ -65,6 +66,8 @@ struct WorkflowFile {
     workflow_version: u32,
     #[serde(default)]
     interleaved: bool,
+    #[serde(default)]
+    resume_on_app_switch: bool,
     #[serde(default)]
     labels: WorkflowLabels,
     steps: Vec<Step>,
@@ -189,6 +192,7 @@ impl Workflow {
             bind_signal,
             window_ms,
             interleaved: file.interleaved,
+            resume_on_app_switch: file.resume_on_app_switch,
             gates,
             match_signal,
             labels: file.labels,
@@ -212,9 +216,10 @@ impl Workflow {
             || self.match_signal != matching
             || !self.gates.is_empty()
             || self.interleaved
+            || self.resume_on_app_switch
         {
             return Err(invalid(format!(
-                "this observation adapter needs wait signals {bind} then {matching}, without gates or interleaving; use --signals for named signal frames"
+                "this observation adapter needs wait signals {bind} then {matching}, without gates, interleaving, or app-switch resume; use --signals for named signal frames"
             )));
         }
         Ok(())

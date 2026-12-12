@@ -1,6 +1,7 @@
 mod binding;
 mod decision;
 mod execute;
+mod inventory;
 mod langfuse;
 pub mod learn;
 pub mod live;

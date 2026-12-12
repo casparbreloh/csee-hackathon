@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "workflow_id": "inventory-recount",
+  "workflow_version": 1,
+  "resume_on_app_switch": true,
+  "labels": {
+    "title": "Inventory Recount (INV-02)",
+    "waiting": {"inventory.recount_committed": "Waiting for a committed recount and reason for this bin"}
+  },
+  "steps": [
+    {"op":"wait", "signal":"inventory.count_started"},
+    {"op":"bind_item_id"},
+    {"op":"expire", "window_ms":120000},
+    {"op":"wait", "signal":"inventory.recount_committed"},
+    {"op":"match_item_id"},
+    {"op":"emit"}
+  ]
+}

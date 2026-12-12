@@ -1120,6 +1120,7 @@ impl Held {
         self,
         mut adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
         valid: &mut dyn FnMut() -> bool,
+        trace: crate::execute::ExecutionTrace<'_>,
     ) -> Executed<E> {
         let Self { feedback, changes } = self;
         let approval = Approval {
@@ -1137,7 +1138,7 @@ impl Held {
             .zip(&mut adapters)
             .map(|(change, adapter)| (change, &mut **adapter as &mut dyn Adapter<Error = E>))
             .collect();
-        let applied = approval.accept_changes_if(&mut steps, valid, None);
+        let applied = approval.accept_changes_if(&mut steps, valid, trace);
         drop(steps);
         Executed { changes, applied }
     }

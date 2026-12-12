@@ -117,7 +117,7 @@ impl LiveSource {
             purchase_selections: config.uses(FINDER_REQUEST)
                 || (config.uses(NUMBERS_REQUEST) && !mail_numbers),
             request_profiles: config.profiles().clone(),
-            changes: config.changes().cloned(),
+            changes: config.capture_changes(),
             ..CaptureOptions::default()
         };
         let first = MacosCapture::start(options.clone())?;
@@ -326,7 +326,12 @@ impl LiveSource {
     }
 
     fn current(&self, queued: &Queued) -> bool {
-        let reason = if self.control.interrupted(queued.epoch) {
+        let reason = if self.control.interrupted(queued.epoch)
+            || queued
+                .trigger
+                .recount_permit()
+                .is_some_and(|permit| !permit.current())
+        {
             Reason::Interrupted
         } else if queued.trigger.is_stale_at(self.clock.now_ms()) {
             Reason::Expired

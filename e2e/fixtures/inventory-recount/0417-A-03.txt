@@ -1,0 +1,7 @@
+Fictional inventory count sheet
+SKU: 0417
+Bin: A-03
+Expected: 12
+Initial count: 9
+Independent recount: 9
+Reason: SHORT
