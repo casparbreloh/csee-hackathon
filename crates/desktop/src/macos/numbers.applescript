@@ -40,23 +40,23 @@ tell application id "com.apple.Numbers"
         set book to front document
         if id of book is not bookID or name of active sheet of book is not "Intake" then return ""
         tell table "Purchase requests" of sheet "Intake" of book
-            if operation is "read" then
-                set queueValue to value of cell "D6"
-                considering case
-                    if value of cell "A6" is "P-104" and queueValue is not missing value then return queueValue
-                end considering
-                return ""
+            if operation is "check" or operation is "fill" then
+                if name of selection range is not "C6:C6" then return ""
             end if
-            if name of selection range is not "C6:C6" then return ""
+            if row count is not (count of sample) or column count is not 4 then return ""
             set expected to {}
             repeat with entries in sample
                 set expected to expected & contents of entries
             end repeat
+            set queueValue to missing value
+            if operation is "read" then set queueValue to "Vendor review"
             set cellsNow to value of every cell of range "A1:D6"
             considering case
-                if cellsNow is not (expected & {missing value}) then return ""
+                if cellsNow is not (expected & {queueValue}) then return ""
             end considering
             if formula of cell "D6" is not missing value then return ""
+            if operation is "read" then return last item of cellsNow
+            if operation is "probe" then return "ready"
             if operation is "fill" then
                 set value of cell "D6" to "Vendor review"
                 try

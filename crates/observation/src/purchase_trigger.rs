@@ -1,6 +1,6 @@
 use crate::{
     capture::{AppIdentity, Change, Observation, Selection},
-    event_workflow::{Check, EventStamp, SignalValue, Workflow, WorkflowEngine},
+    event_workflow::{Check, Checkpoint, EventStamp, SignalValue, Workflow, WorkflowEngine},
     request_profiles::{RequestApp, RequestProfiles},
 };
 
@@ -57,6 +57,7 @@ impl MatchedPurchase {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct FinderSelection {
     selection: Selection,
     event_id: String,
@@ -70,6 +71,25 @@ pub struct PurchaseTrigger {
     finder_baseline: Option<FinderSelection>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TriggerState {
+    #[serde(flatten)]
+    checkpoint: Checkpoint,
+    granted: bool,
+    app: Option<AppIdentity>,
+    finder_baseline: Option<FinderSelection>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ReplayContext {
+    PurchaseReplayContext {
+        schema_version: u32,
+        #[serde(flatten)]
+        state: TriggerState,
+    },
+}
+
 impl Default for PurchaseTrigger {
     fn default() -> Self {
         Self::with_profiles(RequestProfiles::default())
@@ -77,6 +97,30 @@ impl Default for PurchaseTrigger {
 }
 
 impl PurchaseTrigger {
+    pub(crate) fn replay_context(&self) -> ReplayContext {
+        ReplayContext::PurchaseReplayContext {
+            schema_version: 1,
+            state: TriggerState {
+                checkpoint: self.engine.checkpoint(),
+                granted: self.granted,
+                app: self.app.clone(),
+                finder_baseline: self.finder_baseline.clone(),
+            },
+        }
+    }
+
+    pub(crate) fn replay_profiles(&self) -> serde_json::Value {
+        self.profiles.replay_snapshot()
+    }
+
+    fn restore(&mut self, state: TriggerState, profiles: RequestProfiles) {
+        self.engine.restore(state.checkpoint);
+        self.granted = state.granted;
+        self.app = state.app;
+        self.finder_baseline = state.finder_baseline;
+        self.profiles = profiles;
+    }
+
     pub fn with_profiles(profiles: RequestProfiles) -> Self {
         let workflow = Workflow::from_json(include_str!("../workflows/numbers-finder.json"))
             .expect("built-in Numbers to Finder workflow");
@@ -181,8 +225,11 @@ impl PurchaseTrigger {
                         hold(UnknownSelection, &[]);
                     }
                     if let Some(id) = self.profiles.numbers_id(selection) {
-                        self.engine
-                            .push(&stamp, NUMBERS_REQUEST, &SignalValue::Text(id.into()));
+                        self.engine.push(
+                            &stamp,
+                            NUMBERS_REQUEST,
+                            Some(&SignalValue::Text(id.into())),
+                        );
                     }
                 }
                 Some(RequestApp::Finder) => {
@@ -227,9 +274,8 @@ impl PurchaseTrigger {
                         }
                         return None;
                     }
-                    let value = finder_id
-                        .map_or(SignalValue::Unknown(()), |id| SignalValue::Text(id.into()));
-                    match self.engine.push(&stamp, FINDER_REQUEST, &value) {
+                    let value = finder_id.map(|id| SignalValue::Text(id.into()));
+                    match self.engine.push(&stamp, FINDER_REQUEST, value.as_ref()) {
                         Check::Triggered(candidate) => {
                             return Some(MatchedPurchase {
                                 candidate,

@@ -1,7 +1,7 @@
 # Request extraction profiles
 
 - [The version 1 profile set](../profiles/purchase.v1.json) owns app bundle IDs, demo window titles, request ID format and app-specific selectors. Both Mail → Numbers and Numbers → Finder use the same Numbers entry.
-- Rust embeds the file for replay and passes the same JSON to the Swift helper for opt-in scoped capture. Edit the selectors and rebuild; no workflow matcher edit is needed. Version 1 supports the three targeted read shapes below, not arbitrary Accessibility queries.
+- Rust embeds the default profile for replay and scoped capture. The [live inspector](inspector.md) can load an override with `--profiles PATH`. It validates the whole version 1 JSON file (up to 64 KiB) and uses the same profile for the Swift helper and the matcher. Version 1 supports the three targeted read shapes below, not arbitrary Accessibility queries.
 - Capture keeps the existing `window_focused` and `selection_changed` events. Matchers compare extracted IDs without changing event IDs, handoff timing or Finder baseline rules. Unreadable or ambiguous native selections stay `unknown`; they are not evidence of an empty selection.
 
 ## Why capture uses targeted Accessibility reads

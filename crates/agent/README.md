@@ -4,11 +4,43 @@ A demonstration pairs one request’s ordered events with its observed final que
 
 Keep `kind` first in every variant of the response schema. In live Luna replays, putting a citation before the decision led to missed offers. The offer cites a demonstrated request with `source_id`.
 
-Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each example must have a unique ID, nonempty events for that ID, and a final result. The latest recent event must describe the selection. Treat a demonstrated final queue as terminal for this single-step workflow. Invalid context yields `Wait` before the model call. Invalid model output is an error.
+Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each example needs a distinct request ID, visible events for that ID and a final result. The latest event must name the selection exactly. Use one spelling of the selected ID throughout the activity and omit the current queue from the destinations. Carry rejects duplicate request IDs or destinations, including canonically equivalent Unicode spellings. Citations and queue permissions still require exact strings. Treat a demonstrated final queue as terminal for this single-step workflow. Invalid context yields `Wait` before the model call. Invalid model output is an error.
+
+For model-backed routing, examples with the same ordered app and activity text must all lead to one permitted queue. Text comparison preserves case, spacing and event order with Unicode canonical equivalence. IDs identify the items and timestamps establish order. When all recent events belong to the selected item and match a group exactly, only that group can supply the citation. If the exact group cannot support a move, Carry can still ask a question when other consistent groups support different permitted queues. With no available move or clarification it waits locally. The model sees the full history whenever it is called.
+
+Live routes and description matching expect the OpenAI Responses format. A completed response must contain one completed assistant answer with text parts and no error or refusal. Reasoning may precede the answer if its status is absent, null or completed. A gateway that omits completion status or returns multiple messages fails this check. Carry records the attempted generation and any usage but excludes failed decisions from model latency scores.
+
+Decision errors retain the HTTP status when available or the JSON error category for malformed answers. The agent discards response bodies, headers and request URLs from these errors.
 
 A confirmed move requires an exact match on both ID and queue from a fresh read. A stale selection stops before the move. A missing, failed or mismatched read after a move means `Unverified`. Never automatically repeat a move to fix missing evidence.
 
-For multiple desks, the first move or read that fails to verify stops later moves. If every desk initially verifies, Carry reads each earlier desk once more in order. The last desk already has a fresh read. A failed confirmation marks only that desk `Unverified`. These sequential checks cannot guarantee an atomic snapshot across apps.
+For multiple desks, the first move or read that fails to verify stops later moves. After the last attempt, Carry reads each earlier desk once more in order, even if the last attempt failed. A failed confirmation marks only that desk `Unverified`. Feedback preserves the reason the route stopped. These sequential checks cannot guarantee an atomic snapshot across apps.
+
+## Match categorical facts
+
+`Matcher::select` returns a zero-based example index or `None`. A match grants no authority to act. The caller chooses how to interpret the facts.
+
+- Use `Matcher::Identity` for canonical labels, codes and units. It compares values locally, preserving case and accepting canonically equivalent Unicode spellings.
+- Use `Matcher::Description { client, model, identity: &[] }` for descriptive facts. It checks meaning with one model request, even for a literal match. Another example may mean the same thing, or the description may be tentative. A conflicting selection yields no match.
+- For mixed facts, set `identity: &["shop", "code"]` to require both values to match locally using case-sensitive Unicode NFC equality. The caller supplies distinct, exactly spelled fact names outside the JSON. Unknown or repeated names yield no match. If every fact is an identifier, matching stays local.
+
+Carry validates every row before filtering. If no examples qualify, it stays quiet. Otherwise the model receives only the remaining descriptive fields from the current facts and eligible examples, in order. Keep IDs, private data, paths and executable values out of those fields. The returned index always refers to the original examples.
+
+For a settled selection with one explicit categorical value, `Trace::route_exact` takes the current request, its value, pairs of demonstrated values and completed requests, and the adapter’s supported destinations. It uses the same case-sensitive NFC comparison as mixed matching. Multiple distinct requests can support one route. Every matching result must name the same supported destination exactly. The offer counts only those matches. Invalid or conflicting evidence yields `Wait` without a model call. The adapter checks selection and freshness.
+
+The replay reads one JSON object and prints a one-based `selection` or zero. This exact match prints `{"selection":2}` offline.
+
+```sh
+echo '{"current":{"drink":"tea"},"examples":[{"facts":{"drink":"coffee"}},{"facts":{"drink":"tea"}}]}' | cargo run --locked -p carry-agent --example replay_match
+```
+
+Replay defaults to identity matching. Opt in to description matching with `-- --live`, which loads credentials at startup. Repeat `--identity KEY` for each exact fact. In this example only the second row qualifies. The model sees just the drink names, and a confirmed match prints `{"selection":2}`.
+
+```sh
+echo '{"current":{"shop":"A","code":"X1","drink":"thé"},"examples":[{"facts":{"shop":"B","code":"X1","drink":"tea"}},{"facts":{"shop":"A","code":"X1","drink":"tea"}}]}' | cargo run --locked -p carry-agent --example replay_match -- --live --identity shop --identity code
+```
+
+Empty evidence, blank fields or irregular spacing, invisible characters, inconsistent keys and duplicate examples yield zero locally. Duplicate JSON keys in a fact map are rejected. Zero and out-of-range positions mean abstention. Malformed or incomplete replies fail the replay.
 
 ## Run the evaluation
 
@@ -18,13 +50,13 @@ From the repository root, run the offline suite with no credentials. It exercise
 cargo test --locked -p carry-agent
 ```
 
-Set up [shared model settings](../../README.md#shared-model-settings). The command makes eight model requests and simulates acceptance in memory. It never operates the desktop.
+See [shared model settings](../../README.md#shared-model-settings). The eight cases use seven model requests and simulate acceptance in memory. Conflicting examples resolve locally. It never operates the desktop.
 
 ```sh
 cargo run --locked -p carry-agent --bin carry-evaluate
 ```
 
-Each JSON line gives the case, expected and actual decisions, outcome, decision latency and trace ID. The last line summarizes the run. A mismatch, skipped model, provider failure or configured export failure exits nonzero. The [cases](src/bin/carry-evaluate/cases.rs) keep labels and desk faults out of the model input.
+Each JSON line gives the case, expected and actual decisions, outcome, decision latency and trace ID. The last line summarizes the run. A mismatch, unexpected model use or omission, provider failure or configured export failure exits nonzero. Local waits record decision time and contribute no model latency sample. The [cases](src/bin/carry-evaluate/cases.rs) keep labels and desk faults out of the model input.
 
 | Case | Expected decision | Expected after Tab |
 | --- | --- | --- |
@@ -38,16 +70,54 @@ Each JSON line gives the case, expected and actual decisions, outcome, decision 
 
 A perfect run has eight correct decisions and **three verified moves out of five simulated accepts**. The two remaining cases check that Carry withholds success. Ask is scored by decision kind. Review the wording separately. Scripted responses test the evaluator and cannot establish model accuracy.
 
+## Replay typed routines
+
+Pass one or more JSON files in replay order. Local exact matching needs no OpenAI credentials. Configured Langfuse export applies in either mode.
+
+For description matching, put `--live` after `--routine`. Use only fictional data. List every private fact name with `--identity KEY` before the first file, for example `--routine --live --identity area --identity code sample.json`. Carry compares those fields locally and removes them from the request. The model can see every remaining fact in the current item and eligible examples. If all fields are identifiers, matching stays local.
+
+Use each name once and spell it exactly as it appears in the current facts and every example in every file. An unknown or repeated name stops the entire batch before scoring or export. With valid options, incomplete or conflicting evidence can still earn a correct wait.
+
+```sh
+cargo run --locked -p carry-agent --bin carry-evaluate -- --routine crates/agent/tests/fixtures/routines/*.json
+```
+
+The [eight fictional fixtures](tests/fixtures/routines) should yield four offers, four waits and zero model calls. Compare each `-offer.json` with its `-wait.json`. One input changes in each pair.
+
+| Target | Offer | Reason to wait |
+| --- | --- | --- |
+| Cells | Route a split spine to Repair | The examples do not cover ink stains |
+| Text | Draft a reminder for a glazing class | The organizer already wrote a reminder |
+| File | Move an interview recording to Voices | Voices is unavailable |
+| Compound | Assign a pickup bin and copy the current print job’s envelope code | The code is missing, so neither edit is offered |
+
+Each [fixture](tests/fixtures/routine.json) contains a `context` (`Routine`) and an `expected` proposal. Include only prior examples, fictional permissions and the snapshot at decision time. Use `{"kind":"wait"}` or an offer with at least one change. For offers, an optional top-level `source_id` names the expected example and must be visible under the same rules as a demonstration ID.
+
+The evaluator parses every file with `RoutineCase::from_json` before replay. It reads both the fixture and the proposal as named objects directly from JSON bytes so duplicate fields fail. Use string tags and nonempty lists for each demonstration’s changes, cell columns, values and text fields.
+
+An offer must match every app and target in order, including `before`, `guessed` and the citation if supplied. Wording and other plan metadata are ignored. Replay never accepts a preview or touches the desktop.
+
+Use the one-based `ordinal` to locate a fixture. The input’s supported targets determine `target_kind` for offers and quiet cases alike. A single target produces a `decision_correct_cells`, `decision_correct_text` or `decision_correct_file` score. Several targets produce `decision_correct_compound`. No targets means only global scores apply. Every evaluation records `model_called` and elapsed `decision_ms`, including local and failed decisions. The latency mean still covers successful model responses only.
+
 ## Langfuse
 
 Set `LANGFUSE_BASE_URL` to your project’s HTTPS origin, plus `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the process environment. Omit all three to disable export. Only loopback endpoints allow plain HTTP. Keep keys out of fixture files.
 
-The desktop and replay example export after the interaction. An export failure leaves the decision and verification result intact. The evaluation runner reports export errors separately. Look up a trace ID from the JSON output in Langfuse. Inspect the agent span, its model generation and, on acceptance, the move and readback span. The evaluation environment separates simulated actions from desktop feedback.
+For a route, keep the offer and its read-only trace. Call `offer.accept(&mut desk)`, `offer.accept_each(&mut desks)` or `offer.end(exit)` once, then export the trace. Dropping the offer leaves acceptance unscored. The same calls on an offer from `decide` work without tracing.
 
-- `decision_correct` counts errors as failures. `wrong_offer` measures incorrect offers among offers. `unwanted_interruption` counts both questions and offers on quiet cases.
-- `accepted` records a pick or dismissal. `verified_completion` and `context_changed` apply to accepted offers. `outcome_correct` compares the actual outcome to the expected one on simulated accepts.
+For a typed routine, call `Trace::decide_routine(matcher, &routine)` to receive the same decision as `routine.preview(matcher)` plus a read-only `Trace`. It can report time and export a decision. It cannot accept a route or record a dismissal. A routine span includes the demonstration count, decision kind and the ordered target kinds and count. The citation, facts, edit contents, paths and session identifiers stay out of the trace. Local decisions emit no generation. A semantic request emits one `match-example` generation, including when the provider fails. Its input counts only the examples sent after grouping and identity filtering.
+
+`decision_ms()` measures every decision before export. `latency_ms()` returns that duration only for a valid decision involving a model. The local routine replay and read-only previews do not export. The exporter rejects caller-supplied `accepted`, `verified_completion`, `context_changed` and `latency_ms` scores before transmitting any data. Those scores come from the trace itself.
+
+The live desktop flow and route replay can export after the interaction. An export failure leaves the decision and verification result intact. The evaluation runner reports export errors separately. Look up a trace ID from the JSON output in Langfuse. Inspect the agent span and any model generation or execution spans. The evaluation environment separates simulated actions from desktop feedback.
+
+- `decision_correct` counts errors as failures. `wrong_offer` measures incorrect offers among offers. `unwanted_interruption` counts both questions and offers on quiet cases. The summary counts every expected Wait in `quiet_cases`, even when the model fails.
+- Tab scores `accepted=1` and Esc scores `accepted=0`. A visible offer that expires sets `timed_out=true` on the agent output. Timeout, focus loss and unrelated input leave acceptance unscored.
+- If the Tab recheck finds a changed sheet or file, the agent reports `context_changed` with `context_changed=1` and `verified_completion=0`. Nothing ran, so there is no `move-and-verify` span. A change detected inside `move_if_current` produces the same scores with the actual call recorded.
+- If the Tab recheck fails to read the selection or a linked file, Carry reports that nothing was done. The agent records `refresh_error` with `accepted=1`, `verified_completion=0` and `context_changed=0`. It exports neither the error text nor a tool span.
+- `outcome_correct` compares the actual outcome to the expected one on simulated accepts.
 - `verified_completion` is 1 only when at least one effect ran and all effects verified. An empty acceptance reports `no_effects`.
 - The `move-and-verify` tool span records `move_if_current_calls` and `read_request_calls`, including failures and confirmations. Each method’s `_ms` field sums elapsed milliseconds and is absent for zero calls. The ordered `effects` metadata repeats these fields per desk, with zero calls for skipped desks.
-- `latency_ms` measures successful model decisions before interaction or export. Generation spans include model and available token counts.
+- `latency_ms` measures model decisions before interaction or export, including wrong decisions. Failed or skipped calls have a null row latency and no latency score. The summary reports `latency_samples` and their `mean_latency_ms`, which is null for zero samples. Generation spans include model and available token counts.
 
-The [OTLP exporter](https://langfuse.com/integrations/native/opentelemetry) sends counts, decision kind, destination index, timings, model usage, outcome and static evaluation labels. [Scores](https://langfuse.com/docs/evaluation/evaluation-methods/scores-via-sdk) link by trace ID. Raw activities, request IDs, queue names, questions and credentials stay out of telemetry. OpenAI still receives the decision context. Use fictional data.
+The [OTLP exporter](https://langfuse.com/integrations/native/opentelemetry) sends counts, decision kind, destination index, timings, model usage, outcome and static evaluation labels. [Scores](https://langfuse.com/docs/evaluation/evaluation-methods/scores-via-sdk) link by trace ID. Raw activities, request IDs, queue names, questions and credentials stay out of telemetry. Model-backed decisions send their context to OpenAI. Use fictional data.

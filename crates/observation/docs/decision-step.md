@@ -23,4 +23,5 @@ cargo run --locked -p carry-observation --example purchase_trigger -- \
 ## Opt in to OpenAI
 
 - Replace `--decision-record <path>` with `--live-decisions`. The CLI constructs one provider at startup from Carry’s [shared model settings](../../../README.md#shared-model-settings); workflow files and individual workflow callers do not contain credentials. Only the bounded evidence in decision gates is sent to the provider. Use fictional data when trying it.
+- Live mode requires one completed assistant answer in the OpenAI Responses format. Refusals, incomplete responses, and provider errors hold even if they contain valid-looking branch JSON.
 - See [workflow scenarios](../tests/event_workflow_scenarios.rs) for recorded replay and an offline HTTP fake covering the adapter request.

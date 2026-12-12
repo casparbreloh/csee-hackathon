@@ -1,8 +1,11 @@
 use std::{future::pending, sync::OnceLock};
 
-use carry_observation::decision_step::{
-    DecisionOutcome, DecisionProvider, DecisionRecord, DecisionRequest, DecisionStep, Evidence,
-    EvidenceValue, HoldReason, ProviderReply, ProviderUnavailable,
+use carry_observation::{
+    app_profiles::SignalValue,
+    decision_step::{
+        DecisionOutcome, DecisionProvider, DecisionRecord, DecisionRequest, DecisionStep, Evidence,
+        HoldReason, ProviderReply, ProviderUnavailable,
+    },
 };
 
 const CONFIG: &str = r#"{
@@ -34,7 +37,7 @@ async fn a_recorded_branch_cannot_be_applied_to_changed_evidence_with_the_same_i
     replay.should_select_vendor_review(replay.evaluate(Some(&provider)).await);
     let recording = provider.recording();
 
-    replay.evidence[1].value = Some(EvidenceValue::Text(
+    replay.evidence[1].value = Some(SignalValue::Text(
         "P-207 | Acme renewal | paid internally".into(),
     ));
 
@@ -79,7 +82,7 @@ async fn missing_or_blank_required_signals_do_not_call_the_provider() {
     provider.should_not_be_called();
 
     let mut replay = DecisionReplay::at_decision();
-    for value in [None, Some(EvidenceValue::Text(" ".into()))] {
+    for value in [None, Some(SignalValue::Text(" ".into()))] {
         replay.evidence[1].value = value;
         replay
             .should_hold(Some(&provider), HoldReason::MissingEvidence)
@@ -92,7 +95,7 @@ async fn missing_or_blank_required_signals_do_not_call_the_provider() {
 async fn oversized_evidence_does_not_call_the_provider() {
     let mut replay = DecisionReplay::at_decision();
     let provider = ScriptedProvider::new(SELECT);
-    replay.evidence[1].value = Some(EvidenceValue::Text("é".repeat(513)));
+    replay.evidence[1].value = Some(SignalValue::Text("é".repeat(513)));
 
     replay
         .should_hold(Some(&provider), HoldReason::InvalidEvidence)
@@ -104,7 +107,7 @@ async fn oversized_evidence_does_not_call_the_provider() {
 async fn two_required_signals_from_one_observation_can_be_cited_together() {
     let mut replay = DecisionReplay::at_decision();
     replay.evidence[1].id = "session:1".into();
-    replay.evidence[1].value = Some(EvidenceValue::Boolean(false));
+    replay.evidence[1].value = Some(SignalValue::Boolean(false));
     let provider = ScriptedProvider::new(
         r#"{"kind":"select","branch":"vendor_review","evidence_ids":["session:1"]}"#,
     );
@@ -128,7 +131,7 @@ async fn only_declared_signal_values_are_sent_to_the_provider() {
     replay.evidence.push(Evidence {
         id: "session:0".into(),
         signal: "unrelated_note".into(),
-        value: Some(EvidenceValue::Text("private fixture note".into())),
+        value: Some(SignalValue::Text("private fixture note".into())),
     });
 
     replay.should_select_vendor_review(replay.evaluate(Some(&provider)).await);

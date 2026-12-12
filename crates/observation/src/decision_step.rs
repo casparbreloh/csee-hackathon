@@ -3,6 +3,8 @@ use std::{collections::BTreeSet, future::Future, pin::Pin, time::Duration};
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
 
+use crate::app_profiles::SignalValue;
+
 mod openai;
 
 pub use openai::OpenAiDecisionProvider;
@@ -49,15 +51,7 @@ impl TryFrom<StepConfig> for DecisionStep {
 pub struct Evidence {
     pub id: String,
     pub signal: String,
-    pub value: Option<EvidenceValue>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum EvidenceValue {
-    Text(String),
-    Integer(i64),
-    Boolean(bool),
+    pub value: Option<SignalValue>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -193,10 +187,10 @@ impl DecisionStep {
                 return Err(HoldReason::InvalidEvidence);
             }
             match item.value.as_ref().ok_or(HoldReason::MissingEvidence)? {
-                EvidenceValue::Text(text) if text.len() > MAX_VALUE_BYTES => {
+                SignalValue::Text(text) if text.len() > MAX_VALUE_BYTES => {
                     return Err(HoldReason::InvalidEvidence);
                 }
-                EvidenceValue::Text(text) if text.trim().is_empty() => {
+                SignalValue::Text(text) if text.trim().is_empty() => {
                     return Err(HoldReason::MissingEvidence);
                 }
                 _ => {}

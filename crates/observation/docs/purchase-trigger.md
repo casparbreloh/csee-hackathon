@@ -19,7 +19,7 @@ cargo run --quiet --locked --offline -p carry-observation --example purchase_tri
 
 - Before the match: no decision is printed. Numbers shows `P-104`, but Finder has only selected `P-105.txt`.
 - After the match: exactly one decision names `P-104`, `P-104.txt`, and the two selection events (`purchase-match:3` and `purchase-match:6`). Nothing is edited or moved.
-- This command reads normalized Observation NDJSON, not the [standalone Marble import output](marble-purchase.md). No apps, permissions, model calls, or network access are needed to run it with cached build dependencies.
+- This command reads normalized Observation NDJSON or a [purchase recording from the inspector](inspector.md#record-and-replay), not the standalone Marble import output. No apps, permissions, model calls, or network access are needed with cached build dependencies.
 
 ## Editable workflow replay
 

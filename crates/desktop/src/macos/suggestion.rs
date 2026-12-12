@@ -1,4 +1,5 @@
 use carry_agent::{Applied, Change, Outcome, Plan, Proposal, Question};
+use carry_desktop::preview::{self, LINE_CHARS, items, visible};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
@@ -18,6 +19,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Tone {
     Offer,
+    Preview,
     Ask,
     Done,
     Problem,
@@ -27,7 +29,7 @@ pub(super) struct Card {
     pub(super) title: String,
     pub(super) items: Vec<String>,
     pub(super) lines: Vec<String>,
-    pub(super) badge: String,
+    pub(super) badge: &'static str,
     pub(super) tone: Tone,
 }
 
@@ -35,11 +37,13 @@ pub(super) struct Card {
 pub(super) enum Pick {
     Primary,
     Alternative,
+    Dismissed,
+    TimedOut,
+    Interrupted,
 }
 
 const WIDTH: f64 = 420.;
 const TITLE_CHARS: usize = 44;
-const LINE_CHARS: usize = 64;
 const TITLE_ROWS: usize = 2;
 
 fn wrap(text: &str, limit: usize, rows: usize) -> Vec<String> {
@@ -60,8 +64,52 @@ fn wrap(text: &str, limit: usize, rows: usize) -> Vec<String> {
     wrapped
 }
 
+pub(super) fn ghost_cell<'a>(
+    plan: &'a Plan,
+    hint: &str,
+) -> Option<(&'a carry_agent::Cell, Vec<String>)> {
+    let (change, also) = plan.in_place()?;
+    let carry_agent::Target::Cells { values, .. } = &change.target else {
+        return None;
+    };
+    let [cell] = values.as_slice() else {
+        return None;
+    };
+    if cell.guessed || cell.value.trim().is_empty() {
+        return None;
+    }
+    let mut chip = vec![hint.to_owned()];
+    for other in also {
+        let carry_agent::Target::File { name, to, .. } = &other.target else {
+            return None;
+        };
+        chip.push(format!("+ also moves {name} to {to} in {}", other.app));
+    }
+    match plan.runs {
+        0 => {}
+        1 => chip.push("like 1 past run".into()),
+        n => chip.push(format!("like {n} past runs")),
+    }
+    Some((cell, chip))
+}
+
+fn chip_width(chip: &[String]) -> f64 {
+    chip.iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as f64
+        * 6.6
+        + 24.
+}
+
 fn listed(change: &Change) -> String {
-    format!("{} · {}", change.app, change.summary)
+    let guessed = match &change.target {
+        carry_agent::Target::Cells { values, .. } => values.iter().any(|cell| cell.guessed),
+        carry_agent::Target::Text { fields } => fields.iter().any(|field| field.guessed),
+        carry_agent::Target::File { .. } => false,
+    };
+    let mark = if guessed { "? " } else { "" };
+    format!("{mark}{} · {}", change.app, change.summary)
 }
 
 fn applied_line<E: std::fmt::Display>(change: &Change, applied: &Applied<E>) -> String {
@@ -86,27 +134,37 @@ fn clip(text: &str, limit: usize) -> String {
 
 impl Card {
     pub(super) fn offer(plan: &Plan) -> Self {
-        let runs = match plan.runs {
+        let mut card = Self::plan(plan, plan.changes.iter().map(listed).collect());
+        card.badge = "Tab ⇥";
+        card.tone = Tone::Offer;
+        card.lines.push(match &plan.alternative {
+            Some(action) => format!("⌥⇥ {} instead · Esc dismiss", action.title()),
+            None => "Esc dismiss".into(),
+        });
+        card
+    }
+
+    fn plan(plan: &Plan, items: Vec<String>) -> Self {
+        Self::preview(plan.action.title(), items, &plan.reason, plan.runs)
+    }
+
+    fn preview(title: String, items: Vec<String>, reason: &str, runs: usize) -> Self {
+        let runs = match runs {
             0 => None,
             1 => Some("matched 1 past run".to_owned()),
             n => Some(format!("matched {n} past runs")),
         };
         let mut lines = Vec::new();
-        if !plan.reason.is_empty() {
-            lines.push(plan.reason.clone());
+        if !reason.is_empty() {
+            lines.push(reason.to_owned());
         }
         lines.extend(runs);
-        let mut keys = String::from("Esc dismiss");
-        if let Some(alternative) = &plan.alternative {
-            keys = format!("⌥⇥ {} instead · {keys}", alternative.title());
-        }
-        lines.push(keys);
         Self {
-            title: plan.action.title(),
-            items: plan.changes.iter().map(listed).collect(),
+            title,
+            items,
             lines,
-            badge: "Tab ⇥".into(),
-            tone: Tone::Offer,
+            badge: "Preview",
+            tone: Tone::Preview,
         }
     }
 
@@ -120,7 +178,7 @@ impl Card {
                 .enumerate()
                 .map(|(i, option)| format!("{}  {option}", i + 1))
                 .collect(),
-            badge: "?".into(),
+            badge: "?",
             tone: Tone::Ask,
         }
     }
@@ -129,39 +187,34 @@ impl Card {
         changes: &[Change],
         applied: &[Applied<E>],
     ) -> Self {
+        if changes.is_empty() || changes.len() != applied.len() {
+            return Self::receipt("Check the result in each app", false);
+        }
         let verified = applied
             .iter()
             .all(|result| matches!(result, Applied::Outcome(Outcome::Verified)));
-        let failed = changes
-            .iter()
-            .zip(applied)
-            .find(|(_, result)| !matches!(result, Applied::Outcome(Outcome::Verified)));
-        let title = match (verified, failed, changes.len()) {
-            (true, _, 1) => "Verified in the app".to_owned(),
-            (true, _, 2) => "Both changes verified".to_owned(),
-            (true, _, n) => format!("All {n} changes verified"),
-            (false, Some((change, _)), _) => format!("Stopped at the {} change", change.app),
-            (false, None, _) => "Check the result in the app".to_owned(),
+        let title = match (verified, changes.len()) {
+            (true, 1) => "Verified in the app".to_owned(),
+            (true, 2) => "Both changes verified".to_owned(),
+            (true, n) => format!("All {n} changes verified"),
+            (false, _) => "Check the changes below".to_owned(),
         };
         Self {
-            title,
             items: changes
                 .iter()
                 .zip(applied)
                 .map(|(change, result)| applied_line(change, result))
                 .collect(),
-            lines: Vec::new(),
-            badge: if verified { "✓" } else { "!" }.into(),
-            tone: if verified { Tone::Done } else { Tone::Problem },
+            ..Self::receipt(title, verified)
         }
     }
 
-    pub(super) fn receipt(message: &str, verified: bool) -> Self {
+    pub(super) fn receipt(message: impl Into<String>, verified: bool) -> Self {
         Self {
             title: message.into(),
             items: Vec::new(),
             lines: Vec::new(),
-            badge: if verified { "✓" } else { "!" }.into(),
+            badge: if verified { "✓" } else { "!" },
             tone: if verified { Tone::Done } else { Tone::Problem },
         }
     }
@@ -169,6 +222,18 @@ impl Card {
 
 fn rgb(red: f64, green: f64, blue: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.)
+}
+
+fn text_field(text: &str, size: f64, mtm: MainThreadMarker) -> Retained<NSTextField> {
+    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
+    label
+}
+
+fn fits(text: &str, width: f64, size: f64, mtm: MainThreadMarker) -> bool {
+    let label = text_field(text, size, mtm);
+    label.sizeToFit();
+    label.frame().size.width <= width
 }
 
 fn label(
@@ -179,8 +244,7 @@ fn label(
     color: &NSColor,
     mtm: MainThreadMarker,
 ) {
-    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
+    let label = text_field(text, size, mtm);
     label.setTextColor(Some(color));
     label.setFrame(frame);
     view.addSubview(&label);
@@ -239,13 +303,7 @@ pub(super) fn ghost(
         mtm,
     );
     ghost.orderFrontRegardless();
-    let width = chip
-        .iter()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0) as f64
-        * 6.6
-        + 24.;
+    let width = chip_width(chip);
     let height = 12. + 17. * chip.len() as f64;
     let area = Area {
         x: cell.x,
@@ -311,7 +369,7 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
     layer.setBorderWidth(1.);
     layer.setBorderColor(Some(&NSColor::darkGrayColor().CGColor()));
     let accent = match card.tone {
-        Tone::Offer | Tone::Done => rgb(0.52, 0.79, 1.),
+        Tone::Offer | Tone::Preview | Tone::Done => rgb(0.52, 0.79, 1.),
         Tone::Ask | Tone::Problem => rgb(0.98, 0.75, 0.3),
     };
     let muted = rgb(0.64, 0.67, 0.74);
@@ -339,7 +397,7 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
     }
     label(
         &view,
-        &card.badge,
+        card.badge,
         NSRect::new(NSPoint::new(WIDTH - 62., top), NSSize::new(53., 20.)),
         13.,
         &accent,
@@ -353,9 +411,14 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
         .map(|item| (item, &bright))
         .chain(card.lines.iter().map(|line| (line, &muted)));
     for (i, (text, color)) in rows.enumerate() {
+        let text = if card.tone == Tone::Preview && i < card.items.len() {
+            text.clone()
+        } else {
+            clip(text, LINE_CHARS)
+        };
         label(
             &view,
-            &clip(text, LINE_CHARS),
+            &text,
             NSRect::new(
                 NSPoint::new(41., first - 18. * i as f64),
                 NSSize::new(WIDTH - 56., 17.),
@@ -399,7 +462,7 @@ pub(super) fn accept(
     card: &Card,
     alternative: bool,
     mtm: MainThreadMarker,
-) -> Result<Option<Pick>, Box<dyn Error>> {
+) -> Result<Pick, Box<dyn Error>> {
     hold(app_id, vec![panel(anchor, card, mtm)], alternative)
 }
 
@@ -407,11 +470,14 @@ pub(super) fn hold(
     app_id: &str,
     panels: Vec<Retained<NSPanel>>,
     alternative: bool,
-) -> Result<Option<Pick>, Box<dyn Error>> {
-    let accepted: Cell<Option<Option<Pick>>> = Cell::new(None);
+) -> Result<Pick, Box<dyn Error>> {
+    let response = Cell::new(None);
+    let start = Instant::now();
+    let expired = || start.elapsed() >= Duration::from_secs(15);
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate
+        | CGEventFlags::CGEventFlagSecondaryFn
         | CGEventFlags::CGEventFlagShift;
     let result = CGEventTap::with_enabled(
         CGEventTapLocation::Session,
@@ -424,41 +490,50 @@ pub(super) fn hold(
             CGEventType::ScrollWheel,
         ],
         |_, kind, event| {
-            if accepted.get().is_some() {
+            if response.get().is_some() || expired() {
                 return CallbackResult::Keep;
             }
-            let tab = matches!(kind, CGEventType::KeyDown)
-                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
-                    == i64::from(KeyCode::TAB)
-                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0
-                && frontmost(app_id);
+            let key = (matches!(kind, CGEventType::KeyDown)
+                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0)
+                .then(|| event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE));
             let held = event.get_flags() & modifiers;
-            let pick = match (tab, held) {
-                (true, held) if held.is_empty() => Some(Pick::Primary),
-                (true, held) if alternative && held == CGEventFlags::CGEventFlagAlternate => {
-                    Some(Pick::Alternative)
+            let pick = match key {
+                Some(code) if code == i64::from(KeyCode::TAB) && frontmost(app_id) => {
+                    if held.is_empty() {
+                        Pick::Primary
+                    } else if alternative && held == CGEventFlags::CGEventFlagAlternate {
+                        Pick::Alternative
+                    } else {
+                        Pick::Interrupted
+                    }
                 }
-                _ => None,
+                Some(code)
+                    if code == i64::from(KeyCode::ESCAPE)
+                        && held.is_empty()
+                        && frontmost(app_id) =>
+                {
+                    Pick::Dismissed
+                }
+                _ => Pick::Interrupted,
             };
-            accepted.set(Some(pick));
-            if pick.is_some() {
+            response.set(Some(pick));
+            if matches!(pick, Pick::Primary | Pick::Alternative) {
                 CallbackResult::Drop
             } else {
                 CallbackResult::Keep
             }
         },
         || {
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(15) {
+            while !expired() {
                 tick(0.03);
-                if let Some(answer) = accepted.get() {
+                if let Some(answer) = response.get() {
                     return answer;
                 }
                 if !frontmost(app_id) {
-                    break;
+                    return Pick::Interrupted;
                 }
             }
-            None
+            Pick::TimedOut
         },
     );
     for panel in &panels {
@@ -467,41 +542,56 @@ pub(super) fn hold(
     result.map_err(|_| "Allow Accessibility for Carry to handle Tab".into())
 }
 
-pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
+fn preview_anchor(mtm: MainThreadMarker) -> NSPoint {
     let width = NSScreen::screens(mtm).objectAtIndex(0).frame().size.width;
-    let anchor = NSPoint::new(width / 2., 160.);
+    NSPoint::new(width / 2., 160.)
+}
+
+pub(super) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::Result<()> {
+    let fits_row = |row: &str| fits(row, WIDTH - 56., 12., mtm);
+    if let Some(result) = preview::suggest(|| std::fs::read(path), fits_row).await? {
+        let card = Card::preview("Suggested changes".into(), result.items, "", result.runs);
+        show(preview_anchor(mtm), &card, 6., mtm);
+    }
+    Ok(())
+}
+
+pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
+    let anchor = preview_anchor(mtm);
     match proposal {
-        Proposal::Wait => println!("Carry stays quiet"),
+        Proposal::Wait {} => println!("Carry stays quiet"),
         Proposal::Ask(question) => show(anchor, &Card::ask(question), 6., mtm),
         Proposal::Offer(plan) => {
-            show(anchor, &Card::offer(plan), 6., mtm);
-            if let Some((change, also)) = plan.in_place() {
+            let items = items(&plan.changes, |row| fits(row, WIDTH - 56., 12., mtm));
+            let complete = items.is_some();
+            let mut card = Card::plan(
+                plan,
+                items.unwrap_or_else(|| vec!["Details don’t fit in this preview".into()]),
+            );
+            if let Some(other) = &plan.alternative {
+                card.lines.push(format!("Or {}", other.title()));
+            }
+            show(anchor, &card, 6., mtm);
+            if complete
+                && let Some((target, chip)) = ghost_cell(plan, "Preview")
+                && visible(&target.value) == target.value
+                && fits(&target.value, 226., 55. * 0.34, mtm)
+                && {
+                    let note = chip_width(&chip).max(238.);
+                    note <= anchor.x + 119.
+                        && chip
+                            .iter()
+                            .all(|line| visible(line) == *line && fits(line, note - 18., 11.5, mtm))
+                }
+            {
                 let cell = Area {
                     x: anchor.x - 119.,
                     y: anchor.y,
                     width: 238.,
                     height: 55.,
                 };
-                let mut chip = vec!["Tab accept · Esc dismiss".to_owned()];
-                chip.extend(
-                    also.iter()
-                        .map(|other| format!("+ also: {} in {}", other.summary, other.app)),
-                );
-                chip.push(format!("like {} past runs", plan.runs));
-                let value = change.value.clone().unwrap_or_default();
-                linger(ghost(&cell, &value, &chip, mtm), 6.);
+                linger(ghost(&cell, &target.value, &chip, mtm), 6.);
             }
-            let receipt = if plan.changes.is_empty() {
-                Card::receipt(&format!("Done: {}", plan.action.title()), true)
-            } else {
-                let verified: Vec<Applied<String>> = plan
-                    .changes
-                    .iter()
-                    .map(|_| Applied::Outcome(Outcome::Verified))
-                    .collect();
-                Card::applied(&plan.changes, &verified)
-            };
-            show(anchor, &receipt, 2.5, mtm);
         }
     }
 }

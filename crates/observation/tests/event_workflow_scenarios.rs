@@ -199,42 +199,9 @@ fn a_later_frame_cannot_supply_missing_decision_evidence_to_the_pending_item() {
 
 #[tokio::test]
 async fn the_openai_adapter_sends_only_current_evidence_and_cannot_emit_a_candidate_by_itself() {
-    let decision =
-        r#"{"kind":"select","branch":"ready_for_archive","evidence_ids":["archive-demo:2"]}"#;
-    let http = RecordingHttpClient::new(json!({
-        "id": "resp_fixture", "model": "fixture-model", "status": "completed",
-        "output": [{"type":"message", "id":"msg_fixture", "role":"assistant", "status":"completed",
-            "content":[{"type":"output_text","text":decision,"annotations":[]}]}]
-    }).to_string());
-    let mut engine = WorkflowEngine::new(Workflow::from_json(AMBIGUOUS).unwrap()).with_decisions(
-        DecisionMode::Live(Box::new(OpenAiDecisionProvider::new(
-            OpenAIConfig::new("fixture-key").connect(http.clone()),
-            "fixture-model".into(),
-        ))),
-    );
-    let mut frames = AMBIGUOUS_TRACE
-        .lines()
-        .map(|line| serde_json::from_str::<SignalFrame>(line).unwrap());
-    assert!(
-        engine
-            .ingest(&frames.next().unwrap())
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        engine
-            .ingest(&frames.next().unwrap())
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let http = RecordingHttpClient::new(completed_archive_answer().to_string());
 
-    let candidate = engine
-        .ingest(&frames.next().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
+    let candidate = replay_with_openai(&http).await.unwrap();
 
     assert_eq!(
         candidate.evidence_event_ids,
@@ -252,6 +219,55 @@ async fn the_openai_adapter_sends_only_current_evidence_and_cannot_emit_a_candid
     assert!(body.contains("Reviewed and filed"));
     assert!(!body.contains("archive-demo:3"));
     assert!(!body.contains("reminders.request_id"));
+}
+
+#[tokio::test]
+async fn valid_branch_json_cannot_continue_from_an_unfinished_assistant_answer() {
+    let mut answer = completed_archive_answer();
+    answer["output"][0]["status"] = json!("in_progress");
+    let http = RecordingHttpClient::new(answer.to_string());
+
+    assert!(replay_with_openai(&http).await.is_none());
+    assert_eq!(http.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn valid_branch_json_in_a_refusal_cannot_continue_the_workflow() {
+    let mut answer = completed_archive_answer();
+    answer["output"][0]["content"] = json!([{"type":"refusal", "refusal":ARCHIVE_SELECTION}]);
+    let http = RecordingHttpClient::new(answer.to_string());
+
+    assert!(replay_with_openai(&http).await.is_none());
+    assert_eq!(http.requests().len(), 1);
+}
+
+const ARCHIVE_SELECTION: &str =
+    r#"{"kind":"select","branch":"ready_for_archive","evidence_ids":["archive-demo:2"]}"#;
+
+fn completed_archive_answer() -> Value {
+    json!({
+        "id": "resp_fixture", "model": "fixture-model", "status": "completed",
+        "output": [{"type":"message", "id":"msg_fixture", "role":"assistant", "status":"completed",
+            "content":[{"type":"output_text","text":ARCHIVE_SELECTION,"annotations":[]}]}]
+    })
+}
+
+async fn replay_with_openai(
+    http: &RecordingHttpClient,
+) -> Option<carry_observation::event_workflow::TriggerCandidate> {
+    let mut engine = WorkflowEngine::new(Workflow::from_json(AMBIGUOUS).unwrap()).with_decisions(
+        DecisionMode::Live(Box::new(OpenAiDecisionProvider::new(
+            OpenAIConfig::new("fixture-key").connect(http.clone()),
+            "fixture-model".into(),
+        ))),
+    );
+    let mut frames = AMBIGUOUS_TRACE
+        .lines()
+        .map(|line| serde_json::from_str::<SignalFrame>(line).unwrap());
+    for frame in frames.by_ref().take(2) {
+        assert!(engine.ingest(&frame).await.unwrap().is_none());
+    }
+    engine.ingest(&frames.next().unwrap()).await.unwrap()
 }
 
 #[test]

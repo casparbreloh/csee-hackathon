@@ -133,12 +133,11 @@ impl Workflow {
                     equals,
                     on_match,
                     otherwise,
-                }) if equals != SignalValue::Unknown(()) => GateCheck::Branch {
+                }) => GateCheck::Branch {
                     equals,
                     on_match,
                     otherwise,
                 },
-                Some(Branch { .. }) => return Err(invalid("branch cannot compare against null")),
                 Some(Decide { decision, paths }) => {
                     if decision.branches().len() != paths.len()
                         || !decision

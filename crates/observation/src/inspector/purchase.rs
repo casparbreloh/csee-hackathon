@@ -1,6 +1,7 @@
 use crate::{
     capture::Observation,
-    purchase_trigger::{PurchaseHoldReason, PurchaseOutcome, PurchaseTrigger},
+    purchase_trigger::{PurchaseHoldReason, PurchaseOutcome, PurchaseTrigger, ReplayContext},
+    request_profiles::RequestProfiles,
 };
 
 #[derive(Clone, serde::Serialize)]
@@ -15,7 +16,6 @@ pub(super) enum PurchaseDiagnostic {
     },
 }
 
-#[derive(Default)]
 pub(super) struct PurchaseDiagnostics {
     trigger: PurchaseTrigger,
     session_id: String,
@@ -23,6 +23,22 @@ pub(super) struct PurchaseDiagnostics {
 }
 
 impl PurchaseDiagnostics {
+    pub fn new(profiles: RequestProfiles) -> Self {
+        Self {
+            trigger: PurchaseTrigger::with_profiles(profiles),
+            session_id: String::new(),
+            last_hold: None,
+        }
+    }
+
+    pub fn replay_context(&self) -> ReplayContext {
+        self.trigger.replay_context()
+    }
+
+    pub fn replay_profiles(&self) -> serde_json::Value {
+        self.trigger.replay_profiles()
+    }
+
     pub fn ingest(&mut self, observation: &Observation) -> Option<PurchaseDiagnostic> {
         if self.session_id != observation.session_id {
             self.session_id.clone_from(&observation.session_id);

@@ -1,17 +1,23 @@
+mod binding;
 mod decision;
 mod execute;
 mod langfuse;
+mod matching;
 mod plan;
+mod routine_case;
 mod trace;
 
+pub use binding::{Preview, Routine, RoutineKind};
 pub use carry_model::{OpenAI, model_name, openai_client, project_openai_config};
 pub use execute::Applied;
 pub use langfuse::{ExportError, Langfuse};
-pub use plan::{Action, Change, Plan, Proposal, Question};
-pub use trace::Trace;
+pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};
+pub use routine_case::RoutineCase;
 use trace::Usage;
+pub use trace::{OfferExit, Trace};
 
 pub use decision::{Context, DecisionError, Demonstration};
+pub use matching::{ExampleFacts, Facts, MatchContext, Matcher};
 use serde::{Deserialize, Serialize};
 
 pub async fn decide(
@@ -30,7 +36,9 @@ pub struct Request {
 
 impl Request {
     fn in_queue(&self, name: &str) -> bool {
-        self.queue.trim().eq_ignore_ascii_case(name)
+        let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+        nfd.normalize(self.queue.trim())
+            .eq_ignore_ascii_case(&nfd.normalize(name.trim()))
     }
 }
 
@@ -45,15 +53,17 @@ pub enum Decision {
 impl Decision {
     pub fn proposal(&self) -> Proposal {
         match self {
-            Decision::Wait => Proposal::Wait,
+            Decision::Wait => Proposal::Wait {},
             Decision::Ask(question) => Proposal::Ask(question.clone()),
             Decision::Offer(offer) => Proposal::Offer(offer.plan()),
         }
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Offer {
+    #[serde(skip)]
+    feedback: std::sync::Weak<std::sync::OnceLock<trace::Feedback>>,
     request: Request,
     destination: String,
     reason: String,

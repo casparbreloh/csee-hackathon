@@ -6,50 +6,16 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    capture::{AppIdentity, Observation},
-    decision_step::{DecisionOutcome, DecisionProvider, DecisionRecord, Evidence, EvidenceValue},
+    capture::Observation,
+    decision_step::{DecisionOutcome, DecisionProvider, DecisionRecord, Evidence},
 };
 
 use self::config::{GateCheck, Path};
 
 mod config;
 
+pub use crate::app_profiles::{NamedSignal, SignalValue};
 pub use config::Workflow;
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-pub enum SignalValue {
-    Text(String),
-    Integer(i64),
-    Boolean(bool),
-    Unknown(()),
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct NamedSignal {
-    pub name: String,
-    pub value: SignalValue,
-    pub source_app: AppIdentity,
-    pub observation_id: String,
-    pub observed_at_ms: u64,
-}
-
-impl From<&NamedSignal> for Evidence {
-    fn from(signal: &NamedSignal) -> Self {
-        let value = match &signal.value {
-            SignalValue::Text(text) => Some(EvidenceValue::Text(text.clone())),
-            SignalValue::Integer(value) => Some(EvidenceValue::Integer(*value)),
-            SignalValue::Boolean(value) => Some(EvidenceValue::Boolean(*value)),
-            SignalValue::Unknown(()) => None,
-        };
-        Self {
-            id: signal.observation_id.clone(),
-            signal: signal.name.clone(),
-            value,
-        }
-    }
-}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -125,10 +91,23 @@ pub(crate) struct Advance {
     pub gap: Option<Option<String>>,
 }
 
-pub(crate) struct Binding {
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Checkpoint {
+    session_id: String,
+    sequence: u64,
+    last_event_id: String,
+    request: Option<BoundItem>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct BoundItem {
     pub id: String,
     pub event_id: String,
     at_ms: u64,
+}
+
+struct Binding {
+    item: BoundItem,
     expires_at_ms: u64,
     gate: usize,
 }
@@ -163,7 +142,7 @@ impl WorkflowEngine {
                 || signal.observed_at_ms != event.observed_at_ms
                 || signal.name.trim().is_empty()
                 || signals
-                    .insert(signal.name.as_str(), &signal.value)
+                    .insert(signal.name.as_str(), signal.value.as_ref())
                     .is_some()
         }) {
             self.clear_binding();
@@ -177,9 +156,9 @@ impl WorkflowEngine {
         }
         self.expire_at(event.observed_at_ms);
         if let Some((name, value)) = signals.get_key_value(self.workflow.bind_signal.as_str()) {
-            self.push(event, name, value);
+            self.push(event, name, *value);
         }
-        while let Some(binding) = self.binding() {
+        while let Some(binding) = &self.pending {
             let gate = self.workflow.gates.get(binding.gate);
             let expected = gate.map_or(&self.workflow.match_signal, |gate| &gate.signal);
             let Some((name, value)) = signals.get_key_value(expected.as_str()) else {
@@ -190,10 +169,16 @@ impl WorkflowEngine {
                     .signals
                     .iter()
                     .filter(|signal| decision.requires(&signal.name))
-                    .map(Evidence::from)
+                    .map(|signal| Evidence {
+                        id: signal.observation_id.clone(),
+                        signal: signal.name.clone(),
+                        value: signal.value.clone(),
+                    })
                     .collect();
                 let outcome = match &self.decisions {
-                    DecisionMode::Disabled => decision.evaluate(&evidence, None).await,
+                    DecisionMode::Disabled => {
+                        DecisionOutcome::Hold(crate::decision_step::HoldReason::Disabled)
+                    }
                     DecisionMode::Recorded(record) => decision.replay(&evidence, record),
                     DecisionMode::Live(provider) => {
                         decision.evaluate(&evidence, Some(provider.as_ref())).await
@@ -207,13 +192,53 @@ impl WorkflowEngine {
                 self.clear_binding();
                 break;
             }
-            match self.push(event, name, value) {
+            match self.push(event, name, *value) {
                 Check::Triggered(candidate) => return Ok(Some(candidate)),
                 Check::Progressed => {}
                 Check::Mismatch | Check::Ignored => break,
             }
         }
         Ok(None)
+    }
+
+    pub(crate) fn continues_with(&self, event: &Observation) -> bool {
+        event.schema_version == 1
+            && (self.stream.sequence == 0 || event.session_id == self.stream.session_id)
+            && self.stream.sequence.checked_add(1) == Some(event.sequence)
+    }
+
+    pub(crate) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            session_id: self.stream.session_id.clone(),
+            sequence: self.stream.sequence,
+            last_event_id: self.stream.last_event_id.clone(),
+            request: self.binding().cloned(),
+        }
+    }
+
+    pub(crate) fn restore(&mut self, checkpoint: Checkpoint) {
+        let mut seen = HashSet::new();
+        if checkpoint.sequence != 0 {
+            seen.insert(checkpoint.last_event_id.clone());
+        }
+        if let Some(item) = &checkpoint.request {
+            seen.insert(item.event_id.clone());
+        }
+        self.stream = Stream {
+            session_id: checkpoint.session_id,
+            sequence: checkpoint.sequence,
+            last_event_id: checkpoint.last_event_id,
+            seen,
+        };
+        self.pending = checkpoint.request.map(|item| self.bind(item));
+    }
+
+    fn bind(&self, item: BoundItem) -> Binding {
+        Binding {
+            expires_at_ms: item.at_ms.saturating_add(self.workflow.window_ms.get()),
+            item,
+            gate: 0,
+        }
     }
 
     pub(crate) fn advance(&mut self, event: &EventStamp) -> Advance {
@@ -257,37 +282,38 @@ impl WorkflowEngine {
         self.pending = None;
     }
 
-    pub(crate) fn binding(&self) -> Option<&Binding> {
-        self.pending.as_ref()
+    pub(crate) fn binding(&self) -> Option<&BoundItem> {
+        self.pending.as_ref().map(|binding| &binding.item)
     }
 
-    pub(crate) fn expire_at(&mut self, now_ms: u64) -> Option<Binding> {
+    pub(crate) fn expire_at(&mut self, now_ms: u64) -> Option<BoundItem> {
         if self
             .pending
             .as_ref()
-            .is_some_and(|binding| !(binding.at_ms..=binding.expires_at_ms).contains(&now_ms))
+            .is_some_and(|binding| !(binding.item.at_ms..=binding.expires_at_ms).contains(&now_ms))
         {
-            return self.pending.take();
+            return self.pending.take().map(|binding| binding.item);
         }
         None
     }
 
-    pub(crate) fn push(&mut self, event: &EventStamp, name: &str, value: &SignalValue) -> Check {
+    pub(crate) fn push(
+        &mut self,
+        event: &EventStamp,
+        name: &str,
+        value: Option<&SignalValue>,
+    ) -> Check {
         if name == self.workflow.bind_signal {
-            self.clear_binding();
-            if let SignalValue::Text(id) = value
-                && !id.trim().is_empty()
-            {
-                self.pending = Some(Binding {
-                    id: id.clone(),
-                    event_id: event.event_id.clone(),
-                    at_ms: event.observed_at_ms,
-                    expires_at_ms: event
-                        .observed_at_ms
-                        .saturating_add(self.workflow.window_ms.get()),
-                    gate: 0,
-                });
-            }
+            self.pending = match value {
+                Some(SignalValue::Text(id)) if !id.trim().is_empty() => {
+                    Some(self.bind(BoundItem {
+                        id: id.clone(),
+                        event_id: event.event_id.clone(),
+                        at_ms: event.observed_at_ms,
+                    }))
+                }
+                _ => None,
+            };
             return Check::Progressed;
         }
         self.expire_at(event.observed_at_ms);
@@ -295,6 +321,9 @@ impl WorkflowEngine {
             return Check::Ignored;
         };
         if let Some(gate) = self.workflow.gates.get(binding.gate) {
+            if name != gate.signal {
+                return Check::Ignored;
+            }
             let GateCheck::Branch {
                 equals,
                 on_match,
@@ -303,15 +332,10 @@ impl WorkflowEngine {
             else {
                 return Check::Ignored;
             };
-            if name != gate.signal {
-                return Check::Ignored;
-            }
-            let path = if *value == SignalValue::Unknown(()) {
-                Path::Hold
-            } else if value == equals {
-                *on_match
-            } else {
-                *otherwise
+            let path = match value {
+                None => Path::Hold,
+                Some(value) if value == equals => *on_match,
+                Some(_) => *otherwise,
             };
             if path == Path::Continue {
                 binding.gate += 1;
@@ -319,10 +343,10 @@ impl WorkflowEngine {
             }
             return Check::Mismatch;
         }
-        if name != self.workflow.match_signal || binding.event_id == event.event_id {
+        if name != self.workflow.match_signal || binding.item.event_id == event.event_id {
             return Check::Ignored;
         }
-        if !matches!(value, SignalValue::Text(id) if *id == binding.id) {
+        if !matches!(value, Some(SignalValue::Text(id)) if *id == binding.item.id) {
             return Check::Mismatch;
         }
         let binding = self.pending.take().unwrap();
@@ -330,8 +354,8 @@ impl WorkflowEngine {
             schema_version: 1,
             workflow_id: self.workflow.id.clone(),
             workflow_version: self.workflow.version,
-            request_id: binding.id,
-            evidence_event_ids: [binding.event_id, event.event_id.clone()],
+            request_id: binding.item.id,
+            evidence_event_ids: [binding.item.event_id, event.event_id.clone()],
             expires_at_ms: binding.expires_at_ms,
         })
     }

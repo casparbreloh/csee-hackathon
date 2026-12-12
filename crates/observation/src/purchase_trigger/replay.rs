@@ -6,15 +6,23 @@ use std::{
     path::Path,
 };
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 
 use crate::{
+    capture::Observation,
     decision_step::OpenAiDecisionProvider,
     event_workflow::{DecisionMode, Workflow, WorkflowEngine},
     request_profiles::RequestProfiles,
 };
 
-use super::PurchaseTrigger;
+use super::{PurchaseTrigger, ReplayContext};
+
+#[derive(Deserialize)]
+struct RecordingHeader {
+    #[serde(flatten)]
+    context: ReplayContext,
+    profiles: serde_json::Value,
+}
 
 pub fn run(
     args: impl IntoIterator<Item = OsString>,
@@ -82,17 +90,40 @@ fn replay_observations(
     input: impl BufRead,
     output: impl Write,
 ) -> Result<(), Box<dyn Error>> {
-    replay(input, output, |event| Ok(trigger.ingest(event)))
+    let mut has_context = false;
+    replay(input, output, |index, line| {
+        if index == 0
+            && let Ok(RecordingHeader {
+                context:
+                    ReplayContext::PurchaseReplayContext {
+                        schema_version,
+                        state,
+                    },
+                profiles,
+            }) = serde_json::from_str(line)
+        {
+            if schema_version != 1 {
+                return Err("invalid purchase replay context".into());
+            }
+            trigger.restore(state, RequestProfiles::from_json(&profiles.to_string())?);
+            has_context = true;
+            return Ok(None);
+        }
+        let event: Observation = serde_json::from_str(line)?;
+        if has_context && !trigger.engine.continues_with(&event) {
+            return Err("observation does not continue the recorded capture".into());
+        }
+        Ok(trigger.ingest(&event))
+    })
 }
 
-fn replay<I: DeserializeOwned, O: Serialize>(
+fn replay<O: Serialize>(
     input: impl BufRead,
     mut output: impl Write,
-    mut ingest: impl FnMut(&I) -> Result<Option<O>, Box<dyn Error>>,
+    mut ingest: impl FnMut(usize, &str) -> Result<Option<O>, Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
-    for line in input.lines() {
-        let event = serde_json::from_str(&line?)?;
-        if let Some(decision) = ingest(&event)? {
+    for (index, line) in input.lines().enumerate() {
+        if let Some(decision) = ingest(index, &line?)? {
             write_decision(&mut output, &decision)?;
         }
     }

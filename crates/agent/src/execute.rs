@@ -1,5 +1,5 @@
 use crate::{
-    Offer, Outcome, PurchaseDesk, Request, Trace,
+    Offer, OfferExit, Outcome, PurchaseDesk, Request,
     trace::{Execution, Feedback},
 };
 use std::time::{Duration, Instant, SystemTime};
@@ -60,18 +60,30 @@ impl Offer {
         Ok(self.verify(desk, effect))
     }
 
+    pub fn end(self, exit: OfferExit) {
+        self.record(Feedback::Closed(exit));
+    }
+
+    fn record(self, feedback: Feedback) {
+        if let Some(slot) = self.feedback.upgrade() {
+            let _ = slot.set(feedback);
+        }
+    }
+
     pub fn accept<D: PurchaseDesk>(self, desk: &mut D) -> Result<Outcome, D::Error> {
-        self.apply(desk, &mut Effect::default())
+        if self.feedback.strong_count() == 0 {
+            return self.apply(desk, &mut Effect::default());
+        }
+        match self.accept_each(&mut [desk]).pop() {
+            Some(Applied::Outcome(outcome)) => Ok(outcome),
+            Some(Applied::Failed(error)) => Err(error),
+            _ => unreachable!("a single desk always receives a move attempt"),
+        }
     }
 
     pub fn accept_each<E>(self, desks: &mut [&mut dyn PurchaseDesk<Error = E>]) -> Vec<Applied<E>> {
-        self.execute(desks).0
-    }
-
-    fn execute<E>(
-        self,
-        desks: &mut [&mut dyn PurchaseDesk<Error = E>],
-    ) -> (Vec<Applied<E>>, Vec<Effect>) {
+        let start = SystemTime::now();
+        let timer = Instant::now();
         let mut effects = vec![Effect::default(); desks.len()];
         let mut applied = Vec::with_capacity(desks.len());
         for (desk, effect) in desks.iter_mut().zip(&mut effects) {
@@ -81,52 +93,27 @@ impl Offer {
             let verified = matches!(result, Applied::Outcome(Outcome::Verified));
             applied.push(result);
             if !verified {
-                applied.resize_with(desks.len(), || Applied::Skipped);
-                return (applied, effects);
+                break;
             }
         }
-        for index in 0..desks.len().saturating_sub(1) {
+        for index in 0..applied.len().saturating_sub(1) {
             applied[index] = Applied::Outcome(self.verify(desks[index], &mut effects[index]));
         }
-        (applied, effects)
-    }
-}
-
-impl Trace {
-    pub fn accept<D: PurchaseDesk>(
-        &mut self,
-        offer: Offer,
-        desk: &mut D,
-    ) -> Result<Outcome, D::Error> {
-        match self.accept_each(offer, &mut [desk]).pop() {
-            Some(Applied::Outcome(outcome)) => Ok(outcome),
-            Some(Applied::Failed(error)) => Err(error),
-            _ => unreachable!("a single desk always receives a move attempt"),
-        }
-    }
-
-    pub fn accept_each<E>(
-        &mut self,
-        offer: Offer,
-        desks: &mut [&mut dyn PurchaseDesk<Error = E>],
-    ) -> Vec<Applied<E>> {
-        let start = SystemTime::now();
-        let timer = Instant::now();
-        let (applied, effects) = offer.execute(desks);
+        applied.resize_with(desks.len(), || Applied::Skipped);
         let outcome = match applied
             .iter()
-            .find(|result| !matches!(result, Applied::Outcome(Outcome::Verified)))
+            .rfind(|step| !matches!(step, Applied::Outcome(Outcome::Verified) | Applied::Skipped))
             .or_else(|| applied.last())
         {
             Some(Applied::Outcome(outcome)) => Some(*outcome),
             _ => None,
         };
-        self.feedback = Feedback::Accepted(Execution {
+        self.record(Feedback::Executed(Execution {
             start,
             duration: timer.elapsed(),
             outcome,
             effects,
-        });
+        }));
         applied
     }
 }

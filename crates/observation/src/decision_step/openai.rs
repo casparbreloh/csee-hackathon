@@ -1,5 +1,5 @@
-use carry_model::{OpenAI, model_name, openai_client};
-use rig_core::completion::{CompletionRequest, message::StopReason};
+use carry_model::{OpenAI, completed_openai_text, model_name, openai_client};
+use rig_core::completion::CompletionRequest;
 
 use super::{DecisionProvider, DecisionRequest, ProviderReply, ProviderUnavailable};
 
@@ -34,10 +34,7 @@ impl DecisionProvider for OpenAiDecisionProvider {
                 )
                 .await
                 .map_err(|_| ProviderUnavailable)?;
-            if response.stop() != StopReason::Stop {
-                return Err(ProviderUnavailable);
-            }
-            Ok(response.text())
+            completed_openai_text(&response).ok_or(ProviderUnavailable)
         })
     }
 }

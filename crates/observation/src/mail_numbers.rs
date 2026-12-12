@@ -82,8 +82,8 @@ impl MailNumbersCorrelator {
                 let value = title
                     .as_deref()
                     .and_then(|title| self.profiles.mail_id(title))
-                    .map_or(SignalValue::Unknown(()), |id| SignalValue::Text(id.into()));
-                self.engine.push(&stamp, MAIL_REQUEST, &value);
+                    .map(|id| SignalValue::Text(id.into()));
+                self.engine.push(&stamp, MAIL_REQUEST, value.as_ref());
             }
             Change::SelectionChanged {
                 app,
@@ -101,7 +101,7 @@ impl MailNumbersCorrelator {
                 let id = self.profiles.numbers_id(selection)?;
                 if let Check::Triggered(candidate) =
                     self.engine
-                        .push(&stamp, NUMBERS_REQUEST, &SignalValue::Text(id.into()))
+                        .push(&stamp, NUMBERS_REQUEST, Some(&SignalValue::Text(id.into())))
                 {
                     return Some(MailNumbersCorrelation {
                         request_id: candidate.request_id,

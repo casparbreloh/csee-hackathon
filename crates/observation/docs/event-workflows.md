@@ -13,7 +13,7 @@
 ## Signal frames
 
 - Supply one frame per observation, including events with no signals. `event` carries `schema_version`, `session_id`, `sequence`, `event_id`, and `observed_at_ms`. Sequences start at 1 per session.
-- Each entry in `signals` has `name`, `value` (string, signed 64-bit integer, boolean, or null), `source_app` (Observation `AppIdentity`), `observation_id`, and `observed_at_ms`. Signal names must be unique in the frame and provenance must match the enclosing event. Distinct names from the same observation can bind and branch in config order. The binding and final match must come from distinct observations.
+- Frames use the same `NamedSignal` type as app profile extraction: `name`, `value` (string, signed 64-bit integer, boolean, or null), `source_app` (Observation `AppIdentity`), `observation_id`, and `observed_at_ms`. Signal names must be unique in the frame and provenance must match the enclosing event. Distinct names from the same observation can bind and branch in config order. The binding and final match must come from distinct observations.
 - Session changes, unsupported event versions, gaps, and repeated or out-of-order events clear pending evidence. A forward jump can start a fresh binding; older frames and reused event IDs are not evaluated. Event-ID deduplication retains IDs only for the current session. Treat a replacement replay as a fresh engine.
 
 ## Replay offline
@@ -32,4 +32,4 @@ traces=crates/observation/tests/fixtures/workflows
 
 - Each command emits one JSON candidate for `P-104`, with its own pair of original evidence IDs.
 - The [third workflow](../workflows/staged-archive.json) binds a Reminders item, waits for its readiness flag, and matches an Archive item. Copy its JSON and change the branch's `equals` from `true` to `false`; pass the copy to the same executable with the same trace. It emits nothing.
-- Without `--signals`, the purchase example reads raw Observation NDJSON and prints the original purchase decision JSON. Use the [purchase replay guide](purchase-trigger.md#editable-workflow-replay) to verify native guards offline.
+- Without `--signals`, the purchase example reads raw Observation NDJSON and prints the original purchase decision JSON. It also accepts [inspector recordings](inspector.md#record-and-replay), restoring the cursor and pending Numbers evidence from the recording header. Use the [purchase replay guide](purchase-trigger.md#editable-workflow-replay) to verify native guards offline.

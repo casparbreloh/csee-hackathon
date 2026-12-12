@@ -1,12 +1,14 @@
-use super::{Demo, Result, Target, context, demonstration, observation, suggestion::Area};
+use super::{Demo, Result, Target, suggestion::Area};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
 use agent_desktop_macos::MacOSAdapter;
-use carry_agent::{Change, Context, PurchaseDesk, Request};
+use carry_agent::{Change, Decision, PurchaseDesk, Request, Trace};
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleScript, NSDictionary, NSPoint, NSString};
 use std::error::Error;
+
+const DESTINATION: &str = "Vendor review";
 
 pub(super) struct Numbers {
     id: String,
@@ -40,14 +42,39 @@ impl Numbers {
     }
 }
 
-impl Demo for Numbers {
+pub(super) fn decide(data: &str) -> Option<(Decision, Trace)> {
+    let cells: Vec<_> = data.split('\t').collect();
+    let (rows, [id, _, category]) = cells.as_chunks::<4>() else {
+        return None;
+    };
+    if *id != "P-104" || cells.iter().any(|cell| cell.trim().is_empty()) {
+        return None;
+    }
+    let rows: &[_; 4] = rows.try_into().ok()?;
+    let request = |id: &str, queue: &str| Request {
+        id: id.into(),
+        queue: queue.into(),
+    };
+    let history = rows.map(|[item, _, key, queue]| (key, request(item, queue)));
+    Some(Trace::route_exact(
+        &request(id, "Intake"),
+        category,
+        &history,
+        &[DESTINATION],
+    ))
+}
+
+impl Demo<String> for Numbers {
     const APP: &'static str = "com.apple.Numbers";
 
-    fn cell(&self) -> Result<Option<(Area, &'static str)>> {
+    fn cell(&self, evidence: &String) -> Result<Option<(Area, &'static str)>> {
+        if script("check", &self.id)? != *evidence {
+            return Ok(None);
+        }
         self.d6()
     }
 
-    fn observe(&self) -> Result<Option<(NSPoint, Context)>> {
+    fn observe(&self) -> Result<Option<(NSPoint, String)>> {
         let data = script("check", &self.id)?;
         if data.is_empty() {
             return Ok(None);
@@ -64,28 +91,7 @@ impl Demo for Numbers {
             bounds.x + (bounds.width - 184.).min(724.),
             bounds.y + (bounds.height - 56.).min(515.),
         );
-        let cells = data.split('\t').collect::<Vec<_>>();
-        let (examples, remaining) = cells.as_chunks::<4>();
-        let [id, vendor, category] = remaining else {
-            return Err("Unexpected Numbers row".into());
-        };
-        let demonstrations = examples
-            .iter()
-            .map(|[item, supplier, kind, queue]| {
-                demonstration(
-                    observation("Numbers", item, format!("{supplier}, {kind}")),
-                    queue,
-                )
-            })
-            .collect();
-        let recent = observation(
-            "Numbers",
-            id,
-            format!(
-                "{vendor}, {category}. Selected the completed category in C6 on the Intake sheet. A blank Queue cell means the request is in Intake. D6 is blank."
-            ),
-        );
-        Ok(Some((anchor, context(demonstrations, recent))))
+        Ok(Some((anchor, data)))
     }
 }
 
@@ -107,7 +113,14 @@ fn cell_with(node: &AccessibilityNode, text: &str) -> Option<Rect> {
 }
 
 impl Numbers {
-    pub(super) fn d6(&self) -> Result<Option<(Area, &'static str)>> {
+    pub(super) fn probe(&self) -> Result<Option<(Area, &'static str)>> {
+        if script("probe", &self.id)? != "ready" {
+            return Ok(None);
+        }
+        self.d6()
+    }
+
+    fn d6(&self) -> Result<Option<(Area, &'static str)>> {
         let filter = WindowFilter {
             app: Some(Self::APP.into()),
             focused_only: true,
@@ -153,16 +166,21 @@ impl Target for Numbers {
         Change {
             app: "Numbers".into(),
             summary: format!("Set {}'s queue to {destination}", request.id),
-            value: Some(destination.into()),
+            target: carry_agent::Target::Cells {
+                table: "Purchase requests".into(),
+                row: request.id.clone(),
+                values: vec![carry_agent::Cell {
+                    column: "Queue".into(),
+                    value: destination.into(),
+                    before: Some(String::new()),
+                    guessed: false,
+                }],
+            },
         }
     }
 
     fn follow_on(&self, destination: &str) -> String {
         format!("set its queue to {destination} in Numbers")
-    }
-
-    fn also(&self, destination: &str) -> String {
-        format!("+ also sets P-104's queue to {destination} in Numbers")
     }
 
     fn ready(&self) -> Result<bool> {
@@ -176,7 +194,7 @@ impl PurchaseDesk for Numbers {
     fn move_if_current(&mut self, expected: &Request, destination: &str) -> Result<bool> {
         Ok(expected.id == "P-104"
             && expected.queue == "Intake"
-            && destination == "Vendor review"
+            && destination == DESTINATION
             && script("fill", &self.id)? == "filled")
     }
 
