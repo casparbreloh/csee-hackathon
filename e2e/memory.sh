@@ -121,7 +121,7 @@ island_shot() {
     read -r x y w h <<< "$(grep '^Island frame: ' "$LOG" | tail -1 | sed 's/^Island frame: //')"
     [ -n "${h:-}" ] || return 0
     nap 0.4
-    screencapture -x -R "$((x - 40)),$((y - 8)),$((w + 80)),$((h + 40))" "$RUN_DIR/island-$1.png"
+    screencapture -x -R "$((x - 40)),$((y > 8 ? y - 8 : 0)),$((w + 80)),$((h + 40))" "$RUN_DIR/island-$1.png"
 }
 
 region_shot() {
@@ -306,7 +306,7 @@ check "(d) the island lists two rules and Forget all" $? "$(grep '^Island' "$LOG
 island_shot remembers
 mark
 press esc
-wait_next '^Island: compact' 5
+wait_next '^Island: (watching|paused|hover)$' 5
 menu_open
 check "(d) the menu opens" $? || finish
 menu_click 'Carry remembers'
