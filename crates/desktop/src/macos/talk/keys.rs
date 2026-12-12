@@ -2,8 +2,8 @@ use super::super::Result;
 use carry_desktop::talk::{Key, Shortcut, TalkKey};
 use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes};
 use core_graphics::event::{
-    CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
-    CGEventType, CallbackResult, EventField, KeyCode,
+    CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
+    CallbackResult, EventField, KeyCode,
 };
 use objc2_app_kit::NSEvent;
 use std::{
@@ -23,23 +23,8 @@ unsafe extern "C" {
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
 }
 
-fn alone(key: TalkKey) -> bool {
-    NSEvent::pressedMouseButtons() == 0
-        && !(0..128).any(|code| code != key.code() && unsafe { CGEventSourceKeyState(0, code) })
-}
-
-fn masks(key: TalkKey) -> (u64, u64) {
-    match key {
-        TalkKey::RightOption => (0x40, CGEventFlags::CGEventFlagAlternate.bits()),
-        TalkKey::RightCommand => (0x10, CGEventFlags::CGEventFlagCommand.bits()),
-        TalkKey::RightControl => (0x2000, CGEventFlags::CGEventFlagControl.bits()),
-        TalkKey::Function => (CGEventFlags::CGEventFlagSecondaryFn.bits(), 0),
-    }
-}
-
 pub(in crate::macos) fn watch(key: TalkKey, wake: fn()) -> Result<()> {
     const MODIFIERS: u64 = 0x01ff_20ff;
-    let (device, modifier) = masks(key);
     let tap = CGEventTap::new(
         CGEventTapLocation::Session,
         CGEventTapPlacement::TailAppendEventTap,
@@ -73,8 +58,10 @@ pub(in crate::macos) fn watch(key: TalkKey, wake: fn()) -> Result<()> {
                 let repeat =
                     event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0;
                 let now = Instant::now();
-                if flags & device != 0 {
-                    let solo = !repeat && flags & !(device | modifier) == 0 && alone(key);
+                if flags & key.device_bit() != 0 {
+                    let solo = !repeat
+                        && NSEvent::pressedMouseButtons() == 0
+                        && key.isolated(flags, |code| unsafe { CGEventSourceKeyState(0, code) });
                     return shortcut.down(now, solo);
                 }
                 if repeat || flags != 0 {

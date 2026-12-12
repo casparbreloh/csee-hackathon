@@ -227,3 +227,21 @@ fn delayed_processing_cannot_turn_a_hold_or_two_taps_into_a_single_tap() {
     }
     assert_eq!(shortcut.poll(late), Poll::Ready(None));
 }
+
+#[test]
+fn aggregate_option_is_not_a_second_key_when_only_the_right_side_is_down() {
+    for (flags, down, allowed) in [
+        (0x80040, vec![61, 58], true),
+        (0x80040, vec![61], true),
+        (0x80060, vec![61, 58], false),
+        (0x80020, vec![58], false),
+        (0x80040, vec![61, 58, 123], false),
+        (0x80040, vec![61, 0], false),
+        (0xa0040, vec![61, 56], false),
+    ] {
+        assert_eq!(
+            TalkKey::RightOption.isolated(flags, |code| down.contains(&code)),
+            allowed
+        );
+    }
+}

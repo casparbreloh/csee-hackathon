@@ -429,9 +429,10 @@ impl Front {
         self.island.hover(self.panel.under_mouse());
         self.panel.render(&self.island, mtm);
         self.panel.pulse();
-        keys::listen(
-            matches!(self.island.view(), View::Question { .. }) && !self.island.chatting(),
-        );
+        keys::listen(match self.island.view() {
+            View::Question { options, .. } if !self.island.chatting() => options.len(),
+            _ => 0,
+        });
     }
 }
 
@@ -476,7 +477,7 @@ pub(crate) fn question(asked: &Question, mtm: MainThreadMarker) -> Option<String
             }
         }
     };
-    keys::listen(false);
+    keys::listen(0);
     match &chosen {
         Some(option) => println!("Chose: {option}"),
         None => println!("Question dismissed"),

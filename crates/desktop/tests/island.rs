@@ -291,3 +291,25 @@ fn an_answer_for_a_file_names_the_destination() {
         ]
     );
 }
+
+#[test]
+fn question_shortcuts_only_take_one_plain_key_for_a_visible_choice_in_the_original_app() {
+    use carry_desktop::island::QuestionKeys;
+    let key = |n| Some(char::from(n));
+    for (app, pressed, plain, expected) in [
+        (Some(7), key(b'2'), true, key(b'2')),
+        (Some(7), key(27), true, key(27)),
+        (Some(7), key(b'3'), true, None),
+        (Some(7), key(b'0'), true, None),
+        (Some(8), key(b'1'), true, None),
+        (None, key(b'1'), true, None),
+        (Some(7), key(b'2'), false, None),
+        (Some(7), None, true, None),
+    ] {
+        let mut shortcuts = QuestionKeys::new(Some(7), 2);
+        assert_eq!(shortcuts.press(app, pressed, plain), expected);
+        assert_eq!(shortcuts.press(Some(7), key(b'1'), true), None);
+    }
+    let mut unknown = QuestionKeys::new(None, 2);
+    assert_eq!(unknown.press(None, key(b'1'), true), None);
+}

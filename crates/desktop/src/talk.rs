@@ -148,6 +148,28 @@ impl TalkKey {
         }
     }
 
+    pub fn device_bit(self) -> u64 {
+        match self {
+            Self::RightOption => 0x40,
+            Self::RightCommand => 0x10,
+            Self::RightControl => 0x2000,
+            Self::Function => 0x0080_0000,
+        }
+    }
+
+    pub fn isolated(self, flags: u64, down: impl Fn(u16) -> bool) -> bool {
+        let (modifier, aggregate) = match self {
+            Self::RightOption => (0x0008_0000, Some(58)),
+            Self::RightCommand => (0x0010_0000, Some(55)),
+            Self::RightControl => (0x0004_0000, Some(59)),
+            Self::Function => (0, None),
+        };
+        let bit = self.device_bit();
+        flags & bit != 0
+            && flags & !(bit | modifier) == 0
+            && !(0..128).any(|code| code != self.code() && Some(code) != aggregate && down(code))
+    }
+
     pub fn code(self) -> u16 {
         match self {
             Self::RightOption => 61,
