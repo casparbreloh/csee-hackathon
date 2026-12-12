@@ -23,6 +23,7 @@ fn code(wake: Wake) -> isize {
         Wake::Settled => 3,
         Wake::Tick => 4,
         Wake::Talk => 5,
+        Wake::Island => 6,
     }
 }
 
@@ -90,6 +91,7 @@ pub(super) fn decode(event: &NSEvent) -> Option<Wake> {
         Wake::Settled,
         Wake::Tick,
         Wake::Talk,
+        Wake::Island,
     ]
     .into_iter()
     .find(|wake| code(*wake) == event.data1())

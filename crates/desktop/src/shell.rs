@@ -60,6 +60,19 @@ impl Shell {
         }
     }
 
+    pub fn active(&self, now: Instant) -> bool {
+        !self.paused(now)
+    }
+
+    pub fn toggle(&mut self, now: Instant) -> bool {
+        if self.active(now) {
+            self.pause();
+        } else {
+            self.resume();
+        }
+        self.active(now)
+    }
+
     pub fn status(&self, now: Instant) -> Status {
         if !self.permitted {
             Status::NeedsPermission
@@ -95,6 +108,10 @@ impl Shell {
 
     pub fn may_offer(&self, now: Instant) -> bool {
         self.permitted && !self.offering && !self.paused(now)
+    }
+
+    pub fn may_ask(&self) -> bool {
+        self.permitted && !self.offering
     }
 
     pub fn offering(&mut self, offering: bool) {
@@ -204,6 +221,7 @@ pub enum Wake {
     Settled,
     Tick,
     Talk,
+    Island,
 }
 
 #[derive(Debug)]
