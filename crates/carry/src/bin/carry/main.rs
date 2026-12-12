@@ -123,7 +123,7 @@ fn run() -> Result<(), &'static str> {
         return Memory::forget_file(opts.file.as_deref().ok_or(USAGE)?)
             .map_err(|_| "Could not clear private examples");
     }
-    let agent = || {
+    let start = || {
         let memory = opts
             .file
             .as_deref()
@@ -136,26 +136,27 @@ fn run() -> Result<(), &'static str> {
         if let Some(label) = &opts.infer {
             agent = agent.with_model(Model::from_env(label)?);
         }
-        Ok::<_, &'static str>(agent)
+        let sender = opts.export.then(delivery).transpose()?;
+        let report = move |trace: Trace| {
+            if opts.trace {
+                println!("{}", trace.json())
+            }
+            if let Some(sender) = &sender
+                && sender.try_send(trace).is_err()
+            {
+                eprintln!("Langfuse export unavailable, dropped one trace")
+            }
+        };
+        Ok::<_, &'static str>((agent, report))
     };
     let runtime = runtime()?;
-    let sender = opts.export.then(delivery).transpose()?;
-    let report = move |trace: Trace| {
-        if opts.trace {
-            println!("{}", trace.json())
-        }
-        if let Some(sender) = &sender
-            && sender.try_send(trace).is_err()
-        {
-            eprintln!("Langfuse export unavailable, dropped one trace")
-        }
-    };
     match (&opts.browser, &opts.app) {
         (Some(session), None) => {
             let mut browser =
                 Browser::new(session, opts.item.clone(), opts.facts.clone()).map_err(|_| USAGE)?;
+            let (agent, report) = start()?;
             runtime.block_on(watch(
-                agent()?,
+                agent,
                 &mut browser,
                 report,
                 Browser::wait_for_change,
@@ -165,7 +166,7 @@ fn run() -> Result<(), &'static str> {
         (None, Some(app)) => {
             let item = opts.item.as_deref().ok_or(USAGE)?;
             let mut desktop = Desktop::observe(app, item, &opts.facts).map_err(|_| USAGE)?;
-            let agent = agent()?;
+            let (agent, report) = start()?;
             #[cfg(target_os = "macos")]
             objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())
                 .map_err(|_| "Cannot start desktop observation")?;

@@ -53,16 +53,23 @@ class Fixture(BaseHTTPRequestHandler):
     holding_score = threading.Event()
     release_score = threading.Event()
     resumed = threading.Event()
+    traces = set()
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path == "/api/public/scores":
+        if self.path == "/api/public/otel/v1/traces":
+            spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            self.traces.add(spans[0]["traceId"])
+            if self.release_score.is_set():
+                self.resumed.set()
+        elif self.path == "/api/public/scores":
+            assert all(score["traceId"] in self.traces for score in body)
             scores = {score["name"]: score["value"] for score in body}
-            if not self.holding_score.is_set() and scores.get("accepted") == 1:
+            if scores.get("accepted") == 0:
                 self.holding_score.set()
                 self.release_score.wait(5)
-            if scores.get("accepted") == 0:
-                self.resumed.set()
+        else:
+            return self.send_error(404)
         self.send_response(202)
         self.end_headers()
 
@@ -209,11 +216,9 @@ def exercise(home, url):
         result = json.loads(live.stdout.readline())
         assert result["outcome"] == "verified" and result["write"]["calls"] == 1
         print("PASS  real app observed two edits, rendered an inline hint and handled Tab")
-        assert Fixture.holding_score.wait(3)
         for number, action in [(4, "Escape"), (5, "T")]:
             evaluate(f'job.textContent="L-{number}";reply.value="";window.inputs=0;reply.focus()')
             wait_until(hint, True)
-            Fixture.release_score.set()
             run("press", action)
             wait_until(hint, False)
             assert select.select([live.stdout], [], [], 4)[0]
@@ -221,9 +226,19 @@ def exercise(home, url):
             assert result["write"]["calls"] == 0
             assert result["outcome"] == ("dismissed" if number == 4 else "superseded")
             assert evaluate("reply.value").lower() == ("" if number == 4 else "t")
+            if number == 4:
+                assert Fixture.holding_score.wait(3)
         print("PASS  Escape and typing clear the inline value without accepting")
+        run("focus", "[aria-label=Subject]")
+        evaluate('job.textContent="L-6";reply.value="";reply.focus()')
+        assert select.select([live.stdout], [], [], 3)[0]
+        assert json.loads(live.stdout.readline())["outcome"] == "quiet"
+        correction = json.loads((Path(home) / "examples").read_text())[-1]
+        assert correction["item"] == "L-5"
+        assert correction["changes"][0]["value"].lower() == "t"
+        Fixture.release_score.set()
         assert Fixture.resumed.wait(3)
-        print("PASS  the next hint appears while a score is pending and export resumes")
+        print("PASS  a manual correction survives a pending score and export resumes")
 
         evaluate("""document.body.innerHTML='<table><thead><tr><th>Ticket<th>Kind<th>Queue</thead><tbody>'+
         ['F-1','F-2','F-3','F-4'].map(id=>'<tr><td>'+id+'<td>Loan<td><input id="'+id+'">').join('')+'</tbody></table>'""")
