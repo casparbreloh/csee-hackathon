@@ -92,6 +92,11 @@ impl Desk {
 }
 
 impl ObservationOps for Desk {
+    fn app_is_frontmost(&self, pid: u32, _: Deadline) -> Option<bool> {
+        assert_eq!(pid, 2_000_001);
+        Some(!self.0.lock().unwrap().background)
+    }
+
     fn list_windows(
         &self,
         filter: &WindowFilter,
@@ -188,9 +193,10 @@ impl ObservationOps for Desk {
 impl InputOps for Desk {}
 impl SystemOps for Desk {
     fn focused_window(&self, deadline: Deadline) -> Result<Option<WindowInfo>, AdapterError> {
-        if self.0.lock().unwrap().background {
-            return Ok(None);
-        }
+        assert!(
+            !self.0.lock().unwrap().background,
+            "inspected an unrelated application's windows"
+        );
         Ok(self
             .list_windows(
                 &WindowFilter {

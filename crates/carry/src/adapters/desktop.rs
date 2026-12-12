@@ -271,15 +271,17 @@ impl Surface for Desktop {
             .window()
             .filter(|window| snapshot.complete && usable(window, &self.app))
             .ok_or(ErrorKind::InvalidData)?;
-        let foreground = desktop
-            .focused_window(Deadline::after(800).map_err(io::Error::other)?)
-            .ok()
-            .flatten()
-            .is_some_and(|active| {
-                active.id == window.id
-                    && active.pid == window.pid
-                    && active.process_instance == window.process_instance
-            });
+        let deadline = Deadline::after(800).map_err(io::Error::other)?;
+        let foreground = desktop.app_is_frontmost(window.pid.get(), deadline) != Some(false)
+            && desktop
+                .focused_window(deadline)
+                .ok()
+                .flatten()
+                .is_some_and(|active| {
+                    active.id == window.id
+                        && active.pid == window.pid
+                        && active.process_instance == window.process_instance
+                });
         let scope = serde_json::to_string(&("native", &window.app, &self.context))?;
         let mut digest = Sha256::new();
         digest.update(serde_json::to_vec(&(
