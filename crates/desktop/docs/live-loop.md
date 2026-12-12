@@ -1,10 +1,9 @@
 # Live loop
 
-`carry-desktop --shell --live <config.json>` runs the general loop in the menu-bar shell: capture → workflow trigger → routine → offer → Tab. Purchase handoffs use routine templates; opt-in Inventory Recount uses a deterministic Agent policy.
+`carry-desktop --shell` runs the live loop in one menu-bar shell: capture → workflow trigger → routine → offer → Tab. The [bundled config](../live/all.json) watches Numbers → Finder, Finder → Numbers, Mail → Numbers, and Inventory Recount together, enables repeated-edit learning, and serves the Inspector on loopback port `8787`. It does not open or stage workflow fixtures.
 
-```sh
-cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/purchase.json
-```
+- Use `--shell --live <config.json>` to choose a different workflow list. For example, [purchase.json](../live/purchase.json) watches just the two Finder handoffs.
+- If `CARRY_FILE_ROOT` is unset, each live launch creates and prints a fresh temporary folder for workflow files. Put fictional Finder inputs and destination folders there. Carry leaves it behind for inspection after exit. Set `CARRY_FILE_ROOT` to an existing directory to reuse files between runs.
 
 | Layer | Owner | Code |
 | --- | --- | --- |
@@ -36,13 +35,13 @@ CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- -
 
 ### Inventory Recount
 
-- Use [inventory-recount.json](../live/inventory-recount.json) for the [INV-02 session](../../../e2e/scenarios/inventory-recount.md). No model, examples, or routine template are needed.
+- The bundled config includes Inventory Recount. In a custom config set `"inventory_recount": true`, or use [inventory-recount.json](../live/inventory-recount.json) for the standalone [INV-02 session](../../../e2e/scenarios/inventory-recount.md). No model, examples, or routine template are needed.
 - Agent stays quiet if the committed recount matches expected stock, the evidence is unreadable or has changed, or the review fields are already populated.
 - The existing Numbers offer writes and verifies only Review and Discrepancy on the matched row. Desktop rechecks the selected row and committed values before Tab, and the adapter stays pinned to that Numbers document. Esc never writes.
 
 ### Live Trace Inspector
 
-- Set `CARRY_TRACE_INSPECTOR_PORT` to serve both live **Events** and **Carry Trace** in one loopback Inspector. The `/api/events` and `/api/carry-trace` streams share Carry’s existing capture; no second capture starts. **Events** can include private app content, so use fictional data and do not forward the port.
+- [Build the Inspector UI](../../observation/docs/inspector.md), then open the URL Carry prints. `CARRY_TRACE_INSPECTOR_PORT` overrides the default port (use `0` for an available port) and enables the Inspector for an explicit live config. **Events** and **Carry Trace** share Carry’s existing capture. Events can include private app content; use fictional data and do not forward the port.
 - `CARRY_TRACE_INSPECTOR_ASSETS` overrides the build checkout’s `crates/observation/inspector/dist`. Point it only at the built frontend directory, not a directory with recordings or other private files. Without built assets, the stream still works and `/` can return 404.
 
 ## Routine templates
@@ -112,7 +111,7 @@ Both wakes post an application-defined `NSEvent`, so the main pump returns at on
 
 The log has a `Timing <ms since start> ms · <step>` line for each step: `trigger queued`, `app activated`, `shell woke`, `observe`, `due`, every desk read with its stage (`due`, `fresh`, `tab`) and duration, `decide`, `settle`, `prepared`, `locate` and `offer drawn`. The lines carry no values and no ids. **Pause** calls `LiveSource::pause` and drops the pending candidate. **Resume** starts a new capture session and discards triggers from before the pause. The state line shows `Offer waits for <app>` or the most recent workflow step.
 
-For a native read, Numbers tables come from the front document (`grid`), text fields from Accessibility, and folders from `CARRY_FILE_ROOT` (default `$HOME`) without following symlinks. The [Finder adapter](../src/macos/finder.rs) binds file moves under this root before execution.
+For a native read, Numbers tables come from the front document (`grid`), text fields from Accessibility, and folders inside the session’s file root without following symlinks. The [Finder adapter](../src/macos/finder.rs) binds file moves under this root before execution.
 
 ### Numbers placement
 

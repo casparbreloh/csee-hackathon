@@ -4,6 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "macos")]
+pub mod launch;
+
 pub const RECENT: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -69,15 +69,17 @@ pub(super) struct Field {
 }
 
 impl TraceHost {
-    pub(super) fn open(collector: Collector) -> Result<(Self, Option<InputSink<Input>>)> {
-        let listener = match env::var("CARRY_TRACE_INSPECTOR_PORT") {
-            Ok(port) => Some(TcpListener::bind((
-                Ipv4Addr::LOCALHOST,
-                port.parse::<u16>()?,
-            ))?),
-            Err(env::VarError::NotPresent) => None,
-            Err(error) => return Err(error.into()),
-        };
+    pub(super) fn open(
+        collector: Collector,
+        port: Option<u16>,
+    ) -> Result<(Self, Option<InputSink<Input>>)> {
+        let listener = port
+            .map(|port| {
+                TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|error| {
+                    format!("Cannot start Carry Inspector on port {port}: {error}")
+                })
+            })
+            .transpose()?;
         let replay_path = env::var_os("CARRY_REPLAY_INPUTS");
         let trace_path = env::var_os("CARRY_TRACE_RECORDING");
         if replay_path.is_some() && trace_path.is_none() {

@@ -5,8 +5,8 @@ use carry_agent::{
     table::{Edit, Sheet, Table, TableError},
 };
 use carry_observation::{
-    capture::{AppIdentity, CellRange, Change, Observation, Source, TableSnapshot},
-    live_source::{LiveSource, SourceStatus},
+    capture::{AppIdentity, CellRange, Change, Observation, Selection, Source, TableSnapshot},
+    live_source::{LiveSource, SourceStatus, WatchConfig},
 };
 use carry_trace::{Collector, Fact, Presentation, Reason, Subscription};
 use std::{cell::RefCell, io::Cursor, path::Path, time::Duration};
@@ -132,25 +132,48 @@ impl Recount {
         self.events.last().unwrap().observed_at_ms
     }
 
-    async fn offers(&mut self) -> (Coordinator, Vec<Offered>, Subscription) {
-        let config = LiveConfig::load(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/live/inventory-recount.json"),
-        )
-        .unwrap();
-        let (watch, mut coordinator) = config.into_parts();
+    fn open_purchase_request(&mut self, request: &str) {
+        let mail = AppIdentity {
+            pid: 3,
+            bundle_id: Some("com.apple.mail".into()),
+            name: "Mail".into(),
+        };
+        self.push(Change::AppActivated { app: mail.clone() });
+        self.push(Change::WindowFocused {
+            app: mail,
+            title: Some(format!("Carry Purchase Request {request}")),
+        });
+    }
+
+    fn select_purchase_row(&mut self, request: &str) {
+        self.activate_numbers();
+        self.push(Change::SelectionChanged {
+            app: self.numbers.clone(),
+            window_title: Some("Carry Observation Requests".into()),
+            selection: Selection::Selected(request.into()),
+        });
+    }
+
+    fn replay(&self, watch: WatchConfig) -> LiveSource {
         let lines = self
             .events
             .iter()
             .map(|event| serde_json::to_string(event).unwrap())
             .collect::<Vec<_>>()
             .join("\n");
-        let collector = Collector::new(128);
-        let source = LiveSource::replay_observations(
-            watch.with_trace(collector.producer()),
-            Cursor::new(lines),
-            Duration::ZERO,
-        );
+        let source = LiveSource::replay_observations(watch, Cursor::new(lines), Duration::ZERO);
         assert_eq!(source.wait(Duration::from_secs(2)), SourceStatus::Finished);
+        source
+    }
+
+    async fn offers(&mut self) -> (Coordinator, Vec<Offered>, Subscription) {
+        let config = LiveConfig::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/live/inventory-recount.json"),
+        )
+        .unwrap();
+        let (watch, mut coordinator) = config.into_parts();
+        let collector = Collector::new(128);
+        let source = self.replay(watch.with_trace(collector.producer()));
         let now = self.now();
         let mut offers = Vec::new();
         while let Some(trigger) = source.try_recv() {
@@ -185,6 +208,28 @@ impl Recount {
             .0
             .map(|done| done.applied)
     }
+}
+
+#[test]
+fn the_default_watch_keeps_purchase_and_recount_evidence_separate() {
+    let mut run = Recount::start();
+    let config =
+        LiveConfig::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/live/all.json"))
+            .unwrap();
+    let (watch, _) = config.into_parts();
+
+    run.open_purchase_request("P-104");
+    run.select_purchase_row("P-105");
+    run.select_purchase_row("P-104");
+    run.finish_count();
+    let source = run.replay(watch);
+
+    let purchase = source.try_recv().unwrap();
+    assert_eq!(purchase.candidate.workflow_id, "mail-to-numbers");
+    let recount = source.try_recv().unwrap();
+    assert_eq!(recount.candidate.workflow_id, "inventory-recount");
+    assert!(recount.recount.is_some());
+    assert!(source.try_recv().is_none());
 }
 
 type Grid = Vec<Vec<String>>;

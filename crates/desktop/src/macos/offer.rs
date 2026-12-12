@@ -17,6 +17,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSWorkspace;
 use std::{
     error::Error,
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -76,6 +77,10 @@ pub(super) fn for_field(change: &Change, field: &FocusedField) -> Result<Box<dyn
 }
 
 pub(super) fn adapter(change: &Change) -> Result<Box<dyn Kind>> {
+    adapter_at(change, None)
+}
+
+pub(super) fn adapter_at(change: &Change, file_root: Option<&Path>) -> Result<Box<dyn Kind>> {
     match &change.target {
         Target::Text { .. } => Ok(Box::new(Fill(Text::new(Accessibility::of(Some(
             &change.app,
@@ -84,7 +89,7 @@ pub(super) fn adapter(change: &Change) -> Result<Box<dyn Kind>> {
             Ok(Box::new(Numbers::front()))
         }
         Target::File { .. } if change.app.eq_ignore_ascii_case("Finder") => {
-            Ok(Box::new(Finder::bind(change)?))
+            Ok(Box::new(Finder::bind(change, file_root)?))
         }
         _ => Err(format!("No adapter fills this kind of change in {}", change.app).into()),
     }

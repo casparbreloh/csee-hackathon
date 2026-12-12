@@ -59,7 +59,11 @@ Offline workflows do not read credentials or call a model. See [observation deci
 
 ## Try Carry on macOS
 
-Running `carry-desktop` without arguments or with `--help` prints usage and exits before opening apps or configuring a model. The live shell, `--numbers` and `--both` run locally. The standalone `--finder` demo uses the [shared model settings](#shared-model-settings).
+```sh
+cargo run --locked -p carry-desktop -- --shell
+```
+
+This starts the [live shell](crates/desktop/docs/live-loop.md) with the bundled workflows, learning, and the loopback Inspector. Build the [Inspector UI](crates/observation/docs/inspector.md) once to view it in a browser. Carry prints its URL and file root. Without arguments or with `--help`, Carry prints usage and exits. The standalone `--finder` demo uses the [shared model settings](#shared-model-settings).
 
 Use a dedicated Mac desktop session for interactive tests. Grant Accessibility to the app launching Carry. The [agent evaluation](crates/agent/README.md) runs without focusing apps or sending input.
 

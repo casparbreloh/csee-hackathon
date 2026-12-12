@@ -13,6 +13,7 @@ use super::{
     island::{self, Front, Input, Pressed, Shared, open_pane},
     ui,
 };
+use carry_desktop::shell::launch::Launch;
 use carry_desktop::{
     island::{Entry, JobAnswer, Pane, View, job_choice},
     marker::Colour,
@@ -21,7 +22,11 @@ use carry_desktop::{
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventMask};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
-use std::time::{Duration, Instant};
+use std::{
+    env,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const POLL: Duration = Duration::from_millis(800);
@@ -114,9 +119,19 @@ pub(super) async fn scenarios(paths: &[String], mtm: MainThreadMarker) -> Result
     run(source::open(paths)?, front, mtm).await
 }
 
-pub(super) async fn live(config: &str, mtm: MainThreadMarker) -> Result<()> {
+pub(super) async fn live(config: Option<&str>, mtm: MainThreadMarker) -> Result<()> {
+    let port = match env::var("CARRY_TRACE_INSPECTOR_PORT") {
+        Ok(port) => Some(
+            port.parse()
+                .map_err(|_| "CARRY_TRACE_INSPECTOR_PORT must be a port number (0–65535)")?,
+        ),
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let root = env::var_os("CARRY_FILE_ROOT");
+    let launch = Launch::load(config.map(Path::new), root.as_deref().map(Path::new), port)?;
     let front = Front::shared(true, mtm);
-    run(live::open(config, front.clone())?, front, mtm).await
+    run(live::open(launch, front.clone())?, front, mtm).await
 }
 
 fn now_ms() -> u64 {

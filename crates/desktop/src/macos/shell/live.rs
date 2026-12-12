@@ -4,7 +4,7 @@ use super::{
         island::Shared,
         keyframes::WindowShots,
         numbers::Numbers,
-        offer::{Kind, adapter, bundle, for_field, retained, shown as ghosts},
+        offer::{Kind, adapter_at, bundle, for_field, retained, shown as ghosts},
         text::Accessibility,
         ui::{self, Area, Offer, Pick},
     },
@@ -15,7 +15,7 @@ use super::{
 };
 use carry_agent::{
     Change, OfferExit, Receipt,
-    live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
+    live::{Coordinator, Declined, Desk, Noticed, Staged},
     memory::Memory,
     request::{Focus, Said, asks, parse},
     table::Sheet,
@@ -26,7 +26,7 @@ use carry_desktop::{
     locate::Locator,
     marker::last_marker,
     preview::{CHANGED, Placement, UNREAD, items},
-    shell::{Wake, progress},
+    shell::{Wake, launch::Launch, progress},
     talk::{Key, form::FocusedField},
 };
 use carry_observation::{
@@ -236,8 +236,12 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
-    let config = LiveConfig::load(Path::new(config))?;
+pub(super) fn open(launch: Launch, front: Shared) -> Result<Live> {
+    let Launch {
+        config,
+        file_root: root,
+        inspector_port,
+    } = launch;
     for id in config.workflow_ids() {
         println!("Watching workflow {id}");
     }
@@ -252,10 +256,7 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
     })?;
     println!("Memory: {} rules", memory.rules().len());
     let coordinator = coordinator.with_memory(memory);
-    let root = env::var_os("CARRY_FILE_ROOT")
-        .or_else(|| env::var_os("HOME"))
-        .map(PathBuf::from)
-        .ok_or("Set CARRY_FILE_ROOT to the folder that holds the workflow's files")?;
+    println!("Carry file root: {}", root.display());
     let changes = ChangeConfig::new().with_file_root(&root);
     let recorder = demonstrations::enabled()
         .then(|| demonstrations::recorder(changes.clone()))
@@ -274,7 +275,7 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         wake::mark("trigger queued");
         wake::post(Wake::Trigger);
     });
-    let (trace, inputs) = TraceHost::open(collector)?;
+    let (trace, inputs) = TraceHost::open(collector, inspector_port)?;
     let observations = trace.observations().cloned();
     let input_sink = inputs.clone();
     let watch = if observations.is_some() || input_sink.is_some() {
@@ -446,7 +447,7 @@ impl Live {
                     (None, Some(document)) => {
                         Ok(Box::new(Numbers::in_document(document)) as Box<dyn Kind>)
                     }
-                    (None, None) => adapter(change),
+                    (None, None) => adapter_at(change, Some(&self.desk.root)),
                 },
                 |target, change| {
                     let areas = target.locate(change)?;
@@ -515,7 +516,7 @@ impl Live {
         let said = parse(text);
         let refers_to_focus = said.refers_to_focus();
         let field = initial.filter(|_| refers_to_focus);
-        let Some(focus) = talk_focus(field.as_ref()) else {
+        let Some(focus) = talk_focus(field.as_ref(), &self.desk.root) else {
             if let Said::Reply { text: reply } = said {
                 self.talk.quiet_reply(Some(reply), mtm);
                 return;
@@ -673,8 +674,8 @@ impl Live {
     }
 }
 
-fn talk_focus(field: Option<&FocusedField>) -> Option<Focus> {
-    match wake::timed("talk · focus", || super::super::talk::focus(field)) {
+fn talk_focus(field: Option<&FocusedField>, root: &Path) -> Option<Focus> {
+    match wake::timed("talk · focus", || super::super::talk::focus(field, root)) {
         Ok(focus) => focus,
         Err(error) => {
             println!("Talk: {error}");

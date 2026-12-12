@@ -5,7 +5,7 @@ use carry_desktop::{
     talk::{files, form::FocusedField, selection},
 };
 use objc2_app_kit::NSWorkspace;
-use std::{env, fs, path::PathBuf};
+use std::path::Path;
 
 const SEPARATOR: char = '\u{1f}';
 const SCRIPT: &str = r#"tell application id "com.apple.Numbers"
@@ -48,19 +48,14 @@ const FINDER: &str = r#"tell application "Finder"
     return out
 end tell"#;
 
-fn finder() -> Result<Option<Focus>> {
+fn finder(root: &Path) -> Result<Option<Focus>> {
     let reply = apple_script(FINDER).map_err(|reason| format!("Finder focus failed: {reason}"))?;
     let picked = reply
         .lines()
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    let root = env::var_os("CARRY_FILE_ROOT")
-        .or_else(|| env::var_os("HOME"))
-        .map(PathBuf::from)
-        .ok_or("Set CARRY_FILE_ROOT to the folder Carry may move files in")?;
-    let real = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-    Ok(files(&real, &picked).or_else(|| files(&root, &picked)))
+    Ok(files(root, &picked))
 }
 
 pub(in crate::macos) fn front_app() -> Option<String> {
@@ -147,7 +142,7 @@ pub(super) fn hints() -> Result<(Vec<String>, Option<FocusedField>)> {
     Ok((words, target))
 }
 
-pub(in crate::macos) fn focus(field: Option<&FocusedField>) -> Result<Option<Focus>> {
+pub(in crate::macos) fn focus(field: Option<&FocusedField>, root: &Path) -> Result<Option<Focus>> {
     let Some(app) = front_app() else {
         return Ok(None);
     };
@@ -158,7 +153,7 @@ pub(in crate::macos) fn focus(field: Option<&FocusedField>) -> Result<Option<Foc
         return numbers();
     }
     if app == "Finder" {
-        return finder();
+        return finder(root);
     }
     let mut surface = Accessibility::of(Some(&app))?;
     Ok(surface.read()?.focus(&app, field))

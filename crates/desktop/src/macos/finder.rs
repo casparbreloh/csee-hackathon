@@ -15,7 +15,11 @@ use carry_desktop::{
 };
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSPoint, NSURL};
-use std::{error::Error, fs, path::PathBuf};
+use std::{
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub(super) struct Finder {
     file: Move,
@@ -68,9 +72,13 @@ fn named(node: &AccessibilityNode, name: &str) -> Option<Rect> {
 }
 
 impl Finder {
-    pub(super) fn bind(change: &Change) -> Result<Self> {
+    pub(super) fn bind(change: &Change, file_root: Option<&Path>) -> Result<Self> {
+        let root = match file_root {
+            Some(path) => Root::open(path)?,
+            None => root()?,
+        };
         Ok(Self {
-            file: root()?.bind(change)?,
+            file: root.bind(change)?,
             selection: false,
         })
     }
