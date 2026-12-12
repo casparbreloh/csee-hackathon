@@ -33,6 +33,7 @@ FINAL_DESTINATION='Ready for review'
 
 book_table() { echo "tell document \"$BOOK\" to tell sheet 1 to tell table \"$TABLE\""; }
 cell() { numbers "$(book_table) to get value of cell \"$1\""; }
+received_is() { numbers "$(book_table) to get (value of cell \"C4\" is equal to $1)" | grep -qx true; }
 row() { numbers "$(book_table) to get value of every cell of range \"$1\""; }
 select_cell() { numbers "$(book_table) to set selection range to range \"$1\"" > /dev/null; }
 
@@ -118,7 +119,7 @@ press_response() {
 }
 
 corrected_receipt_unchanged() {
-    [ "$(cell C4)" = 10 ] && [ "$(cell D4)" = v2 ] && same_distractor \
+    received_is 10 && [ "$(cell D4)" = v2 ] && same_distractor \
         && [ ! -e "$CARRY_FILE_ROOT/Intake/$ITEM.txt" ]
 }
 
@@ -197,8 +198,12 @@ PREFIX_START=$(now)
 read -r -t 240 _
 check 'operator completed the Mail and Numbers prefix within 240 s' $? || finish
 info 'operator prefix (including terminal confirmation)' "$(since "$PREFIX_START") s"
-[ "$(cell C4)" = 8 ] && [ "$(cell D4)" = Yes ] && [ "$(cell E4)" = 'missing value' ] && same_distractor && intake_untouched
-check 'operator values committed on PO-041 only; review and filing still untouched' $? || finish
+received_is 8
+check 'PO-041 received quantity is 8' $? "Numbers returned: $(cell C4)" || finish
+[ "$(cell D4)" = Yes ] && [ "$(cell E4)" = 'missing value' ]
+check 'PO-041 receipt is checked and Review is blank' $? || finish
+same_distractor && intake_untouched
+check 'other order and invoice files are untouched' $? || finish
 ! grep -q '^Offer shown' "$LOG" && app_running
 check 'Carry stayed quiet during the operator prefix' $? || finish
 
@@ -221,7 +226,7 @@ esac
 RECEIVED=8
 if [ "$MODE" = stale ]; then
     RECEIVED=9
-    numbers "$(book_table) to set value of cell \"C4\" to $RECEIVED" > /dev/null && [ "$(cell C4)" = "$RECEIVED" ]
+    numbers "$(book_table) to set value of cell \"C4\" to $RECEIVED" > /dev/null && received_is "$RECEIVED"
     check 'receipt quantity changed after the offer' $? || finish
 fi
 KEY_START=$(now)
@@ -241,7 +246,7 @@ else
     [ "$(cell E4)" = 'missing value' ] && intake_untouched
 fi
 check "independent Numbers and Finder readback matches $FIRST_RESPONSE" $? || finish
-[ "$(cell C4)" = "$RECEIVED" ] && [ "$(cell D4)" = Yes ] && same_distractor
+received_is "$RECEIVED" && [ "$(cell D4)" = Yes ] && same_distractor
 check 'operator input and the other order are untouched by Carry' $? || finish
 if [ "$MODE" = stale ] || [ "$KEY_MODE" = --auto-key ]; then
     info 'scripted key to independent readback' "$(since "$KEY_START") s"
