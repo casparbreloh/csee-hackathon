@@ -11,4 +11,5 @@
 
 - The scan waits for Linux and macOS CI. It runs on pushes or manual dispatches on `main` and same-repository PRs targeting `main`. Fork PRs still run ordinary CI without Sonar credentials.
 - [Analysis scope](../sonar-project.properties) is exclusion-based. The macOS scan job runs the Rust workspace scenarios with `cargo-llvm-cov` so the report includes the native desktop crate rather than its Linux stub. Inspector and live desktop scenarios do not contribute to Sonar coverage.
+- Download `sonar-rust-lcov` from the GitHub Actions run’s **Artifacts** section. The job uploads the report before scanning, so a failed quality gate does not hide it.
 - The scan job waits for the quality gate and fails if the gate fails. This alone does not block merges; required checks are configured separately in GitHub.
