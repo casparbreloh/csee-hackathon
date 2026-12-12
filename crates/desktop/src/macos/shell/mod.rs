@@ -1,6 +1,7 @@
 mod jobs;
 mod live;
 mod permissions;
+mod sight;
 mod source;
 mod status;
 mod talk;
@@ -107,6 +108,11 @@ fn recent(settled: Settled) -> Recent {
         verified: settled.receipt.verified,
         at: Instant::now(),
     }
+}
+
+pub(super) fn glance() -> Result<()> {
+    sight::glance();
+    Ok(())
 }
 
 pub(super) async fn scenarios(paths: &[String], mtm: MainThreadMarker) -> Result<()> {
