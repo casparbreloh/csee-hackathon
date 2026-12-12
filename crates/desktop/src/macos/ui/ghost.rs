@@ -1,4 +1,7 @@
-use super::draw::{label, rgb};
+use super::{
+    Card,
+    draw::{label, panel, rgb},
+};
 use carry_agent::Cell;
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
@@ -6,13 +9,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-#[derive(Clone)]
-pub(crate) struct Area {
-    pub(crate) x: f64,
-    pub(crate) y: f64,
-    pub(crate) width: f64,
-    pub(crate) height: f64,
-}
+pub(crate) use carry_desktop::locate::Area;
 
 pub(crate) fn overlay(area: &Area, mtm: MainThreadMarker) -> Retained<NSPanel> {
     let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
@@ -31,6 +28,23 @@ pub(crate) fn overlay(area: &Area, mtm: MainThreadMarker) -> Retained<NSPanel> {
     panel.setBackgroundColor(Some(&NSColor::clearColor()));
     panel.contentView().unwrap().setWantsLayer(true);
     panel
+}
+
+pub(crate) fn warm(mtm: MainThreadMarker) {
+    let far = Area {
+        x: -20000.,
+        y: -20000.,
+        width: 90.,
+        height: 25.,
+    };
+    let card = Card::receipt("Carry", true);
+    let panels = [
+        shade(&far, "Carry", true, mtm),
+        panel(NSPoint::new(far.x, far.y), &card, mtm),
+    ];
+    for panel in panels {
+        panel.orderOut(None);
+    }
 }
 
 pub(crate) fn ghost(

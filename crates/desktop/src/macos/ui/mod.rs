@@ -7,8 +7,8 @@ mod text;
 pub(crate) use self::draw::{fits, label, panel, rgb};
 pub(crate) use self::{
     draw::{linger, show},
-    ghost::{Area, ghost, ghost_cells, note},
-    keys::{accept, frontmost, hold, hold_keys},
+    ghost::{Area, ghost, ghost_cells, note, warm},
+    keys::{accept, front_bundle, frontmost, hold, hold_keys, in_front},
     preview::{preview, preview_anchor, suggest},
     text::ghost_text,
 };

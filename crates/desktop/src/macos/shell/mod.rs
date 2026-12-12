@@ -81,6 +81,7 @@ pub(super) async fn live(config: &str, mtm: MainThreadMarker) -> Result<()> {
 
 async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
     wake::start();
+    ui::warm(mtm);
     let target = target::Target::new(mtm);
     target.watch_activations();
     let mut wakes = Wakes::new(source.every());

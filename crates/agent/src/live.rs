@@ -429,6 +429,7 @@ pub struct Coordinator {
     pending: Option<Pending>,
     warm: Option<Warm>,
     in_flight: Option<Identity>,
+    showing: Option<Identity>,
     generation: u64,
     decided: HashSet<Key>,
     order: VecDeque<Key>,
@@ -480,6 +481,7 @@ impl Coordinator {
             .max()
             .unwrap_or_default();
         let kept = self.in_flight.as_ref() == Some(&identity)
+            || self.showing.as_ref() == Some(&identity)
             || self.pending.as_ref().is_some_and(|pending| {
                 pending.identity == identity && pending.deadline_ms >= matched_ms
             })
@@ -491,6 +493,7 @@ impl Coordinator {
         }
         self.generation += 1;
         self.warm = None;
+        self.showing = None;
         self.pending = Some(Pending {
             template,
             identity,
@@ -525,6 +528,7 @@ impl Coordinator {
         self.pending = None;
         self.warm = None;
         self.in_flight = None;
+        self.showing = None;
         self.generation += 1;
     }
 
@@ -702,6 +706,7 @@ impl Coordinator {
             return None;
         };
         self.remember(key);
+        self.showing = Some(context.identity.clone());
         self.links
             .push_back((trace.id().to_owned(), context.evidence.clone()));
         if self.links.len() > REMEMBERED {
@@ -714,12 +719,24 @@ impl Coordinator {
         })
     }
 
+    pub fn end(&mut self, offered: Offered, exit: OfferExit) -> Trace {
+        self.close(&offered);
+        offered.end(exit)
+    }
+
+    fn close(&mut self, offered: &Offered) {
+        if self.showing.as_ref() == Some(&offered.context.identity) {
+            self.showing = None;
+        }
+    }
+
     pub fn accept<'s, D: Desk, E: 's>(
         &mut self,
         offered: Offered,
         desk: &mut D,
         adapter: impl FnMut(&Change) -> Result<Box<dyn crate::Adapter<Error = E> + 's>, E>,
     ) -> (Result<Executed<E>, Declined>, Trace) {
+        self.close(&offered);
         let Offered {
             context,
             offer,
