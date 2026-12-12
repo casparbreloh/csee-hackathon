@@ -12,7 +12,7 @@ pub(super) struct Partial {
     start: Option<usize>,
 }
 
-const STEPS: [u8; 2] = [b'{', b'['];
+const STEPS: [u8; 2] = *b"{[";
 
 impl Partial {
     pub(super) fn push(&mut self, chunk: &str) {

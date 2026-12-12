@@ -47,19 +47,10 @@ pub async fn respond(
     send(client, model, request).await
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Detail {
-    Low,
-    #[default]
-    High,
-    Hidden,
-}
-
 pub struct Screenshot<'a> {
     pub image: &'a [u8],
     pub effort: Option<&'a str>,
     pub examples: &'a [Vec<u8>],
-    pub detail: Detail,
 }
 
 fn image(bytes: &[u8], detail: ImageDetail) -> UserContent {
@@ -86,17 +77,10 @@ fn seeing(
         )));
         content.push(image(example, ImageDetail::Low));
     }
-    let shown = match screenshot.detail {
-        Detail::High => Some(ImageDetail::High),
-        Detail::Low => Some(ImageDetail::Low),
-        Detail::Hidden => None,
-    };
-    if let Some(detail) = shown {
-        if !screenshot.examples.is_empty() {
-            content.push(UserContent::text("Current front window"));
-        }
-        content.push(image(screenshot.image, detail));
+    if !screenshot.examples.is_empty() {
+        content.push(UserContent::text("Current front window"));
     }
+    content.push(image(screenshot.image, ImageDetail::High));
     let prompt = Message::from(content);
     let mut request = CompletionRequest::new(prompt)
         .preamble(instructions)

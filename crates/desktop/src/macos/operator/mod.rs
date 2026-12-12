@@ -18,8 +18,8 @@ use carry_agent::operator::warm;
 use carry_agent::{
     Adapter, Change, OpenAI, Step, Target,
     operator::{
-        Act, Actuator, Demonstration, Detail, Edited, Expect, Failure, Handled, Hands, Limits,
-        ModelPilot, Observation, Operator, Replay, Screen, Stop, Task, Tier, Turn,
+        Act, Actuator, Demonstration, Edited, Expect, Failure, Handled, Hands, Limits, ModelPilot,
+        Observation, Operator, Replay, Screen, Stop, Task, Turn,
     },
     receipt,
 };
@@ -292,14 +292,6 @@ pub(super) async fn run(
     let effort = Some(setting("CARRY_OPERATOR_EFFORT", "low".to_owned())).filter(|e| !e.is_empty());
     let replan = Some(setting("CARRY_OPERATOR_REPLAN_EFFORT", "medium".to_owned()))
         .filter(|e| !e.is_empty());
-    let fallback = env::var("CARRY_OPERATOR_FALLBACK_MODEL")
-        .ok()
-        .filter(|fallback| !fallback.trim().is_empty() && *fallback != model);
-    let detail = match setting("CARRY_OPERATOR_DETAIL", "high".to_owned()).as_str() {
-        "low" => Detail::Low,
-        "hidden" => Detail::Hidden,
-        _ => Detail::High,
-    };
     let replay = setting("CARRY_OPERATOR_REPLAY", 1) != 0;
     println!(
         "Operating with {model} (reasoning {effort:?}, {}, Esc stops): {}",
@@ -312,10 +304,7 @@ pub(super) async fn run(
     );
     let mut operator = Operator {
         pilot: Replay::new(
-            ModelPilot::new(client, &model, effort.clone())
-                .replanning_at(replan)
-                .falling_back_to(fallback.clone())
-                .seeing(detail),
+            ModelPilot::new(client, &model, effort.clone()).replanning_at(replan),
             window.clone().filter(|_| replay),
         ),
         desk: Mac {
@@ -404,8 +393,6 @@ pub(super) async fn run(
             .collect();
     let summary = json!({
         "model": model,
-        "fallback": fallback,
-        "detail": format!("{detail:?}").to_lowercase(),
         "warmed": warmed,
         "replayed": operator.pilot.replayed,
         "effort": effort,
@@ -429,10 +416,6 @@ pub(super) async fn run(
                 "bytes": looked.bytes,
             })).collect::<Vec<_>>(),
             "model": operator.pilot.inner.timings().iter().map(|timing| json!({
-                "tier": match timing.model {
-                    Tier::Planning => "planning",
-                    Tier::Fallback => "fallback",
-                },
                 "encode_ms": ms(timing.encode),
                 "first_text_ms": timing.first_text.map(ms),
                 "first_step_ms": timing.first_step.map(ms),

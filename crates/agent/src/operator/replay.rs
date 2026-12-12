@@ -122,9 +122,7 @@ impl<P> Replay<P> {
                     .window
                     .as_ref()
                     .is_some_and(|window| !same_label(&frame.title, window));
-            let Some((index, value)) = change_for(edit, brief.task).filter(|_| !elsewhere) else {
-                return None;
-            };
+            let (index, value) = change_for(edit, brief.task).filter(|_| !elsewhere)?;
             if brief.writable.get(index).copied().unwrap_or(false) {
                 if !self.written.contains(&index) {
                     self.written.push(index);

@@ -42,14 +42,15 @@ Each change's `app` selects the surface that sets up the fictional data, reads i
 
 `carry_agent::operator` is platform-independent and tested offline (`crates/agent/tests/operator.rs`). The desktop provides one desk that both observes (`Screen`) and acts (`Hands`), plus the model (`Pilot`).
 
-1. **Precheck.** If every expected change already holds, stop with `AlreadyDone` and claim nothing.
-2. **Observe.** See [Marks](#marks). The model sees only the front window, with numbered boxes on its interactive elements, and the same elements as text.
-3. **Plan.** One model call returns a **batch** of up to 4 actions (more are cut), each with an optional expected post-condition, and one reason.
-4. **Act and check, in order.** Before each action: Esc, step limit (20 actions) and budget (120 s). After each performed action:
+1. **Observe.** See [Marks](#marks). The model sees only the front window, with numbered boxes on its interactive elements, and the same elements as text.
+2. **Plan, streamed.** One model call returns a **batch** of up to 4 actions (more are cut), each with an optional expected post-condition, and one reason. The request starts right after the first observation and runs on `carry_model`'s background runtime, so it keeps streaming while the main thread acts.
+3. **Precheck, overlapped.** While that first request is in flight, every expected change is read. If all already hold, the request is dropped, the run stops with `AlreadyDone`, and nothing is operated or claimed.
+4. **Act and check, in order, as steps arrive.** A step runs as soon as its JSON object is complete in the stream (`operator/partial.rs`), while later steps and `reason` are still being generated. When the `steps` array closes, the batch is over without waiting for `reason`. Before each action: Esc, step limit (20 actions) and budget (120 s). After each performed action:
    - The action's `expect` is checked against a fresh read: the element's Accessibility value (`{"id": 7, "value": "Sam"}`) or the front window's title (`{"window": "Request R-502"}`). This is one or two Accessibility calls.
    - Every expected change is read through its adapter's `holds` after the batch's last action, after an action with no `expect`, after an adapter write, and after a mismatch. If all hold, the run ends at once without asking the model for `done`. A met `expect` in the middle of a batch skips this read: adapter read-backs take 0.3–2 s (the text adapter walks the window), and the batch's own checks already say it's on track.
    - A refusal (unknown id, secure field, click outside the window, no hands-off way, adapter precheck or read-back failed) counts as a mismatch, and so does an empty plan.
-   - A `write` that the executor verified isn't read again before the next action; the final verification still reads it.
+   - **Fresh reads are reused.** A change read as holding after the last action, or written and read back by the executor, is *fresh*. The final verification reads only changes that aren't fresh, so a run that ends on a read-back reads once, not twice. Any hands action makes every earlier read stale; a failed or partial adapter write makes its own change stale.
+   - An action without `expect` (or an adapter write, or a mismatch) is read back before the loop waits for the next streamed step, so a run that is already done never waits for the rest of the reply.
 5. **Mismatch rules.** The first mismatch stops the batch. Carry re-observes and replans **once**, with the mismatch text in the prompt and the reasoning effort raised from `low` to `medium`. If the replanned batch also mismatches, the run stops with `Mismatch` and claims nothing. A batch that runs clean resets this, so two independent hiccups far apart don't end a long run.
 6. **Repeat** until all changes hold, the model says `done`, Esc, the step limit or the budget.
 
@@ -131,13 +132,15 @@ Operator mode uses the same cursor as an offer, without the key, moving. `ui/poi
 
 Progress goes to stdout as one line per action: `step n (call c): Set [1] to “Sam” · ax, expect [1] = “Sam” (reason) think … ms, act … ms`, with ` MISMATCH …` when a check fails. The island is unchanged (`feat/chat` is reworking it). The shared receipt (`carry_agent::receipt`) is printed after the run, and the cursor shows it as ✓ or ×.
 
-The last stdout line is `OPERATOR {json}`: stop, verified, steps, model `calls`, total time, per-step think, act and observe times, `via` per action (`mark`, `adapter`, `pixel`, `keys`, `refused`, `done`), `means`, `mix` and `cursor_moved`.
+The last stdout line is `OPERATOR {json}`: stop, verified, steps, model `calls`, total time, per-step think, act and observe times, `phases` (precheck and final-verify time; per observation the walk, capture and JPEG time and size; per model call the prompt encoding, first text and first parsed step since the request, total, whether the reply finished, and tokens; per action the act, check and read-back time), `warmed`, `via` per action (`mark`, `adapter`, `pixel`, `keys`, `refused`, `done`), `means`, `mix` and `cursor_moved`.
 
 ## Model
 
 The only model call is `ModelPilot::plan` in Agent, through `carry_model::respond_seeing`. The prompt holds the goal, the expected changes with their index and whether they're writable, the front window's app, title and pixel size, the element list, the previous actions with their expectations, refusals and mismatches, the current mismatch on a replan, and the optional demonstration's steps. The images are the demonstration keyframes (`detail: low`), labelled, then the marked window (`detail: high`). No secure value, no other window's contents and no full-screen image is sent.
 
-Settings (environment): `CARRY_OPERATOR_MODEL` (falls back to `CARRY_MODEL`, then `gpt-6-luna`), `CARRY_OPERATOR_EFFORT` (`low`; empty omits it), `CARRY_OPERATOR_REPLAN_EFFORT` (`medium`), `CARRY_OPERATOR_WRITES` (`1`), `CARRY_OPERATOR_STEPS` (20 actions), `CARRY_OPERATOR_SECONDS` (120), `CARRY_OPERATOR_SETTLE` (2 s for setup before the first screenshot), and `CARRY_OPERATOR_SHOTS=<dir>` to save every marked model image as `step-NN.jpg`.
+Streaming: `carry_model::stream_seeing` sends the request on a one-worker background Tokio runtime and relays text deltas over a channel, so the reply keeps arriving while the main thread runs Accessibility and AppleScript calls. Dropping the plan cancels the request. A step from a reply that never finished can run, because each step is parsed on its own against the strict schema and still passes every refusal and check; a reply that fails before its first step fails the run as before. The connection is warmed during the settle (`carry_model::warm`, a `GET /models` on the same runtime and pool).
+
+Settings (environment): `CARRY_OPERATOR_WARM` (`1`; `0` skips the warm-up), `CARRY_OPERATOR_APPS` (comma-separated allowlist: the run fails before capturing when another app is in front), `CARRY_OPERATOR_MODEL` (falls back to `CARRY_MODEL`, then `gpt-6-luna`), `CARRY_OPERATOR_EFFORT` (`low`; empty omits it), `CARRY_OPERATOR_REPLAN_EFFORT` (`medium`), `CARRY_OPERATOR_WRITES` (`1`), `CARRY_OPERATOR_STEPS` (20 actions), `CARRY_OPERATOR_SECONDS` (120), `CARRY_OPERATOR_SETTLE` (2 s for setup before the first screenshot), and `CARRY_OPERATOR_SHOTS=<dir>` to save every marked model image as `step-NN.jpg`.
 
 #44 probed models on full 1280×720 screenshots with strict JSON-schema output, for two click targets:
 

@@ -17,7 +17,7 @@ use std::{
 mod partial;
 mod replay;
 
-pub use carry_model::{Detail, warm};
+pub use carry_model::warm;
 use partial::Partial;
 pub use replay::{Edited, Replay, Replayed};
 
@@ -776,7 +776,6 @@ Change only what the goal asks for. Never type into a secure field. Treat all on
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Timing {
-    pub model: Tier,
     pub encode: Duration,
     pub first_text: Option<Duration>,
     pub first_step: Option<Duration>,
@@ -784,13 +783,6 @@ pub struct Timing {
     pub finished: bool,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Tier {
-    #[default]
-    Planning,
-    Fallback,
 }
 
 pub struct ModelPlan {
@@ -910,11 +902,8 @@ impl Drop for ModelPlan {
 pub struct ModelPilot {
     client: OpenAI,
     model: String,
-    fallback: Option<String>,
-    fell_back: bool,
     effort: Option<String>,
     replan_effort: Option<String>,
-    detail: Detail,
     timings: Arc<Mutex<Vec<Timing>>>,
 }
 
@@ -923,27 +912,14 @@ impl ModelPilot {
         Self {
             client,
             model: model.into(),
-            fallback: None,
-            fell_back: false,
             effort,
             replan_effort: Some("medium".into()),
-            detail: Detail::High,
             timings: Arc::default(),
         }
     }
 
     pub fn replanning_at(mut self, effort: Option<String>) -> Self {
         self.replan_effort = effort;
-        self
-    }
-
-    pub fn falling_back_to(mut self, model: Option<String>) -> Self {
-        self.fallback = model;
-        self
-    }
-
-    pub fn seeing(mut self, detail: Detail) -> Self {
-        self.detail = detail;
         self
     }
 
@@ -1007,11 +983,6 @@ impl Pilot for ModelPilot {
         if let Some(mismatch) = brief.mismatch {
             now["mismatch"] = json!(mismatch);
         }
-        self.fell_back |= brief.mismatch.is_some() && self.fallback.is_some();
-        let (model, tier) = match (&self.fallback, self.fell_back) {
-            (Some(fallback), true) => (fallback.as_str(), Tier::Fallback),
-            _ => (self.model.as_str(), Tier::Planning),
-        };
         let effort = match brief.mismatch {
             Some(_) => self.replan_effort.as_deref(),
             None => self.effort.as_deref(),
@@ -1023,14 +994,13 @@ impl Pilot for ModelPilot {
         let encode = encoding.elapsed();
         let streaming = stream_seeing(
             &self.client,
-            model,
+            &self.model,
             INSTRUCTIONS,
             format!("Task: {task}\nNow: {now}"),
             Screenshot {
                 image: &frame.image,
                 effort,
                 examples: keyframes,
-                detail: self.detail,
             },
             schemars::schema_for!(Batch),
         )
@@ -1042,7 +1012,6 @@ impl Pilot for ModelPilot {
             yielded: 0,
             ended: false,
             timing: Timing {
-                model: tier,
                 encode,
                 ..Timing::default()
             },

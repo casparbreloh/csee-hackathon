@@ -3,7 +3,7 @@ use carry_agent::{
     operator::{
         Act, Actuator, Batch, Bounds, Brief, Demonstration, Edited, Expect, Failure, Handled,
         Hands, Key, Limits, Mark, ModelPilot, Observation, Operator, Pilot, Pixel, Plan, Planned,
-        Replay, Report, Screen, Stop, Task, Tier, Turn,
+        Replay, Report, Screen, Stop, Task, Turn,
     },
 };
 use rig_core::providers::openai::OpenAIConfig;
@@ -934,37 +934,6 @@ async fn a_streamed_step_runs_as_soon_as_it_parses_while_the_rest_of_the_reply_i
     assert_eq!(timings.len(), 1);
     assert!(!timings[0].finished, "the reply never finished");
     assert!(timings[0].first_step.is_some());
-}
-
-#[tokio::test]
-async fn a_mismatch_moves_planning_to_the_fallback_model_for_the_rest_of_the_run() {
-    let http = replies([answer(), answer(), answer()]);
-    let client = OpenAIConfig::new("test").connect(http.clone());
-    let mut pilot = ModelPilot::new(client, "gpt-fast", Some("low".into()))
-        .falling_back_to(Some("gpt-careful".into()));
-    let observed = frame(&Form::default());
-    let task = task();
-    for mismatch in [None, Some("[1] reads “”, expected “Sam Rivera”"), None] {
-        let mut plan = pilot
-            .plan(&brief(&task, &observed, mismatch, &[false]))
-            .await
-            .unwrap();
-        drain(&mut plan).await;
-    }
-    let models: Vec<Value> = http
-        .requests()
-        .iter()
-        .map(|request| serde_json::from_slice::<Value>(&request.body).unwrap()["model"].clone())
-        .collect();
-    assert_eq!(models, ["gpt-fast", "gpt-careful", "gpt-careful"]);
-    assert_eq!(
-        pilot
-            .timings()
-            .iter()
-            .map(|timing| timing.model)
-            .collect::<Vec<_>>(),
-        [Tier::Planning, Tier::Fallback, Tier::Fallback]
-    );
 }
 
 #[tokio::test]
