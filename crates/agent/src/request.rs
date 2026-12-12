@@ -1101,45 +1101,51 @@ pub(crate) async fn hear_with(
                 &mut measurement.usage,
             )
             .await
-            .map(|heard| match heard.intent {
-                Answer::Do { target, value } => {
-                    spoken(&value).map_or(Said::Unclear, |value| Said::Set {
-                        target: Some(target),
-                        value,
-                    })
-                }
-                Answer::Correct { value } => {
-                    spoken(&value).map_or(Said::Unclear, |value| Said::No { value })
-                }
-                Answer::Remember { when, then } => match (spoken(&when), spoken(&then)) {
-                    (Some(when), Some(then)) => Said::Remember { when, then },
-                    _ => Said::Unclear,
-                },
-                Answer::Never { value } => {
-                    spoken(&value).map_or(Said::Unclear, |value| Said::Never { value })
-                }
-                Answer::Reply { text } => {
-                    short(&text).map_or(Said::Unclear, |text| Said::Reply { text })
-                }
-                Answer::Operate { goal: text }
-                    if !declined(&request.transcript) && !asks(&request.transcript) =>
-                {
-                    goal(&text).map_or(Said::Unclear, |goal| Said::Operate { goal })
-                }
-                Answer::Operate { .. } => Said::Unclear,
-                Answer::Unclear {} => Said::Unclear,
+            .map(|heard| {
+                let open = matches!(heard.intent, Answer::Unclear {});
+                let said = match heard.intent {
+                    Answer::Do { target, value } => {
+                        spoken(&value).map_or(Said::Unclear, |value| Said::Set {
+                            target: Some(target),
+                            value,
+                        })
+                    }
+                    Answer::Correct { value } => {
+                        spoken(&value).map_or(Said::Unclear, |value| Said::No { value })
+                    }
+                    Answer::Remember { when, then } => match (spoken(&when), spoken(&then)) {
+                        (Some(when), Some(then)) => Said::Remember { when, then },
+                        _ => Said::Unclear,
+                    },
+                    Answer::Never { value } => {
+                        spoken(&value).map_or(Said::Unclear, |value| Said::Never { value })
+                    }
+                    Answer::Reply { text } => {
+                        short(&text).map_or(Said::Unclear, |text| Said::Reply { text })
+                    }
+                    Answer::Operate { goal: text }
+                        if !declined(&request.transcript) && !asks(&request.transcript) =>
+                    {
+                        goal(&text).map_or(Said::Unclear, |goal| Said::Operate { goal })
+                    }
+                    Answer::Operate { .. } => Said::Unclear,
+                    Answer::Unclear {} => Said::Unclear,
+                };
+                (said, open)
             })
         }
-        _ => Ok(parse(&request.transcript)),
+        _ => Ok((parse(&request.transcript), true)),
     };
-    let Ok(said) = heard else {
+    let Ok((said, open)) = heard else {
         return (
             Intent::Unclear,
             measurement.finish("error", Details::Request(Vec::new())),
         );
     };
     let intent = intent(&request.focus, said, reads);
-    if let (Intent::Unclear, Some(Matcher::Description { client, model, .. })) = (&intent, model) {
+    if let (Intent::Unclear, true, Some(Matcher::Description { client, model, .. })) =
+        (&intent, open, model)
+    {
         return answered(request, context, client, model, measurement).await;
     }
     let kinds = match &intent {
