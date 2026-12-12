@@ -172,14 +172,12 @@ async fn run_demo<E: Eq, D: Demo<E>>(
         }
         thread::sleep(Duration::from_millis(300));
     };
-    let Some((decision, mut trace)) = decide(&context).await else {
+    let Some((decision, trace)) = decide(&context).await else {
         return Ok(());
     };
-    let result = decision.map_err(Into::into).and_then(|decision| {
-        present(
-            &mut desk, &mut more, card_only, &context, decision, &mut trace, mtm,
-        )
-    });
+    let result = decision
+        .map_err(Into::into)
+        .and_then(|decision| present(&mut desk, &mut more, card_only, &context, decision, mtm));
     if let Err(error) = trace.export_if_configured().await {
         eprintln!("{error}");
     }
@@ -192,7 +190,6 @@ fn present<E: Eq, D: Demo<E>>(
     card_only: bool,
     context: &E,
     decision: Decision,
-    trace: &mut Trace,
     mtm: MainThreadMarker,
 ) -> Result<()> {
     let refresh = || -> Result<Option<NSPoint>> {
@@ -266,7 +263,7 @@ fn present<E: Eq, D: Demo<E>>(
             }
             Err(error) => {
                 cancel("Couldn’t recheck the offer. Nothing was done.");
-                trace.end_offer(OfferExit::RefreshError);
+                offer.end(OfferExit::RefreshError);
                 return Err(error);
             }
         },
@@ -275,7 +272,7 @@ fn present<E: Eq, D: Demo<E>>(
         Pick::Interrupted | Pick::Alternative => return Ok(()),
     };
     if let Some(exit) = exit {
-        trace.end_offer(exit);
+        offer.end(exit);
         return Ok(());
     }
     let mut desks: Vec<&mut dyn PurchaseDesk<Error = Box<dyn Error>>> = vec![desk];
@@ -283,7 +280,7 @@ fn present<E: Eq, D: Demo<E>>(
         more.iter_mut()
             .map(|target| &mut **target as &mut dyn PurchaseDesk<Error = Box<dyn Error>>),
     );
-    let applied = trace.accept_each(offer, &mut desks);
+    let applied = offer.accept_each(&mut desks);
     for (change, result) in plan.changes.iter().zip(&applied) {
         println!("{}: {result:?}", change.app);
     }

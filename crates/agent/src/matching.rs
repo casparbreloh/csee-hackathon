@@ -95,6 +95,7 @@ pub(crate) fn route_exact(
         (row.queue == first.queue).then_some(count + 1)
     })?;
     Some(Offer {
+        feedback: Default::default(),
         request: request.clone(),
         destination: first.queue.clone(),
         reason: format!("{} · {value}", first.id),

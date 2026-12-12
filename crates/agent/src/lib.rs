@@ -15,7 +15,7 @@ pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};
 pub use routine_case::RoutineCase;
 use trace::Usage;
-pub use trace::{DecisionTrace, OfferExit, Trace};
+pub use trace::{OfferExit, Trace};
 
 pub use decision::{Context, DecisionError, Demonstration};
 pub use matching::{ExampleFacts, Facts, MatchContext, Matcher};
@@ -70,8 +70,10 @@ impl Decision {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Offer {
+    #[serde(skip)]
+    feedback: std::sync::Weak<std::sync::OnceLock<trace::Feedback>>,
     request: Request,
     destination: String,
     reason: String,

@@ -128,9 +128,10 @@ impl Langfuse {
         } else {
             "desktop"
         };
-        self.post("otel/v1/traces", &spans(trace, case, environment))
+        let feedback = trace.feedback();
+        self.post("otel/v1/traces", &spans(trace, feedback, case, environment))
             .await?;
-        let batch = score_batch(trace, scores, environment);
+        let batch = score_batch(trace, feedback, scores, environment);
         if !batch.is_empty() {
             self.post("scores", &Value::Array(batch)).await?;
         }
@@ -138,7 +139,12 @@ impl Langfuse {
     }
 }
 
-fn score_batch(trace: &Trace, additional: &[(&str, f64)], environment: &str) -> Vec<Value> {
+fn score_batch(
+    trace: &Trace,
+    feedback: &Feedback,
+    additional: &[(&str, f64)],
+    environment: &str,
+) -> Vec<Value> {
     let mut scores = additional.to_vec();
     if let Some(latency_ms) = trace.latency_ms() {
         scores.push(("latency_ms", latency_ms));
@@ -154,7 +160,7 @@ fn score_batch(trace: &Trace, additional: &[(&str, f64)], environment: &str) -> 
             f64::from(outcome == Some(Outcome::ContextChanged)),
         ));
     };
-    match &trace.feedback {
+    match feedback {
         Feedback::None | Feedback::Closed(OfferExit::TimedOut) => (),
         Feedback::Closed(OfferExit::Dismissed) => scores.push(("accepted", 0.)),
         Feedback::Closed(OfferExit::ContextChanged) => accepted(Some(Outcome::ContextChanged)),
@@ -209,7 +215,7 @@ fn add_timings(attrs: &mut Vec<Value>, effects: &[Effect]) {
     attrs.push(attribute("metadata.effects", Value::Array(rows)));
 }
 
-fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
+fn spans(trace: &Trace, feedback: &Feedback, case: Option<&str>, environment: &str) -> Value {
     let span_id = |index: u8| format!("{}{}", &trace.id()[..15], index);
     let span = |index, name: &str, start: SystemTime, end: SystemTime, mut attrs: Vec<Value>| {
         attrs.push(json!({"key":"langfuse.environment","value":{"stringValue":environment}}));
@@ -267,7 +273,7 @@ fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
         children.push(span(2, generation, trace.start, end, attrs));
     }
     let mut error = trace.decision == "error";
-    match &trace.feedback {
+    match feedback {
         Feedback::None => (),
         Feedback::Closed(OfferExit::Dismissed) => output["dismissed"] = json!(true),
         Feedback::Closed(OfferExit::TimedOut) => output["timed_out"] = json!(true),
