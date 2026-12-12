@@ -50,6 +50,13 @@ pub struct Pixel {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relocate {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Act {
     Set { set: u32, text: String },
@@ -62,6 +69,7 @@ pub enum Act {
     Key { key: Key },
     Click { click: Pixel },
     Write { write: usize },
+    File { file: Relocate },
     Done { done: bool },
 }
 
@@ -91,6 +99,7 @@ impl fmt::Display for Act {
             Act::Key { key } => write!(f, "Press {key:?}"),
             Act::Click { click } => write!(f, "Click at {}, {}", click.x, click.y),
             Act::Write { write } => write!(f, "Write change {write}"),
+            Act::File { file } => write!(f, "File {} as {}", file.from, file.to),
             Act::Done { .. } => write!(f, "Done"),
         }
     }
@@ -676,6 +685,7 @@ Address elements by id:
 - {\"type\": \"...\"} types into the focused element. {\"key\": name} presses return, tab, delete, space or an arrow.
 - {\"write\": n} applies expected change n through Carry's own verified adapter, which checks the item and reads it back. Prefer it for any change listed with write true. It needs no selection or typing, only that the change's app and window are in front, so it can directly follow, in the same batch, the action that brings that window to front.
 When every expected change is writable and its window is already in front, the whole plan is just those writes: do not click, select or type first.
+- {\"file\": {\"from\": \"Inbox/a.pdf\", \"to\": \"Invoices/b.pdf\"}} renames or moves one file inside the folder of copies, with paths relative to that folder. Carry checks the file and the free destination first and reads the result back. Use it for every rename or move instead of Finder keys or dragging. It works whatever window is in front.
 - {\"click\": {\"x\", \"y\"}} clicks a pixel. Use it only for things that have no id, such as a spreadsheet cell or a canvas.
 - {\"done\": true} means every expected change is now visible.
 Give each action an expect when its effect can be read back: {\"id\": id, \"value\": \"...\"} for the element's value after the action, {\"window\": \"title\"} for the front window's title, or {\"app\": \"name\"} for the app in front. Use null when nothing can be read back.
@@ -745,11 +755,6 @@ impl Pilot for ModelPilot {
             "elements": frame.elements(),
             "previous_actions": history,
         });
-        if frame.app == "Finder" {
-            prompt["navigation"] = json!(
-                "In Finder list view, select a collapsed folder and press right to expand it. Check the next screenshot for its contents. Return renames the selected item. Use space for Quick Look on a selected file."
-            );
-        }
         if let Some(mismatch) = brief.mismatch {
             prompt["mismatch"] = json!(mismatch);
         }

@@ -2,8 +2,8 @@ use carry_agent::{
     Adapter, Applied, Change, Outcome, Target,
     operator::{
         Act, Actuator, Batch, Bounds, Brief, Demonstration, Expect, Failure, Handled, Hands, Key,
-        Limits, Mark, ModelPilot, Observation, Operator, Pilot, Pixel, Planned, Report, Screen,
-        Stop, Task, Turn,
+        Limits, Mark, ModelPilot, Observation, Operator, Pilot, Pixel, Planned, Relocate, Report,
+        Screen, Stop, Task, Turn,
     },
 };
 use rig_core::providers::openai::OpenAIConfig;
@@ -667,6 +667,7 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
             {"act": {"key": "return"}, "expect": null},
             {"act": {"click": {"x": 4, "y": 5}}, "expect": null},
             {"act": {"write": 0}, "expect": null},
+            {"act": {"file": {"from": "Inbox/Scan-01.pdf", "to": "Invoices/INV-4101.pdf"}}, "expect": null},
             {"act": {"done": true}, "expect": null}
         ],
         "reason": "fill the form"
@@ -697,6 +698,12 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
                 click: Pixel { x: 4, y: 5 }
             },
             &Act::Write { write: 0 },
+            &Act::File {
+                file: Relocate {
+                    from: "Inbox/Scan-01.pdf".into(),
+                    to: "Invoices/INV-4101.pdf".into()
+                }
+            },
             &Act::Done { done: true },
         ]
     );
@@ -719,6 +726,9 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
         json!({"key": "escape"}),
         json!({"set": 7}),
         json!({"drag": 7}),
+        json!({"file": {"from": "Inbox/Scan-01.pdf"}}),
+        json!({"file": "Inbox/Scan-01.pdf"}),
+        json!({"file": {"from": "a", "to": "b", "overwrite": true}}),
     ] {
         assert!(
             serde_json::from_value::<Act>(invalid.clone()).is_err(),
@@ -787,10 +797,10 @@ async fn the_model_pilot_sends_the_marked_window_and_elements_but_never_a_secure
 }
 
 #[tokio::test]
-async fn finder_distinguishes_expanding_folders_from_renaming_them() {
+async fn renames_and_moves_go_through_the_file_action_not_finder_keys() {
     let http = RecordingHttpClient::new(reply(json!({
-        "steps": [{"act": {"key": "right"}, "expect": null}],
-        "reason": "expand the selected folder",
+        "steps": [{"act": {"file": {"from": "Inbox/Scan-01.pdf", "to": "Invoices/INV-4101.pdf"}}, "expect": null}],
+        "reason": "file the scan",
     })));
     let client = OpenAIConfig::new("test").connect(http.clone());
     let mut pilot = ModelPilot::new(client, "gpt-5.4", None);
@@ -800,10 +810,11 @@ async fn finder_distinguishes_expanding_folders_from_renaming_them() {
         marks: vec![mark(1, "AXRow", "Inbox", None)],
         ..frame(&Form::default())
     };
-    pilot
+    let batch = pilot
         .plan(&Brief {
             task: &Task {
-                goal: "Look inside Inbox".into(),
+                goal: "Rename the scan in Inbox to its invoice number and move it to Invoices"
+                    .into(),
                 changes: vec![],
             },
             turns: &[],
@@ -814,10 +825,19 @@ async fn finder_distinguishes_expanding_folders_from_renaming_them() {
         })
         .await
         .unwrap();
+    assert_eq!(
+        batch.steps[0].act,
+        Act::File {
+            file: Relocate {
+                from: "Inbox/Scan-01.pdf".into(),
+                to: "Invoices/INV-4101.pdf".into()
+            }
+        }
+    );
     let body = String::from_utf8_lossy(&http.requests()[0].body).into_owned();
-    assert!(body.contains("Finder list view"));
-    assert!(body.contains("right to expand"));
-    assert!(body.contains("Return renames"));
+    assert!(body.contains("renames or moves one file inside the folder of copies"));
+    assert!(body.contains("instead of Finder keys or dragging"));
+    assert!(!body.contains("Finder list view"));
 }
 
 #[tokio::test]

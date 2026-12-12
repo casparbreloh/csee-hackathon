@@ -361,6 +361,7 @@ pub struct Actuators<D: Desk, P> {
     pid: Option<i32>,
     view: Option<View>,
     guard: Option<Guard>,
+    filing: Option<crate::filing::Root>,
 }
 
 enum Aim {
@@ -382,7 +383,13 @@ impl<D: Desk, P: Pointer> Actuators<D, P> {
             pid: None,
             view: None,
             guard: None,
+            filing: None,
         }
+    }
+
+    pub fn filing(mut self, root: crate::filing::Root) -> Self {
+        self.filing = Some(root);
+        self
     }
 
     pub fn guarded(mut self, guard: Guard) -> Self {
@@ -555,6 +562,17 @@ impl<D: Desk, P: Pointer> Actuators<D, P> {
 
 impl<D: Desk, P: Pointer> Hands for Actuators<D, P> {
     fn perform(&mut self, act: &Act, frame: &Observation) -> Result<Handled, Failure> {
+        if let Act::File { file } = act {
+            let Some(root) = &self.filing else {
+                return Ok(Handled::Refused(
+                    "there is no folder of copies to file in".into(),
+                ));
+            };
+            return Ok(match root.relocate(&file.from, &file.to) {
+                Ok(()) => Handled::By(Actuator::Adapter),
+                Err(error) => Handled::Refused(error.to_string()),
+            });
+        }
         let aim = match self.aim(act, frame) {
             Ok(aim) => aim,
             Err(why) => return Ok(Handled::Refused(why)),
@@ -687,6 +705,7 @@ impl<D: Desk, P: Pointer> Hands for Actuators<D, P> {
         let app = match act {
             Act::Open { open } => open.clone(),
             Act::Write { .. } => change.map(|change| change.app.clone()).unwrap_or_default(),
+            Act::File { .. } => "Finder".to_owned(),
             _ if !frame.app.is_empty() => frame.app.clone(),
             _ => self.desk.app().unwrap_or_default(),
         };
