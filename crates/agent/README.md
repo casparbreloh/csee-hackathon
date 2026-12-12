@@ -6,7 +6,9 @@ Keep `kind` first in every variant of the response schema. In live Luna replays,
 
 Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each example needs a distinct request ID, visible events for that ID and a final result. The latest event must name the selection exactly. Use one spelling of the selected ID throughout the activity and omit the current queue from the destinations. Carry rejects duplicate request IDs or destinations, including canonically equivalent Unicode spellings. Citations and queue permissions still require exact strings. Treat a demonstrated final queue as terminal for this single-step workflow. Invalid context yields `Wait` before the model call. Invalid model output is an error.
 
-Live routes and description matching expect the OpenAI Responses format. A completed response must contain one completed assistant answer with text parts and no error or refusal. Reasoning may precede the answer if its status is absent, null or completed. Parse errors retain their JSON category and discard response text. A gateway that omits completion status or returns multiple messages fails this check. Carry records the attempted generation and any usage but excludes failed decisions from model latency scores.
+Live routes and description matching expect the OpenAI Responses format. A completed response must contain one completed assistant answer with text parts and no error or refusal. Reasoning may precede the answer if its status is absent, null or completed. A gateway that omits completion status or returns multiple messages fails this check. Carry records the attempted generation and any usage but excludes failed decisions from model latency scores.
+
+Decision errors retain the HTTP status when available or the JSON error category for malformed answers. The agent discards response bodies, headers and request URLs from these errors.
 
 A confirmed move requires an exact match on both ID and queue from a fresh read. A stale selection stops before the move. A missing, failed or mismatched read after a move means `Unverified`. Never automatically repeat a move to fix missing evidence.
 

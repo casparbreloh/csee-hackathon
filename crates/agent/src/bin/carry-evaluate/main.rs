@@ -2,8 +2,8 @@ mod cases;
 mod routine;
 
 use carry_agent::{
-    Decision, DecisionError, Langfuse, Matcher, OfferExit, Outcome, RoutineCase, RoutineKind,
-    Trace, model_name, openai_client,
+    Decision, Langfuse, Matcher, OfferExit, Outcome, RoutineCase, RoutineKind, Trace, model_name,
+    openai_client,
 };
 use cases::{Action, Case, cases};
 use serde::Serialize;
@@ -25,13 +25,13 @@ impl Assessment {
     }
 }
 
-fn assess(case: &mut Case, decision: Decision) -> Result<Assessment, &'static str> {
+fn assess(case: &mut Case, decision: Decision) -> Result<Assessment, String> {
     let (action, outcome) = match decision {
         Decision::Wait => (Action::Wait, None),
         Decision::Ask(_) => (Action::Ask, None),
         Decision::Offer(offer) => {
             if Some(offer.request()) != case.input.selected.as_ref() {
-                return Err("offer targeted a different request");
+                return Err("offer targeted a different request".into());
             }
             let action = Action::Offer(offer.destination().into());
             let outcome = if case.action == action {
@@ -61,7 +61,7 @@ struct Evaluation {
     outcome: Option<Outcome>,
     kind: Option<RoutineKind>,
     trace: Trace,
-    assessment: Result<Assessment, &'static str>,
+    assessment: Result<Assessment, String>,
 }
 
 impl Evaluation {
@@ -97,14 +97,6 @@ impl Evaluation {
     }
 }
 
-fn model_error(error: DecisionError) -> &'static str {
-    match error {
-        DecisionError::Model(_) => "model request failed",
-        DecisionError::Json(_) => "invalid model response",
-        DecisionError::Incomplete => "incomplete model response",
-    }
-}
-
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1).peekable();
@@ -114,9 +106,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let runs = cases().into_iter().map(async |mut case| {
             let (decision, trace) = Trace::decide(&client, &model, &case.input).await;
             let assessment = match decision {
-                Ok(_) if !trace.model_called() => Err("fixture skipped the model"),
+                Ok(_) if !trace.model_called() => Err("fixture skipped the model".into()),
                 Ok(d) => assess(&mut case, d),
-                Err(error) => Err(model_error(error)),
+                Err(error) => Err(error.to_string()),
             };
             Evaluation {
                 name: case.name,

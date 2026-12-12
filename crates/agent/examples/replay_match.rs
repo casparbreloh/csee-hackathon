@@ -7,7 +7,7 @@ const USAGE: &str = "Usage: replay_match [--live [--identity KEY]...]";
 async fn main() -> Result<(), Box<dyn Error>> {
     let context: MatchContext = serde_json::from_reader(io::stdin().lock())?;
     let index = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
-        [] => Matcher::Identity.select(&context).await?,
+        [] => Matcher::Identity.select(&context).await,
         [flag, args @ ..] if flag == "--live" => {
             let mut identity = Vec::new();
             for pair in args.chunks(2) {
@@ -24,10 +24,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 identity: &identity,
             }
             .select(&context)
-            .await?
+            .await
         }
         _ => return Err(USAGE.into()),
-    };
+    }
+    .map_err(|error| error.to_string())?;
     println!(
         "{}",
         serde_json::json!({"selection": index.map_or(0, |i| i + 1)})

@@ -759,3 +759,27 @@ async fn export_takes_one_snapshot_for_spans_and_scores() {
     assert_eq!(attribute(&spans[0], "output").unwrap()["dismissed"], true);
     assert_eq!(scores[0]["value"], 0.);
 }
+
+#[tokio::test]
+async fn provider_failure_keeps_the_status_and_discards_the_response() {
+    let http = RecordingHttpClient::with_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        json!({"error":{"message":"Private request detail"}}).to_string(),
+    );
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let (result, trace) = Trace::decide(&client, "test-model", &support::context()).await;
+    let error = result.unwrap_err();
+    assert_eq!(http.requests().len(), 1);
+    assert!(trace.model_called());
+    assert_eq!(trace.latency_ms(), None);
+    assert!(!format!("{error} {error:?}").contains("Private"));
+    assert!(std::error::Error::source(&error).is_none());
+    assert!(error.to_string().contains("429"));
+    let (spans, scores) = exported(&trace).await;
+    assert_eq!(spans.len(), 2);
+    assert!(scores.is_null());
+    for span in spans {
+        assert_eq!(attribute(&span, "output").unwrap()["kind"], "error");
+        assert!(!span.to_string().contains("Private"));
+    }
+}
