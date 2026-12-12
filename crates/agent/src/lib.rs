@@ -67,7 +67,7 @@ impl Decision {
 #[derive(Debug, Serialize)]
 pub struct Offer {
     #[serde(skip)]
-    feedback: Approval,
+    feedback: trace::Resolution,
     request: Request,
     destination: String,
     reason: String,

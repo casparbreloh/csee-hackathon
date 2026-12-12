@@ -1,7 +1,7 @@
 use crate::{
     Approval, Offer, OfferExit, Outcome, PurchaseDesk, Request,
     plan::{Cell, Change, Target},
-    trace::{Execution, Feedback},
+    trace::{Execution, Feedback, Resolution},
 };
 use std::time::{Duration, Instant, SystemTime};
 
@@ -124,8 +124,51 @@ impl<E> Adapter for Route<'_, E> {
     }
 }
 
-impl Approval {
+impl Approval<'_> {
     pub fn accept_changes<E>(self, steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
+        let matches = self
+            .changes
+            .iter()
+            .eq(steps.iter().map(|(change, _)| *change));
+        self.resolve(steps, matches)
+    }
+
+    pub fn accept_primary<E>(self, steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
+        let primary = self
+            .changes
+            .iter()
+            .position(|change| change.target.in_place());
+        let matches = primary.is_some_and(|first| {
+            let shown = &self.changes[first];
+            self.changes
+                .iter()
+                .enumerate()
+                .filter(|(index, change)| {
+                    *index == first
+                        || change.app != shown.app
+                        || change.target.kind() != shown.target.kind()
+                })
+                .map(|(_, change)| change)
+                .eq(steps.iter().map(|(change, _)| *change))
+        });
+        self.resolve(steps, matches)
+    }
+
+    fn resolve<E>(self, steps: &mut [Step<'_, E>], matches: bool) -> Vec<Applied<E>> {
+        if !matches {
+            self.end(OfferExit::ContextChanged);
+            return steps.iter().map(|_| Applied::Skipped).collect();
+        }
+        self.feedback.accept_changes(steps)
+    }
+
+    pub fn end(self, exit: OfferExit) {
+        self.feedback.end(exit);
+    }
+}
+
+impl Resolution {
+    fn accept_changes<E>(self, steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
         let start = SystemTime::now();
         let timer = Instant::now();
         let (applied, effects) = run(steps);
@@ -146,7 +189,7 @@ impl Approval {
         applied
     }
 
-    pub fn end(self, exit: OfferExit) {
+    fn end(self, exit: OfferExit) {
         self.record(Feedback::Closed(exit));
     }
 }
@@ -204,8 +247,26 @@ impl Offer {
         feedback.accept_changes(&mut steps)
     }
 
-    pub fn accept_changes<E>(self, steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
-        self.feedback.accept_changes(steps)
+    pub fn bind(self, changes: &[Change]) -> Option<Approval<'_>> {
+        let matches = |change: &Change| match &change.target {
+            Target::Cells { row, values, .. } => {
+                row == &self.request.id
+                    && matches!(values.as_slice(), [cell]
+                    if cell.column == "Queue" && cell.value == self.destination && !cell.guessed)
+            }
+            Target::File { name, from, to } => {
+                let file = std::path::Path::new(name);
+                file.file_name() == Some(name.as_ref())
+                    && file.file_stem() == Some(self.request.id.as_ref())
+                    && from == &self.request.queue
+                    && to == &self.destination
+            }
+            Target::Text { .. } => false,
+        };
+        (!changes.is_empty() && changes.iter().all(matches)).then_some(Approval {
+            feedback: self.feedback,
+            changes,
+        })
     }
 }
 
