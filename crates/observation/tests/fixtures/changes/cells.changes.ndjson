@@ -1,0 +1,2 @@
+{"session_id":"cells","sequence":1,"at_ms":1765000001600,"app":{"bundle_id":"com.apple.Numbers","name":"Numbers"},"window":"Carry Requests","change":{"kind":"cell","document":"Carry Requests","table":"Requests","row_key":"R-301","column":"Queue","before":"Inbox","after":"Vendor review"}}
+{"session_id":"cells","sequence":2,"at_ms":1765000002000,"app":{"bundle_id":"com.apple.Numbers","name":"Numbers"},"window":"Carry Requests","change":{"kind":"cell","document":"Carry Requests","table":"Requests","row_key":"R-302","column":"Queue","before":"Inbox","after":"Vendor review"}}
