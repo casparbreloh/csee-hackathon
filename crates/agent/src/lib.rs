@@ -8,7 +8,7 @@ mod routine_case;
 mod trace;
 
 pub use binding::{Preview, Routine, RoutineKind};
-pub use carry_model::{OpenAI, model_name, openai_client, project_openai_config};
+pub use carry_model::{OpenAI, openai, project_openai_config};
 pub use execute::Applied;
 pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};

@@ -6,13 +6,16 @@ use serde_json::json;
 use std::{fs, process::Command};
 
 #[tokio::test]
-async fn a_linked_checkout_uses_the_endpoint_and_key_from_the_same_file() {
+async fn a_linked_checkout_uses_the_endpoint_key_and_model_from_the_same_file() {
     let checkout = LinkedCheckout::with_settings(
-        "OPENAI_API_KEY='fixture-only'\nOPENAI_BASE_URL=https://example.invalid/v1\n",
+        "OPENAI_API_KEY='fixture-only'\nOPENAI_BASE_URL=https://example.invalid/v1\nCARRY_MODEL=fictional-model\n",
     );
 
     checkout
-        .should_use_endpoint("https://example.invalid/v1/responses")
+        .should_use(
+            "https://example.invalid/v1/responses",
+            Some("fictional-model"),
+        )
         .await;
 }
 
@@ -22,7 +25,7 @@ async fn a_blank_endpoint_in_the_shared_file_uses_the_openai_default() {
         LinkedCheckout::with_settings("OPENAI_API_KEY='fixture-only'\nOPENAI_BASE_URL=\n");
 
     checkout
-        .should_use_endpoint("https://api.openai.com/v1/responses")
+        .should_use("https://api.openai.com/v1/responses", None)
         .await;
 }
 
@@ -57,11 +60,11 @@ impl LinkedCheckout {
         }
     }
 
-    async fn should_use_endpoint(&self, expected_uri: &str) {
+    async fn should_use(&self, expected_uri: &str, expected_model: Option<&str>) {
         let http = RecordingHttpClient::new(support::response(json!({"kind":"wait"})).to_string());
-        let client = project_openai_config(&self.linked)
-            .unwrap()
-            .connect(http.clone());
+        let (config, model) = project_openai_config(&self.linked).unwrap();
+        assert_eq!(model.as_deref(), expected_model);
+        let client = config.connect(http.clone());
         decide(&client, "offline", &support::context())
             .await
             .unwrap();

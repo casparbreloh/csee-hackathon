@@ -79,16 +79,23 @@ async fn offline(command: &mut Command, base: &str, live: bool) -> std::process:
         )
         .unwrap();
         fs::set_permissions(git, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(root.join(".env"), "CARRY_MODEL=fictional-model\n").unwrap();
+        fs::write(
+            root.join(".env"),
+            format!(
+                "OPENAI_BASE_URL={base}/v1\nOPENAI_API_KEY=offline\nCARRY_MODEL=fictional-model\n"
+            ),
+        )
+        .unwrap();
         command.env("PROJECT", root);
     }
     #[cfg(not(unix))]
-    command.env("CARRY_MODEL", "fictional-model");
+    command
+        .env("OPENAI_BASE_URL", format!("{base}/v1"))
+        .env("OPENAI_API_KEY", "offline")
+        .env("CARRY_MODEL", "fictional-model");
     let output = timeout(
         Duration::from_secs(10),
         command
-            .env("OPENAI_BASE_URL", format!("{base}/v1"))
-            .env("OPENAI_API_KEY", "offline")
             .env("LANGFUSE_BASE_URL", base)
             .env("LANGFUSE_PUBLIC_KEY", "pk")
             .env("LANGFUSE_SECRET_KEY", "sk")
@@ -134,6 +141,7 @@ async fn run(mut command: Command, count: usize, choices: Vec<Value>, live: bool
         .route(
             "/v1/responses",
             post(move |Json(body): Json<Value>| async move {
+                assert_eq!(body["model"], "fictional-model");
                 let input: Value =
                     serde_json::from_str(body["input"][0]["content"][0]["text"].as_str().unwrap())
                         .unwrap();
