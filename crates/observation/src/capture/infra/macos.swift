@@ -77,6 +77,91 @@ struct RequestProfiles: Decodable {
     }
 }
 
+struct ChangeOptions: Decodable {
+    let deniedBundleIds: [String]
+    let numbersBundleIds: [String]
+    let fileRoot: String?
+
+    static func load(_ arguments: [String]) throws -> Self? {
+        guard !arguments.contains("--check-permission"), let index = arguments.firstIndex(of: "--changes") else { return nil }
+        guard index + 1 < arguments.count else { throw CocoaError(.fileReadCorruptFile) }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(Self.self, from: Data(arguments[index + 1].utf8))
+    }
+
+    func denies(_ app: NSRunningApplication) -> Bool {
+        guard let bundleId = app.bundleIdentifier else { return true }
+        return deniedBundleIds.contains(bundleId)
+    }
+
+    func isNumbers(_ app: NSRunningApplication) -> Bool {
+        app.bundleIdentifier.map(numbersBundleIds.contains) ?? false
+    }
+}
+
+// Reads the table that holds the selection in the front Numbers document, with the same
+// cell text rules as Desktop's trusted read. Separator is U+001F.
+let numbersProbe = """
+tell application id "BUNDLE"
+    try
+        set book to front document
+        repeat with grid in tables of active sheet of book
+            set picked to missing value
+            try
+                set picked to selection range of grid
+            end try
+            if picked is not missing value then return (name of book) & (character id 31) & (name of grid) & (character id 31) & (name of picked)
+        end repeat
+    end try
+    return ""
+end tell
+"""
+
+let numbersRead = """
+tell application id "BUNDLE"
+    try
+        set book to front document
+        repeat with grid in tables of active sheet of book
+            set picked to missing value
+            try
+                set picked to selection range of grid
+            end try
+            if picked is not missing value then
+                set bookName to name of book
+                set gridName to name of grid
+                tell grid
+                    set across to column count
+                    if across * (row count) > 20000 then return ""
+                    set headers to header row count
+                    set firstCell to cell 1 of picked
+                    set firstRow to address of row of firstCell
+                    set firstColumn to address of column of firstCell
+                    set pickedRows to count of rows of picked
+                    set pickedColumns to count of columns of picked
+                    set flat to value of every cell
+                end tell
+                set texts to {}
+                repeat with entry in flat
+                    set end of texts to my cellText(contents of entry)
+                end repeat
+                set AppleScript's text item delimiters to (character id 31)
+                return ({bookName, gridName, headers, firstRow, firstColumn, pickedRows, pickedColumns, across} as text) & (character id 31) & (texts as text)
+            end if
+        end repeat
+    end try
+    return ""
+end tell
+
+on cellText(entry)
+    if entry is missing value then return ""
+    return entry as text
+end cellText
+"""
+
+let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
+let maxFieldBytes = 256 * 1024
+
 final class Collector {
     var workspaceToken: NSObjectProtocol?
     var observer: AXObserver?
@@ -91,9 +176,18 @@ final class Collector {
     var selectionSampled = false
     var selectedWindow: String?
     var lastSelection = CapturedSelection.unknown
+    let changes: ChangeOptions?
+    var generalCapture: Bool { !scopedCapture && changes == nil }
+    var field: AXUIElement?
+    var tableKey: String?
+    var scripts: [String: NSAppleScript] = [:]
+    var reportedScriptErrors: Set<Int> = []
+    var fileStream: FSEventStreamRef?
+    var pendingRenames: [UInt64: (path: String, at: Date)] = [:]
 
-    init(profiles: RequestProfiles?) {
+    init(profiles: RequestProfiles?, changes: ChangeOptions?) {
         self.profiles = profiles
+        self.changes = changes
     }
 
     func emit(_ kind: String, _ fields: [String: Any] = [:]) {
@@ -137,6 +231,12 @@ final class Collector {
             self?.activate(app)
         }
         if let app = NSWorkspace.shared.frontmostApplication { activate(app) }
+        if let changes = changes {
+            if let root = changes.fileRoot { watchFiles(root) }
+            _ = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+                self?.refreshNumbers()
+            }
+        }
         if scopedCapture {
             _ = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
                 self?.refreshScopedCapture()
@@ -151,26 +251,44 @@ final class Collector {
         observer = nil
         application = nil
         focusedElement = nil
+        field = nil
+    }
+
+    func watchesFields(_ app: NSRunningApplication) -> Bool {
+        guard let changes = changes else { return false }
+        return !changes.denies(app) && !changes.isNumbers(app)
+    }
+
+    func notified(_ element: AXUIElement, _ name: String) {
+        if changes != nil, name == kAXValueChangedNotification as String {
+            if let current = field, CFEqual(current, element) { fieldValueChanged() }
+            return
+        }
+        refresh()
     }
 
     func activate(_ app: NSRunningApplication) {
+        if changes != nil {
+            leaveField()
+            leaveNumbers()
+        }
         detach()
         currentApp = app
         selectionSampled = false
         emit("app_activated", ["app": identity(app)])
         if scopedCapture {
             refreshScopedCapture()
-            return
         }
+        guard generalCapture || watchesFields(app) else { return }
         if AXIsProcessTrusted() != trusted { reportPermission() }
         guard trusted else { return }
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.5)
         application = element
         var created: AXObserver?
-        let status = AXObserverCreate(app.processIdentifier, { _, _, _, context in
+        let status = AXObserverCreate(app.processIdentifier, { _, element, notification, context in
             guard let context = context else { return }
-            Unmanaged<Collector>.fromOpaque(context).takeUnretainedValue().refresh()
+            Unmanaged<Collector>.fromOpaque(context).takeUnretainedValue().notified(element, notification as String)
         }, &created)
         guard status == .success, let created = created else {
             unavailable("AXObserverCreate: \(status.rawValue)")
@@ -227,6 +345,10 @@ final class Collector {
             detach()
             return
         }
+        if changes != nil {
+            refreshField(application, app)
+            return
+        }
         let (windowStatus, window) = elementAttribute(application, kAXFocusedWindowAttribute)
         guard readable(windowStatus) else {
             unavailable("AXFocusedWindow: \(windowStatus.rawValue)")
@@ -265,6 +387,176 @@ final class Collector {
             "label": label as Any? ?? NSNull(),
             "value": value as Any? ?? NSNull()
         ]])
+    }
+
+    func fieldValue(_ element: AXUIElement) -> String? {
+        // Never request AXValue from a secure text field.
+        guard stringAttribute(element, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
+              stringAttribute(element, kAXRoleAttribute) != kAXSecureTextFieldSubrole,
+              let value = stringAttribute(element, kAXValueAttribute),
+              value.utf8.count <= maxFieldBytes else { return nil }
+        return value
+    }
+
+    func fieldLabel(_ element: AXUIElement) -> String? {
+        for name in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute] {
+            if let text = stringAttribute(element, name), !text.isEmpty { return text }
+        }
+        if let title = elementAttribute(element, kAXTitleUIElementAttribute).1 {
+            return stringAttribute(title, kAXValueAttribute) ?? stringAttribute(title, kAXTitleAttribute)
+        }
+        return nil
+    }
+
+    func refreshField(_ application: AXUIElement, _ app: NSRunningApplication) {
+        let element = elementAttribute(application, kAXFocusedUIElementAttribute).1
+        if let current = field, let element = element, CFEqual(current, element) { return }
+        leaveField()
+        guard let element = element, let role = stringAttribute(element, kAXRoleAttribute),
+              editableRoles.contains(role) else { return }
+        let subrole = stringAttribute(element, kAXSubroleAttribute)
+        guard subrole != kAXSecureTextFieldSubrole, let value = fieldValue(element) else { return }
+        field = element
+        if let observer = observer {
+            _ = AXObserverAddNotification(observer, element, kAXValueChangedNotification as CFString,
+                                          Unmanaged.passUnretained(self).toOpaque())
+        }
+        let window = elementAttribute(element, kAXWindowAttribute).1
+            ?? elementAttribute(application, kAXFocusedWindowAttribute).1
+        emit("field_focused", [
+            "app": identity(app),
+            "window_title": window.flatMap { stringAttribute($0, kAXTitleAttribute) } as Any? ?? NSNull(),
+            "field": [
+                "role": role,
+                "subrole": subrole as Any? ?? NSNull(),
+                "label": fieldLabel(element) as Any? ?? NSNull(),
+                "value": value
+            ]
+        ])
+    }
+
+    func fieldValueChanged() {
+        guard let element = field, let app = currentApp else { return }
+        emit("field_value", ["app": identity(app), "value": fieldValue(element) as Any? ?? NSNull()])
+    }
+
+    func leaveField() {
+        guard let element = field else { return }
+        field = nil
+        if let observer = observer {
+            AXObserverRemoveNotification(observer, element, kAXValueChangedNotification as CFString)
+        }
+        guard let app = currentApp else { return }
+        emit("field_left", ["app": identity(app), "value": fieldValue(element) as Any? ?? NSNull()])
+    }
+
+    func runNumbers(_ template: String, _ bundleId: String) -> String? {
+        let source = template.replacingOccurrences(of: "BUNDLE", with: bundleId)
+        let script: NSAppleScript
+        if let cached = scripts[source] {
+            script = cached
+        } else {
+            guard let created = NSAppleScript(source: source) else { return nil }
+            var error: NSDictionary?
+            created.compileAndReturnError(&error)
+            scripts[source] = created
+            script = created
+        }
+        var error: NSDictionary?
+        let reply = script.executeAndReturnError(&error)
+        if let error = error {
+            let code = (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue ?? 0
+            if reportedScriptErrors.insert(code).inserted {
+                FileHandle.standardError.write(Data("Numbers read failed: AppleScript error \(code)\n".utf8))
+            }
+            return nil
+        }
+        return reply.stringValue
+    }
+
+    func refreshNumbers() {
+        guard let changes = changes, trusted, let app = currentApp, changes.isNumbers(app),
+              let bundleId = app.bundleIdentifier,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              let key = runNumbers(numbersProbe, bundleId) else { return }
+        if key.isEmpty {
+            tableKey = nil
+            return
+        }
+        guard key != tableKey else { return }
+        tableKey = key
+        readTable(app, bundleId)
+    }
+
+    func leaveNumbers() {
+        guard tableKey != nil, let app = currentApp, let bundleId = app.bundleIdentifier else { return }
+        tableKey = nil
+        readTable(app, bundleId)
+    }
+
+    func readTable(_ app: NSRunningApplication, _ bundleId: String) {
+        guard let reply = runNumbers(numbersRead, bundleId), !reply.isEmpty else { return }
+        let parts = reply.components(separatedBy: "\u{1F}")
+        guard parts.count >= 8, let headers = Int(parts[2]), let firstRow = Int(parts[3]),
+              let firstColumn = Int(parts[4]), let pickedRows = Int(parts[5]),
+              let pickedColumns = Int(parts[6]), let across = Int(parts[7]), across > 0 else { return }
+        let cells = Array(parts.dropFirst(8))
+        guard cells.count % across == 0 else { return }
+        let rows = stride(from: 0, to: cells.count, by: across).map { Array(cells[$0..<($0 + across)]) }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.2)
+        let title = elementAttribute(root, kAXFocusedWindowAttribute).1.flatMap { stringAttribute($0, kAXTitleAttribute) }
+        emit("table_read", [
+            "app": identity(app),
+            "window_title": title as Any? ?? NSNull(),
+            "table": [
+                "document": parts[0],
+                "table": parts[1],
+                "header_rows": headers,
+                "selection": ["row": firstRow - 1, "column": firstColumn - 1,
+                              "rows": pickedRows, "columns": pickedColumns],
+                "rows": rows
+            ]
+        ])
+    }
+
+    func watchFiles(_ root: String) {
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                           retain: nil, release: nil, copyDescription: nil)
+        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes |
+                                             kFSEventStreamCreateFlagUseExtendedData | kFSEventStreamCreateFlagNoDefer)
+        guard let stream = FSEventStreamCreate(nil, { _, info, count, paths, flags, _ in
+            guard let info = info else { return }
+            Unmanaged<Collector>.fromOpaque(info).takeUnretainedValue().filesChanged(count, paths, flags)
+        }, &context, [root] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2, flags) else { return }
+        FSEventStreamSetDispatchQueue(stream, DispatchQueue.main)
+        FSEventStreamStart(stream)
+        fileStream = stream
+    }
+
+    func filesChanged(_ count: Int, _ paths: UnsafeMutableRawPointer, _ flags: UnsafePointer<FSEventStreamEventFlags>) {
+        guard let entries = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [[String: Any]] else { return }
+        let now = Date()
+        pendingRenames = pendingRenames.filter { now.timeIntervalSince($0.value.at) < 5 }
+        for index in 0..<min(count, entries.count) {
+            let flag = Int(flags[index])
+            guard flag & kFSEventStreamEventFlagItemRenamed != 0, flag & kFSEventStreamEventFlagItemIsFile != 0,
+                  flag & kFSEventStreamEventFlagItemIsSymlink == 0,
+                  let path = entries[index]["path"] as? String,
+                  let id = (entries[index]["fileID"] as? NSNumber)?.uint64Value else { continue }
+            guard let other = pendingRenames[id], other.path != path else {
+                pendingRenames[id] = (path, now)
+                continue
+            }
+            pendingRenames[id] = nil
+            let otherExists = FileManager.default.fileExists(atPath: other.path)
+            let pathExists = FileManager.default.fileExists(atPath: path)
+            if pathExists && !otherExists {
+                emit("file_moved", ["from": other.path, "to": path])
+            } else if otherExists && !pathExists {
+                emit("file_moved", ["from": path, "to": other.path])
+            }
+        }
     }
 
     func limitedElements(_ node: AXUIElement, _ key: String, _ limit: Int) -> [AXUIElement]? {
@@ -392,9 +684,10 @@ DispatchQueue.global().async {
 
 let collector: Collector
 do {
-    collector = Collector(profiles: try RequestProfiles.load(CommandLine.arguments))
+    collector = Collector(profiles: try RequestProfiles.load(CommandLine.arguments),
+                          changes: try ChangeOptions.load(CommandLine.arguments))
 } catch {
-    FileHandle.standardError.write(Data("Invalid scoped capture request profiles: \(error)\n".utf8))
+    FileHandle.standardError.write(Data("Invalid capture options: \(error)\n".utf8))
     exit(1)
 }
 collector.start()

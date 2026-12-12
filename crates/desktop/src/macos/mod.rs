@@ -8,12 +8,13 @@ mod ui;
 use self::{
     finder::Finder,
     numbers::Numbers,
-    ui::{Area, Card, Pick},
+    ui::{Area, Offer, Pick, Stop},
 };
 use carry_agent::{
-    Adapter, Change, Context, Decision, DecisionError, Demonstration, OfferExit, Proposal, Request,
-    Step, Trace, openai,
+    Adapter, Change, Context, Decision, DecisionError, Demonstration, OfferExit, Proposal, Receipt,
+    Request, Step, Trace, openai, receipt,
 };
+use carry_desktop::marker::{Spot, place};
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
@@ -80,8 +81,8 @@ fn context(
 
 enum Mode {
     Finder,
-    Numbers { card: bool },
-    Both { card: bool },
+    Numbers,
+    Both,
     ProbeD6,
     TextProbe,
     Preview(Proposal),
@@ -93,7 +94,7 @@ enum Mode {
 
 struct Settled {
     offer: String,
-    receipt: Card,
+    receipt: Receipt,
 }
 
 fn proposal(path: &str) -> Result<Proposal> {
@@ -104,10 +105,8 @@ pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let mode = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => Mode::Finder,
-        ["--numbers"] => Mode::Numbers { card: false },
-        ["--numbers", "--card"] => Mode::Numbers { card: true },
-        ["--both"] => Mode::Both { card: false },
-        ["--both", "--card"] => Mode::Both { card: true },
+        ["--numbers"] => Mode::Numbers,
+        ["--both"] => Mode::Both,
         ["--probe-d6"] => Mode::ProbeD6,
         ["--text-probe"] => Mode::TextProbe,
         ["--preview", path] => Mode::Preview(proposal(path)?),
@@ -119,7 +118,7 @@ pub(super) async fn run() -> Result<()> {
         }
         _ => {
             return Err(
-                "Usage: carry-desktop [--shell --live <config.json> | --shell <scenario.json | folder>... | --numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>]".into(),
+                "Usage: carry-desktop [--shell --live <config.json> | --shell <scenario.json | folder>... | --numbers | --both | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>]".into(),
             );
         }
     };
@@ -139,12 +138,12 @@ pub(super) async fn run() -> Result<()> {
         Mode::Offer(proposal) => offer::run(proposal, mtm).await,
         Mode::Shell(paths) => shell::scenarios(&paths, mtm).await,
         Mode::Live(config) => shell::live(&config, mtm).await,
-        Mode::Numbers { card } | Mode::Both { card } => {
+        Mode::Numbers | Mode::Both => {
             let mut more: Vec<Box<dyn Surface>> = vec![];
-            if matches!(mode, Mode::Both { .. }) {
+            if matches!(mode, Mode::Both) {
                 more.push(Box::new(Finder::alongside()?));
             }
-            run_demo(Numbers::open()?, more, card, mtm, async |sheet| {
+            run_demo(Numbers::open()?, more, mtm, async |sheet| {
                 let (decision, trace) = numbers::decide(sheet)?;
                 Some((Ok(decision), trace))
             })
@@ -152,7 +151,7 @@ pub(super) async fn run() -> Result<()> {
         }
         Mode::Finder => {
             let (client, model) = openai()?;
-            run_demo(Finder::open()?, vec![], true, mtm, async |context| {
+            run_demo(Finder::open()?, vec![], mtm, async |context| {
                 println!("Checking selection with {model}");
                 Some(Trace::decide(&client, &model, context).await)
             })
@@ -178,17 +177,15 @@ fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
         "D6 via {method}: x {:.0}, y {:.0}, {:.0} × {:.0}",
         cell.x, cell.y, cell.width, cell.height
     );
-    let chip = ["Preview · D6".to_owned()];
     let sample = carry_desktop::sample::p104();
-    let value = sample.destinations.first().map_or("", String::as_str);
-    ui::linger(ui::ghost(&cell, value, &chip, mtm), 10.);
+    let value = sample.destinations.first().cloned().unwrap_or_default();
+    ghosted(&cell, value, mtm).linger(10.);
     Ok(())
 }
 
 async fn run_demo<E: Eq, D: Demo<E>>(
     mut desk: D,
     mut more: Vec<Box<dyn Surface>>,
-    card_only: bool,
     mtm: MainThreadMarker,
     decide: impl AsyncFnOnce(&E) -> Option<(Result<Decision, DecisionError>, Trace)>,
 ) -> Result<()> {
@@ -207,7 +204,7 @@ async fn run_demo<E: Eq, D: Demo<E>>(
     };
     let result = decision
         .map_err(Into::into)
-        .and_then(|decision| present(&mut desk, &mut more, card_only, &context, decision, mtm));
+        .and_then(|decision| present(&mut desk, &mut more, &context, decision, mtm));
     if let Err(error) = trace.export_if_configured().await {
         eprintln!("{error}");
     }
@@ -217,7 +214,6 @@ async fn run_demo<E: Eq, D: Demo<E>>(
 fn present<E: Eq, D: Demo<E>>(
     desk: &mut D,
     more: &mut [Box<dyn Surface>],
-    card_only: bool,
     context: &E,
     decision: Decision,
     mtm: MainThreadMarker,
@@ -239,19 +235,18 @@ fn present<E: Eq, D: Demo<E>>(
     let offer = match decision {
         Decision::Wait => return Ok(()),
         Decision::Ask(question) => {
-            if let Some(anchor) = refresh()? {
+            if refresh()?.is_some() {
                 println!("{}", question.question);
                 for (i, option) in question.options.iter().enumerate() {
                     println!("  {}. {option}", i + 1);
                 }
-                ui::show(anchor, &Card::ask(&question), 6., mtm);
             }
             return Ok(());
         }
         Decision::Offer(offer) => offer,
     };
-    let cell = if card_only { None } else { desk.cell(context)? };
-    let Some(mut anchor) = refresh()? else {
+    let cell = desk.cell(context)?;
+    let Some(anchor) = refresh()? else {
         return Ok(());
     };
     let mut plan = offer.plan();
@@ -262,8 +257,7 @@ fn present<E: Eq, D: Demo<E>>(
                 .map(|target| target.change(request, destination)),
         )
         .collect();
-    let mut card = Card::offer(&plan);
-    card.title = more
+    let title = more
         .iter()
         .map(|target| target.follow_on(destination))
         .fold(plan.changes[0].summary.clone(), |title, next| {
@@ -272,37 +266,40 @@ fn present<E: Eq, D: Demo<E>>(
     let Some(approval) = offer.bind(&plan.changes) else {
         return Ok(());
     };
-    println!("{} ({})", card.title, plan.reason);
-    let pick = if let Some((cell, method)) = cell
-        && let Some((target, chip)) = carry_desktop::preview::Ghost::Offer.cell(&plan)
-    {
-        println!("Showing {} in D6 (placed via {method})", target.value);
-        anchor = NSPoint::new(cell.x + cell.width / 2., cell.y + cell.height + 6.);
-        ui::hold(D::APP, ui::ghost(&cell, &target.value, &chip, mtm), false)?
-    } else {
-        ui::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?
+    println!("{title} ({})", plan.reason);
+    let mut shown = match (cell, carry_desktop::preview::ghost_cell(&plan)) {
+        (Some((cell, method)), Some(target)) => {
+            println!("Showing {} in D6 (placed via {method})", target.value);
+            ghosted(&cell, target.value.clone(), mtm)
+        }
+        _ => ui::anchored_at(anchor.x, anchor.y, mtm),
     };
-    let cancel = |message: &str| ui::show(anchor, &Card::receipt(message, false), 2.5, mtm);
-    let exit = match pick {
+    let exit = match shown.hold(D::APP, false, mtm)? {
         Pick::Primary => match refresh() {
             Ok(Some(_)) => None,
             Ok(None) => {
-                cancel("Something changed. Nothing was done.");
-                Some(OfferExit::ContextChanged)
+                println!("Something changed. Nothing was done.");
+                Some((OfferExit::ContextChanged, Ok(())))
             }
             Err(error) => {
-                cancel("Couldn’t recheck the offer. Nothing was done.");
-                approval.end(OfferExit::RefreshError);
-                return Err(error);
+                println!("Couldn’t recheck the offer. Nothing was done.");
+                Some((OfferExit::RefreshError, Err(error)))
             }
         },
-        Pick::Dismissed => Some(OfferExit::Dismissed),
-        Pick::TimedOut => Some(OfferExit::TimedOut),
-        Pick::Interrupted | Pick::Alternative | Pick::All => return Ok(()),
+        Pick::Dismissed => Some((OfferExit::Dismissed, Ok(()))),
+        Pick::TimedOut => Some((OfferExit::TimedOut, Ok(()))),
+        Pick::Interrupted | Pick::All => {
+            shown.close();
+            return Ok(());
+        }
     };
-    if let Some(exit) = exit {
+    if let Some((exit, result)) = exit {
+        match exit {
+            OfferExit::ContextChanged | OfferExit::RefreshError => shown.settle(false, mtm),
+            _ => shown.close(),
+        }
         approval.end(exit);
-        return Ok(());
+        return result;
     }
     let surfaces = std::iter::once(desk as &mut (dyn Surface + '_)).chain(
         more.iter_mut()
@@ -318,8 +315,24 @@ fn present<E: Eq, D: Demo<E>>(
     for (change, result) in plan.changes.iter().zip(&applied) {
         println!("{}: {result:?}", change.app);
     }
-    let result = Card::applied(&plan.changes, &applied);
+    let result = receipt(&plan.changes, &applied);
     println!("{}", result.title);
-    ui::show(anchor, &result, 3., mtm);
+    shown.settle(result.verified, mtm);
     Ok(())
+}
+
+fn ghosted(cell: &Area, value: String, mtm: MainThreadMarker) -> Offer {
+    let ghost = ui::cell(
+        cell,
+        &carry_agent::Cell {
+            column: String::new(),
+            value,
+            before: None,
+            guessed: false,
+        },
+        mtm,
+    );
+    let at = place(Spot::Cell, cell.rect(), ghost.end, ui::screen(mtm));
+    Offer::new(vec![ghost], vec![Stop { at, ghost: Some(0) }], mtm)
+        .unwrap_or_else(|| ui::anchored(mtm))
 }

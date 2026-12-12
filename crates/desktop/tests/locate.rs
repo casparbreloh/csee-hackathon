@@ -1,5 +1,8 @@
 use carry_agent::{Cell, Change, Target};
-use carry_desktop::locate::{Area, Board, Locator, Snapshot};
+use carry_desktop::{
+    locate::{Board, Locator, Snapshot},
+    marker::Rect as Area,
+};
 use std::convert::Infallible;
 
 const TABLE: &str = "Orders";
@@ -24,7 +27,7 @@ impl Fake {
             origin,
             widths: self.widths.clone(),
             heights: self.heights.clone(),
-            window: self.window.clone(),
+            window: self.window,
         }
     }
 }
@@ -43,7 +46,7 @@ impl Board for Fake {
 
     fn window(&mut self) -> Result<Option<Area>, Infallible> {
         self.windows += 1;
-        Ok(self.window.clone())
+        Ok(self.window)
     }
 }
 

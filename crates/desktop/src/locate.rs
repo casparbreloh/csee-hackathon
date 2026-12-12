@@ -1,3 +1,4 @@
+use crate::marker::Rect;
 use carry_agent::{Change, Target, table::place};
 use std::collections::HashMap;
 
@@ -8,34 +9,26 @@ const MARGIN: f64 = 40.;
 const CANVAS_TOP: f64 = 94.;
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Area {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub document: String,
     pub grid: Grid,
     pub origin: Option<(f64, f64)>,
     pub widths: Vec<f64>,
     pub heights: Vec<f64>,
-    pub window: Option<Area>,
+    pub window: Option<Rect>,
 }
 
 pub trait Board {
     type Error;
     fn snapshot(&mut self, table: &str) -> Result<Snapshot, Self::Error>;
     fn survey(&mut self, table: &str) -> Result<Snapshot, Self::Error>;
-    fn window(&mut self) -> Result<Option<Area>, Self::Error>;
+    fn window(&mut self) -> Result<Option<Rect>, Self::Error>;
 }
 
 #[derive(Default)]
 pub struct Locator {
     kept: Option<(String, Snapshot)>,
-    origins: HashMap<(String, String), (Area, (f64, f64))>,
+    origins: HashMap<(String, String), (Rect, (f64, f64))>,
 }
 
 impl Locator {
@@ -58,7 +51,7 @@ impl Locator {
         &mut self,
         board: &mut B,
         change: &Change,
-    ) -> Result<Vec<Option<Area>>, B::Error> {
+    ) -> Result<Vec<Option<Rect>>, B::Error> {
         let Target::Cells { table, .. } = &change.target else {
             return Ok(Vec::new());
         };
@@ -81,7 +74,7 @@ impl Locator {
         let key = (snapshot.document.clone(), table.to_owned());
         match (&snapshot.window, snapshot.origin) {
             (Some(window), Some(origin)) => {
-                self.origins.insert(key, (window.clone(), origin));
+                self.origins.insert(key, (*window, origin));
             }
             _ => {
                 self.origins.remove(&key);
@@ -90,7 +83,7 @@ impl Locator {
     }
 }
 
-fn cells(snapshot: &Snapshot, origin: Option<(f64, f64)>, change: &Change) -> Vec<Option<Area>> {
+fn cells(snapshot: &Snapshot, origin: Option<(f64, f64)>, change: &Change) -> Vec<Option<Rect>> {
     let Target::Cells { values, .. } = &change.target else {
         return Vec::new();
     };
@@ -109,7 +102,7 @@ fn cells(snapshot: &Snapshot, origin: Option<(f64, f64)>, change: &Change) -> Ve
         .map(|place| {
             let x: f64 = widths.get(..place.column)?.iter().sum();
             let y: f64 = heights.get(..place.row)?.iter().sum();
-            Some(Area {
+            Some(Rect {
                 x: window.x + MARGIN + ZOOM * (left + x),
                 y: window.y + CANVAS_TOP + MARGIN + ZOOM * (top + y),
                 width: ZOOM * widths.get(place.column)?,

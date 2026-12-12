@@ -106,6 +106,10 @@ menu_click() {
 
 menu_close() { press esc; nap 0.3; }
 
+submenu_names() {
+    system_events "get name of every menu item of menu 1 of (first menu item of menu 1 of $(menu_path) whose name starts with \"$1\")"
+}
+
 crop() {
     local name=$1 x=$2 y=$3 w=$4 h=$5 src=$RUN_DIR/$1.png where display dx dy scale
     [ -f "$src" ] || return 0
@@ -169,12 +173,20 @@ echo "$NAMES" | grep -q 'Verified in Numbers · just now'
 check "Recent lists the table receipt" $? "$NAMES"
 shot_menu menu-recent
 menu_click 'Verified in Numbers'
-wait_for '^Showing receipt: Verified in Numbers$' 5
-check "clicking Recent shows the receipt again" $?
-nap 0.8
-shot receipt-again
-crop receipt-again $((ITEM_X - 400)) "$ITEM_Y" 700 200
-nap 2.5
+nap 0.6
+DETAILS=$(submenu_names 'Verified in Numbers')
+echo "$DETAILS" | grep -q '✓ .*Numbers · '
+check "Recent shows the receipt details" $? "$DETAILS"
+shot receipt-details
+crop receipt-details $((ITEM_X - 700)) "$ITEM_Y" 1000 360
+menu_click 'Cursor colour'
+nap 0.6
+info "cursor colours" "$(submenu_names 'Cursor colour')"
+shot colour-menu
+crop colour-menu $((ITEM_X - 700)) "$ITEM_Y" 1000 460
+menu_close
+menu_close
+nap 0.5
 
 textedit 'make new document' > /dev/null
 textedit 'activate' > /dev/null

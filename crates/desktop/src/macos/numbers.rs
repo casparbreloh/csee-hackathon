@@ -9,6 +9,7 @@ use carry_agent::{
 };
 use carry_desktop::{
     locate::{Board, Locator, Snapshot},
+    marker::Rect as Bounds,
     sample::{self, Sample},
 };
 use core_foundation::{
@@ -164,7 +165,7 @@ fn number(entry: &CFDictionary<CFString, CFType>, key: &'static str) -> Option<i
         .to_i64()
 }
 
-fn front_window() -> Option<Area> {
+fn front_window() -> Option<Bounds> {
     let numbers = NSRunningApplication::runningApplicationsWithBundleIdentifier(
         &NSString::from_str(Numbers::APP),
     );
@@ -185,7 +186,7 @@ fn front_window() -> Option<Area> {
             .find(CFString::from_static_string("kCGWindowBounds"))?
             .downcast::<CFDictionary>()?;
         let rect = CGRect::from_dict_representation(&bounds)?;
-        Some(Area {
+        Some(Bounds {
             x: rect.origin.x,
             y: rect.origin.y,
             width: rect.size.width,
@@ -408,7 +409,7 @@ impl Board for Numbers {
         self.measure("survey", table)
     }
 
-    fn window(&mut self) -> Result<Option<Area>> {
+    fn window(&mut self) -> Result<Option<Bounds>> {
         Ok(front_window())
     }
 }
@@ -422,7 +423,11 @@ impl Numbers {
     }
 
     pub(super) fn cells_at(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
-        Locator::default().locate(self, change)
+        let placed = Locator::default().locate(self, change)?;
+        Ok(placed
+            .into_iter()
+            .map(|rect| rect.map(Area::from))
+            .collect())
     }
 
     pub(super) fn probe(&self) -> Result<Option<(Area, &'static str)>> {

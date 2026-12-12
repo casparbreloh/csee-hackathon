@@ -108,11 +108,16 @@ impl CaptureSession {
                 }
                 self.context.element = element.clone();
             }
-            Change::SelectionChanged { app, .. } => {
+            Change::SelectionChanged { app, .. }
+            | Change::FieldFocused { app, .. }
+            | Change::FieldValue { app, .. }
+            | Change::FieldLeft { app, .. }
+            | Change::TableRead { app, .. } => {
                 if !self.can_observe(app) {
                     return None;
                 }
             }
+            Change::FileMoved { .. } => {}
             Change::AccessibilityUnavailable { app, reason } => {
                 if self.context.app.as_ref() != Some(app) {
                     return None;

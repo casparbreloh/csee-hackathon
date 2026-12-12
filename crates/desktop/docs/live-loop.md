@@ -65,6 +65,16 @@ observe(trigger) → due(desk, now) → decide(ready, model).await → settle(de
 - **One model owner.** `decide` tries `Matcher::Identity` first. It calls the host's description matcher only when the template sets `model` and no exact match exists. The shell passes none, so live runs make no model calls.
 - **Telemetry.** The `Trace` exports kinds, counts and scores only. `Coordinator::evidence(trace_id)` returns the workflow, session, cursor and evidence ids, in process.
 
+## Learned routines
+
+The coordinator can also offer routines learned from repeated edits, with no workflow or template. See [learn from repetition](../../agent/README.md#learn-from-repetition).
+
+```text
+record(observed_edit) … land(landing) → due(desk, now) → decide → settle → accept | end
+```
+
+The host maps each captured change to an `ObservedEdit` and calls `record`. When the user lands on a new item of a learned shape, the host calls `land` with the app, the place (table, form labels or folder), the item key, the session and a deadline. From there the lifecycle above applies unchanged.
+
 ## Shell
 
 The shell checks `due` only when something wakes it:

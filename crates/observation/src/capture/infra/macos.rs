@@ -5,7 +5,9 @@ use std::{
     time::Duration,
 };
 
-use crate::{capture::domain::NativeEvent, request_profiles::RequestProfiles};
+use crate::{
+    capture::domain::NativeEvent, changes::ChangeConfig, request_profiles::RequestProfiles,
+};
 
 const MAX_EVENT_BYTES: u64 = 1024 * 1024;
 
@@ -17,6 +19,7 @@ pub struct CaptureOptions {
     pub purchase_selections: bool,
     pub mail_numbers: bool,
     pub request_profiles: RequestProfiles,
+    pub changes: Option<ChangeConfig>,
 }
 
 pub(crate) struct MacosSource {
@@ -53,6 +56,13 @@ impl MacosSource {
             command
                 .arg("--request-profiles")
                 .arg(options.request_profiles.native_json());
+        }
+        if let Some(changes) = options
+            .changes
+            .as_ref()
+            .filter(|_| !options.permission_check_only)
+        {
+            command.arg("--changes").arg(changes.native_json());
         }
         if let Some(duration) = options.duration {
             command.args(["--duration-seconds", &duration.as_secs_f64().to_string()]);

@@ -95,7 +95,7 @@ case $MODE in
         wait_for '^Finder: ' 15
         check "Tab handled" $? "$(tail -1 "$LOG")"
         info "apply latency" "Tab → result $(since "$KEY_TIME") s"
-        nap 0.8
+        nap 0.15
         shot result
         ;;
     esc)

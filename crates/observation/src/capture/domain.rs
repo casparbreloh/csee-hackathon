@@ -15,6 +15,40 @@ pub struct FocusedElement {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field {
+    pub role: Option<String>,
+    pub subrole: Option<String>,
+    pub label: Option<String>,
+    pub value: Option<String>,
+}
+
+impl Field {
+    pub fn is_secure(&self) -> bool {
+        self.subrole.as_deref() == Some(SECURE_TEXT_FIELD)
+            || self.role.as_deref() == Some(SECURE_TEXT_FIELD)
+    }
+}
+
+pub const SECURE_TEXT_FIELD: &str = "AXSecureTextField";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellRange {
+    pub row: usize,
+    pub column: usize,
+    pub rows: usize,
+    pub columns: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableSnapshot {
+    pub document: String,
+    pub table: String,
+    pub header_rows: usize,
+    pub selection: Option<CellRange>,
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", content = "value", rename_all = "snake_case")]
 pub enum Selection {
     Unknown,
@@ -47,6 +81,28 @@ pub enum Change {
         app: AppIdentity,
         window_title: Option<String>,
         selection: Selection,
+    },
+    FieldFocused {
+        app: AppIdentity,
+        window_title: Option<String>,
+        field: Field,
+    },
+    FieldValue {
+        app: AppIdentity,
+        value: Option<String>,
+    },
+    FieldLeft {
+        app: AppIdentity,
+        value: Option<String>,
+    },
+    TableRead {
+        app: AppIdentity,
+        window_title: Option<String>,
+        table: TableSnapshot,
+    },
+    FileMoved {
+        from: String,
+        to: String,
     },
 }
 

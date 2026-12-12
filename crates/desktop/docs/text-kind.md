@@ -37,7 +37,7 @@ This uses agent-desktop at the rev pinned in `crates/desktop/Cargo.toml`, throug
 Loads `expected` from a scenario file (the same format as `crates/agent/tests/fixtures/*.json`). It must be a `Proposal::Offer` with typed `changes`.
 
 1. Picks an adapter for each change by target kind and `app`. Text changes get `Text<Accessibility>` scoped to that app; cells in `Numbers` get the Numbers table adapter on the front document. A change with no adapter fails before anything is shown.
-2. Waits up to 30 s for the app of the first in-place change to be frontmost and placeable, then shows ghost text over each placed field and a chip: `Tab accept · Esc dismiss`, one `+ also: …` line per other change, and the run count.
+2. Waits up to 30 s for the app of the first in-place change to be frontmost and placeable, then shows grey ghost text in each placed field and the [marker](marker.md) on the first one. With several fields, Tab moves the marker to the next field and the last Tab writes.
 3. Tab runs `Approval::accept_changes` from `Trace::scenario` (recheck all, apply and read back in order, then reread every earlier change that was written, also after a later failure) and shows the receipt from `carry_agent::receipt()`. It prints `<app>: <summary> · <Applied>` per change and the receipt title.
 4. Esc dismisses: it prints `Dismissed`, records the dismissal and writes nothing. Expiry prints `Timed out`. A click, another key or switching apps prints `Interrupted` and leaves acceptance unscored. None of them write.
 
@@ -45,7 +45,7 @@ Fixture: [`textedit-reminder.json`](../../agent/tests/fixtures/textedit-reminder
 
 ## Ghost text
 
-`ui::ghost_text(&[(Area, &Field)], mtm)` opens one click-through, non-activating panel per field. Each panel uses the ghost-cell style (`#EEF0FF` tint at 0.94 alpha, `#4F46E5` border) with indigo text, or slate grey for a `guessed` field. A wrapping label handles multi-line text. Font size is `0.55 × height`, clamped to 11–16 pt, for fields shorter than 36 pt, and 13 pt for text areas. The chip sits below the field, or above it when it would leave the screen.
+`ui::text(&Area, &Field, mtm)` opens one transparent, click-through, non-activating panel per field with grey text (`#9AA0B2`). A wrapping label handles multi-line text. Font size is `0.55 × height`, clamped to 11–16 pt, for fields shorter than 36 pt, and 13 pt for text areas. The marker sits after the value of a single-line field and at the bottom of a text box.
 
 ## Known limits
 
