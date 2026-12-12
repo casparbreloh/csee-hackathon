@@ -20,7 +20,7 @@ The replay reads one JSON object and prints a one-based `selection` or zero. Thi
 echo '{"current":{"drink":"tea"},"examples":[{"facts":{"drink":"coffee"}},{"facts":{"drink":"tea"}}]}' | cargo run --locked -p carry-agent --example replay_match
 ```
 
-Empty evidence, blank or padded fields, invisible characters, inconsistent keys and duplicate examples yield zero locally. Duplicate JSON keys in a fact map are rejected. When valid facts have no exact match, replay stops unless you opt in with `-- --live`. That mode loads credentials at startup and makes at most one model request. Zero and out-of-range positions mean abstention. Malformed or incomplete replies fail the replay.
+Empty evidence, blank fields or irregular spacing, invisible characters, inconsistent keys and duplicate examples yield zero locally. Duplicate JSON keys in a fact map are rejected. When valid facts have no exact match, replay stops unless you opt in with `-- --live`. That mode loads credentials at startup and makes at most one model request. Zero and out-of-range positions mean abstention. Malformed or incomplete replies fail the replay.
 
 ## Run the evaluation
 

@@ -66,7 +66,7 @@ struct Selection {
 impl MatchContext {
     pub fn local_match(&self) -> ControlFlow<Option<usize>> {
         let invalid = |text: &String| {
-            text.is_empty() || text.trim() != text || visible_chars(text).ne(text.chars())
+            text.split_whitespace().ne(text.split(' ')) || visible_chars(text).ne(text.chars())
         };
         if self.examples.is_empty()
             || self.current.is_empty()

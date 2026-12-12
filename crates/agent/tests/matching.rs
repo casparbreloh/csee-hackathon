@@ -40,6 +40,14 @@ async fn only_a_unique_exact_match_selects_locally() {
         context(Facts::new(), vec![Facts::new()]),
         context(tea(), vec![tea(), coffee(), coffee()]),
         context(tea(), vec![tea(), drink("tea\u{200b}")]),
+        context(
+            drink("oat milk"),
+            vec![drink("oat milk"), drink("oat  milk")],
+        ),
+        context(
+            drink("oat milk"),
+            vec![drink("oat milk"), drink("oat\tmilk")],
+        ),
         context(tea(), vec![tea(), drink(" tea ")]),
         context(tea(), vec![Facts::from([("meal".into(), "tea".into())])]),
         context(tea(), vec![tea(), Facts::new()]),
