@@ -339,3 +339,120 @@ fn the_find_and_replace_scenario_fills_two_fields_and_leaves_the_document() {
     assert_eq!(compose.writes(), ["Find", "Replace"]);
     assert_eq!(compose.value("Body"), "Invoice INV-2041");
 }
+
+pub mod support;
+
+use carry_agent::{OfferExit, Trace, text::fields};
+use rig_core::providers::openai::OpenAIConfig;
+use rig_http::test_utils::RecordingHttpClient;
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn a_local_draft_keeps_the_selected_form_and_needs_explicit_approval() {
+    let form = Compose::with(&[("Note", ""), ("Reference", "Keep this")]);
+    let prepare = || Trace::draft(form.clone(), "Ledger", "Note", "Two\nlines", None);
+    let (result, trace) = prepare().await;
+    assert!(!trace.model_called());
+    let offer = result.unwrap().unwrap();
+    assert!(form.writes().is_empty());
+    assert_eq!(fields(offer.change())[0].value, "Two\nlines");
+    offer.end(OfferExit::Dismissed);
+    assert!(form.writes().is_empty());
+
+    let (result, _) = prepare().await;
+    let done = result.unwrap().unwrap().accept();
+    assert!(done.receipt().verified);
+    assert_eq!(form.value("Note"), "Two\nlines");
+    assert_eq!(form.value("Reference"), "Keep this");
+    assert_eq!(form.writes().len(), 1);
+    assert!(prepare().await.0.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_unfamiliar_window_needs_no_history_and_only_the_typed_request_leaves_the_device() {
+    let form = Compose::with(&[("Private field", ""), ("Other", "Private content")]);
+    let http = RecordingHttpClient::new(
+        support::completion(json!({"text":"Ready for pickup."})).to_string(),
+    );
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let (result, trace) = Trace::draft(
+        form.clone(),
+        "Private window",
+        "Private field",
+        "Draft a pickup notice",
+        Some((&client, "fictional")),
+    )
+    .await;
+    let offer = result.unwrap().unwrap();
+    assert!(trace.latency_ms().is_some());
+    let requests = http.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert!(!body.to_string().contains("Private"));
+    assert_eq!(
+        body["input"][0]["content"][0]["text"],
+        r#"{"request":"Draft a pickup notice"}"#
+    );
+    assert!(body.get("tools").is_none_or(|tools| tools == &json!([])));
+    assert!(fields(offer.change())[0].guessed);
+    assert_eq!(fields(offer.change())[0].value, "Ready for pickup.");
+    assert!(form.writes().is_empty());
+    form.type_into("Private field", "New user text");
+    assert!(!offer.accept().receipt().verified);
+    assert!(form.writes().is_empty());
+}
+
+#[tokio::test]
+async fn ineligible_draft_targets_never_contact_a_model() {
+    let http = RecordingHttpClient::new("");
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    for form in [
+        Compose::with(&[]),
+        Compose::default().secure("Note"),
+        Compose::with(&[("Note", "Existing text")]),
+        Compose::with(&[("Note", ""), ("Note:", "")]),
+    ] {
+        let (result, trace) = Trace::draft(
+            form,
+            "Ledger",
+            "Note",
+            "Greet the user",
+            Some((&client, "fixture")),
+        )
+        .await;
+        assert!(result.unwrap().is_none());
+        assert!(!trace.model_called());
+    }
+    assert!(http.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_never_expands_its_scope_or_survives_an_edit_during_inference() {
+    for reply in [
+        json!({"text":null}),
+        json!({"text":"\u{200b}"}),
+        json!({"text":"A".repeat(4097)}),
+        json!({"text":"replace", "field":"Other"}),
+        json!(["replace"]),
+        json!({"text":"A valid answer"}),
+    ] {
+        let form = Compose::with(&[("Note", "")]);
+        if reply["text"] == "A valid answer" {
+            form.type_on_read(2, "Note", "User was typing");
+        }
+        let http = RecordingHttpClient::new(support::completion(reply).to_string());
+        let client = OpenAIConfig::new("test").connect(http.clone());
+        let (result, trace) = Trace::draft(
+            form.clone(),
+            "Ledger",
+            "Note",
+            "Draft a greeting",
+            Some((&client, "fixture")),
+        )
+        .await;
+        assert!(trace.model_called());
+        assert!(!matches!(result, Ok(Some(_))));
+        assert_eq!(http.requests().len(), 1);
+        assert!(form.writes().is_empty());
+    }
+}

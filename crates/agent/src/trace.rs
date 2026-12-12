@@ -1,6 +1,7 @@
 use crate::{
-    Change, Context, Decision, DecisionError, ExportError, Langfuse, Matcher, OpenAI, Outcome,
-    Preview, Request, Routine, RoutineOffer, decision, execute::Effect, matching,
+    Change, Context, Decision, DecisionError, Draft, ExportError, Langfuse, Matcher, OpenAI,
+    Outcome, Preview, Request, Routine, RoutineOffer, decision, execute::Effect, matching,
+    text::Form,
 };
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
@@ -150,6 +151,28 @@ impl Trace {
             .as_ref()
             .and_then(|slot| slot.get())
             .unwrap_or(&Feedback::None)
+    }
+
+    pub async fn draft<S: Form>(
+        form: S,
+        app: &str,
+        label: &str,
+        request: &str,
+        model: Option<(&OpenAI, &str)>,
+    ) -> (Result<Option<Draft<S>>, DecisionError>, Self) {
+        let mut measurement = Measurement::start(0);
+        let mut result =
+            Draft::prepare(form, app, label, request, model, &mut measurement.usage).await;
+        let (decision, kinds) = match &result {
+            Ok(Some(_)) => ("offer", vec!["text"]),
+            Ok(None) => ("wait", Vec::new()),
+            Err(_) => ("error", Vec::new()),
+        };
+        let mut trace = measurement.finish(decision, Details::Routine(kinds));
+        if let Ok(Some(draft)) = &mut result {
+            draft.feedback = trace.resolution();
+        }
+        (result, trace)
     }
 
     pub async fn decide_routine<'a>(
