@@ -67,10 +67,40 @@ fn values(facts: &Facts) -> Vec<Cow<'_, str>> {
     facts.values().map(|value| NFC.normalize(value)).collect()
 }
 
+impl MatchContext {
+    fn project(&self, identity: &[&str]) -> (Self, Vec<usize>) {
+        let describe = |facts: &Facts| {
+            facts
+                .iter()
+                .filter(|(key, _)| !identity.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        };
+        let mut examples = Vec::new();
+        let mut indices = Vec::new();
+        for (index, ExampleFacts { facts }) in self.examples.iter().enumerate() {
+            if identity
+                .iter()
+                .all(|&key| NFC.normalize(&facts[key]) == NFC.normalize(&self.current[key]))
+            {
+                let facts = describe(facts);
+                examples.push(ExampleFacts { facts });
+                indices.push(index);
+            }
+        }
+        let current = describe(&self.current);
+        (Self { current, examples }, indices)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Matcher<'a> {
     Identity,
-    Description { client: &'a OpenAI, model: &'a str },
+    Description {
+        client: &'a OpenAI,
+        model: &'a str,
+        identity: &'a [&'a str],
+    },
 }
 
 impl Matcher<'_> {
@@ -112,12 +142,32 @@ impl Matcher<'_> {
                 return Ok(None);
             }
         }
-        let Self::Description { client, model } = self else {
+        let Self::Description {
+            client,
+            model,
+            identity,
+        } = self
+        else {
             return Ok(exact);
         };
-        let Selection { selection } = complete(client, model, context, POLICY, usage).await?;
+        for &key in identity {
+            if !context.current.contains_key(key) || !keys.remove(&NFC.normalize(key)) {
+                return Ok(None);
+            }
+        }
+        if keys.is_empty() {
+            return Ok(exact);
+        }
+        let projection = (!identity.is_empty()).then(|| context.project(identity));
+        let request = projection.as_ref().map_or(context, |(input, _)| input);
+        if request.examples.is_empty() {
+            return Ok(None);
+        }
+        let Selection { selection } = complete(client, model, request, POLICY, usage).await?;
         Ok((selection as usize)
             .checked_sub(1)
-            .filter(|&i| i < context.examples.len() && exact.is_none_or(|matched| matched == i)))
+            .filter(|&i| i < request.examples.len())
+            .map(|i| projection.as_ref().map_or(i, |(_, indices)| indices[i]))
+            .filter(|&i| exact.is_none_or(|matched| matched == i)))
     }
 }

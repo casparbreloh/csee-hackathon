@@ -15,9 +15,10 @@ For multiple desks, the first move or read that fails to verify stops later move
 `Matcher::select` returns a zero-based example index or `None`. A match grants no authority to act. The caller chooses how to interpret the facts.
 
 - Use `Matcher::Identity` for canonical labels, codes and units. It compares values locally, preserving case and accepting canonically equivalent Unicode spellings.
-- Use `Matcher::Description` for descriptive facts. It checks meaning with one model request, even for an exact match. Another example may mean the same thing, or the description may be tentative. A conflicting selection yields no match.
+- Use `Matcher::Description { client, model, identity: &[] }` for descriptive facts. It checks meaning with one model request, even for a literal match. Another example may mean the same thing, or the description may be tentative. A conflicting selection yields no match.
+- For mixed facts, set `identity: &["shop", "code"]` to require both values to match locally using case-sensitive Unicode NFC equality. The caller supplies distinct, exactly spelled fact names outside the JSON. Unknown or repeated names yield no match. If every fact is an identifier, matching stays local.
 
-Description matching sends the fact maps verbatim. Keep IDs, paths, private data and executable values out of them.
+Carry validates every row before filtering. If no examples qualify, it stays quiet. Otherwise the model receives only the remaining descriptive fields from the current facts and eligible examples, in order. Keep IDs, private data, paths and executable values out of those fields. The returned index always refers to the original examples.
 
 The replay reads one JSON object and prints a one-based `selection` or zero. This exact match prints `{"selection":2}` offline.
 
@@ -25,7 +26,13 @@ The replay reads one JSON object and prints a one-based `selection` or zero. Thi
 echo '{"current":{"drink":"tea"},"examples":[{"facts":{"drink":"coffee"}},{"facts":{"drink":"tea"}}]}' | cargo run --locked -p carry-agent --example replay_match
 ```
 
-Empty evidence, blank fields or irregular spacing, invisible characters, inconsistent keys and duplicate examples yield zero locally. Duplicate JSON keys in a fact map are rejected. Replay defaults to identity matching. Opt in to description matching with `-- --live`. This loads credentials at startup and sends only valid facts. Zero and out-of-range positions mean abstention. Malformed or incomplete replies fail the replay.
+Replay defaults to identity matching. Opt in to description matching with `-- --live`, which loads credentials at startup. Repeat `--identity KEY` for each exact fact. In this example only the second row qualifies. The model sees just the drink names, and a confirmed match prints `{"selection":2}`.
+
+```sh
+echo '{"current":{"shop":"A","code":"X1","drink":"thé"},"examples":[{"facts":{"shop":"B","code":"X1","drink":"tea"}},{"facts":{"shop":"A","code":"X1","drink":"tea"}}]}' | cargo run --locked -p carry-agent --example replay_match -- --live --identity shop --identity code
+```
+
+Empty evidence, blank fields or irregular spacing, invisible characters, inconsistent keys and duplicate examples yield zero locally. Duplicate JSON keys in a fact map are rejected. Zero and out-of-range positions mean abstention. Malformed or incomplete replies fail the replay.
 
 ## Run the evaluation
 

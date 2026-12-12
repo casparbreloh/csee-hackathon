@@ -5,10 +5,11 @@ use rig_core::providers::openai::OpenAIConfig;
 use rig_http::test_utils::RecordingHttpClient;
 use serde_json::{Value, json};
 
-fn descriptions(client: &OpenAI) -> Matcher<'_> {
+fn descriptions<'a>(client: &'a OpenAI, identity: &'a [&'a str]) -> Matcher<'a> {
     Matcher::Description {
         client,
         model: "test",
+        identity,
     }
 }
 
@@ -67,7 +68,7 @@ async fn only_a_unique_exact_match_selects_locally() {
         context(blank_key(), vec![blank_key()]),
     ] {
         assert_eq!(
-            descriptions(&client).select(&input).await.unwrap(),
+            descriptions(&client, &[]).select(&input).await.unwrap(),
             None,
             "{input:?}"
         );
@@ -90,21 +91,26 @@ fn rejects_metadata_alongside_facts() {
     }
 }
 
+async fn select_once(
+    input: &MatchContext,
+    identity: &[&str],
+    selection: u32,
+) -> (Option<usize>, Value) {
+    let http =
+        RecordingHttpClient::new(support::completion(json!({"selection":selection})).to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let result = descriptions(&client, identity).select(input).await.unwrap();
+    let requests = http.requests();
+    assert_eq!(requests.len(), 1);
+    (result, serde_json::from_slice(&requests[0].body).unwrap())
+}
+
 #[tokio::test]
 async fn paraphrases_send_only_facts_once_and_select_by_position() {
     let input = paraphrase();
     for (selection, expected) in [(2, Some(1)), (0, None), (3, None)] {
-        let http = RecordingHttpClient::new(
-            support::completion(json!({"selection":selection})).to_string(),
-        );
-        let client = OpenAIConfig::new("test").connect(http.clone());
-        assert_eq!(
-            descriptions(&client).select(&input).await.unwrap(),
-            expected
-        );
-        let requests = http.requests();
-        assert_eq!(requests.len(), 1);
-        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let (result, body) = select_once(&input, &[], selection).await;
+        assert_eq!(result, expected);
         assert!(body.get("tools").is_none_or(|tools| tools == &json!([])));
         assert_eq!(
             body["input"][0]["content"][0]["text"],
@@ -130,7 +136,7 @@ async fn malformed_and_incomplete_selections_are_errors() {
     ] {
         let http = RecordingHttpClient::new(reply.to_string());
         let client = OpenAIConfig::new("test").connect(http.clone());
-        let error = descriptions(&client)
+        let error = descriptions(&client, &[])
             .select(&paraphrase())
             .await
             .unwrap_err();
@@ -168,11 +174,8 @@ async fn repeated_ambiguity_and_competing_synonyms_need_a_clear_answer() {
         context(pending(), vec![pending()]),
         context(drink("Tea"), vec![drink("Tea"), drink("Thé")]),
     ] {
-        let http =
-            RecordingHttpClient::new(support::completion(json!({"selection":0})).to_string());
-        let client = OpenAIConfig::new("test").connect(http.clone());
-        assert_eq!(descriptions(&client).select(&input).await.unwrap(), None);
-        assert_eq!(http.requests().len(), 1);
+        let (result, _) = select_once(&input, &[], 0).await;
+        assert_eq!(result, None);
     }
 }
 
@@ -180,14 +183,113 @@ async fn repeated_ambiguity_and_competing_synonyms_need_a_clear_answer() {
 async fn a_literal_description_needs_confirmation_of_the_same_example() {
     let input = context(drink("tea"), vec![drink("tea"), drink("coffee")]);
     for (selection, expected) in [(1, Some(0)), (2, None)] {
-        let http = RecordingHttpClient::new(
-            support::completion(json!({"selection":selection})).to_string(),
-        );
-        let client = OpenAIConfig::new("test").connect(http.clone());
+        let (result, _) = select_once(&input, &[], selection).await;
+        assert_eq!(result, expected);
+    }
+}
+
+fn order(shop: &str, code: &str, name: &str) -> Facts {
+    Facts::from([
+        ("shop".into(), shop.into()),
+        ("code".into(), code.into()),
+        ("drink".into(), name.into()),
+    ])
+}
+
+#[tokio::test]
+async fn only_eligible_descriptions_are_sent_and_positions_map_back_to_the_original_rows() {
+    let input = context(
+        order("Café", "A7", "thé"),
+        vec![
+            order("Café", "a7", "water"),
+            order("Café", "A7", "coffee"),
+            order("Patio", "A7", "tea"),
+            order("Cafe\u{301}", "A7", "tea"),
+        ],
+    );
+    for (selection, expected) in [(2, Some(3)), (0, None), (3, None)] {
+        let (result, body) = select_once(&input, &["shop", "code"], selection).await;
         assert_eq!(
-            descriptions(&client).select(&input).await.unwrap(),
-            expected
+            body["input"][0]["content"][0]["text"],
+            serde_json::to_string(&paraphrase()).unwrap()
         );
-        assert_eq!(http.requests().len(), 1);
+        assert_eq!(result, expected);
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_or_repeated_identifier_never_falls_back_to_descriptions() {
+    let http = RecordingHttpClient::new("");
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let mut row = order("Café", "A7", "tea");
+    row.insert("étage".into(), "2".into());
+    let input = context(row.clone(), vec![row]);
+    for identity in [
+        ["shop", "missing"],
+        ["shop", "shop"],
+        ["code", ""],
+        ["code", "e\u{301}tage"],
+    ] {
+        let matcher = descriptions(&client, &identity);
+        assert_eq!(matcher.select(&input).await.unwrap(), None);
+    }
+    assert!(http.requests().is_empty());
+}
+
+#[tokio::test]
+async fn invalid_or_duplicate_rows_outside_the_identity_still_block_matching() {
+    let http = RecordingHttpClient::new("");
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let matcher = descriptions(&client, &["shop"]);
+    let here = || order("Patio", "A7", "tea");
+    for other in [
+        order("Café", "A7", "coffee\u{200b}"),
+        order("Cafe\u{301}", "A7", "coffee"),
+        drink("milk"),
+    ] {
+        let input = context(here(), vec![here(), order("Café", "A7", "coffee"), other]);
+        assert_eq!(matcher.select(&input).await.unwrap(), None);
+    }
+    assert!(http.requests().is_empty());
+}
+
+#[tokio::test]
+async fn no_eligible_rows_and_all_identity_fields_are_resolved_locally() {
+    let http = RecordingHttpClient::new("");
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let here = order("Café", "A7", "tea");
+    let mut input = context(here.clone(), vec![order("Café", "a7", "tea")]);
+    assert_eq!(
+        descriptions(&client, &["code"])
+            .select(&input)
+            .await
+            .unwrap(),
+        None
+    );
+    input.examples.push(ExampleFacts { facts: here });
+    assert_eq!(
+        descriptions(&client, &["drink", "code", "shop"])
+            .select(&input)
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    assert!(http.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_literal_match_must_be_confirmed_at_its_projected_position() {
+    let here = order("Café", "A7", "tea");
+    let input = context(
+        here.clone(),
+        vec![
+            order("Patio", "A7", "tea"),
+            here,
+            order("Café", "A7", "coffee"),
+        ],
+    );
+    for (selection, expected) in [(1, Some(1)), (2, None), (0, None)] {
+        let (result, _) = select_once(&input, &["shop"], selection).await;
+        assert_eq!(result, expected);
     }
 }
