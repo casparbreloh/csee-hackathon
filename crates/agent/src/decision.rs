@@ -43,9 +43,11 @@ fn valid_events(events: &[Activity]) -> bool {
             .all(|event| visible(&event.item) && visible(&event.app) && has_text(&event.activity))
 }
 
-fn actions(events: &[Activity]) -> Vec<(Cow<'_, str>, Cow<'_, str>)> {
+fn actions<'a>(
+    events: impl IntoIterator<Item = &'a Activity>,
+) -> Vec<(Cow<'a, str>, Cow<'a, str>)> {
     events
-        .iter()
+        .into_iter()
         .map(|event| (NFC.normalize(&event.app), NFC.normalize(&event.activity)))
         .collect()
 }
@@ -81,18 +83,14 @@ impl Context {
             }
             groups.entry(actions(events)).or_default().push(demo);
         }
-        let current = self
-            .recent
-            .iter()
-            .all(|event| event.item == selected.id)
-            .then(|| actions(&self.recent));
+        let current = actions(self.recent.iter().filter(|event| event.item == selected.id));
         let mut sources = Vec::new();
         let mut ask_only = false;
         for (key, group) in groups {
             let queue = &group[0].result.queue;
             let supported = self.destinations.contains(queue)
                 && group.iter().all(|demo| demo.result.queue == *queue);
-            if current.as_ref() == Some(&key) {
+            if current == key {
                 if supported {
                     return Some((selected, group));
                 }

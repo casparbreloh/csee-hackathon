@@ -219,6 +219,15 @@ async fn assert_local_wait(input: &Context) {
     assert!(http.requests().is_empty(), "{input:?}");
 }
 
+fn interleaved(mut input: Context) -> Context {
+    let mut other = input.recent[0].clone();
+    other.item = "P-105".into();
+    other.time_ms += 1;
+    other.activity = "Read a renewal".into();
+    input.recent.insert(1, other);
+    input
+}
+
 #[tokio::test]
 async fn opposing_outcomes_for_the_same_actions_cannot_authorize_either_queue() {
     let mut input = context();
@@ -247,6 +256,7 @@ async fn opposing_outcomes_for_the_same_actions_cannot_authorize_either_queue() 
     ));
     input.recent[0].activity = "Café".into();
     assert_local_wait(&input).await;
+    assert_local_wait(&interleaved(input.clone())).await;
     input.recent[0].item = "P-105".into();
     assert!(matches!(decision(&input, cite).await, Decision::Offer(_)));
 }
@@ -268,7 +278,10 @@ async fn a_disputed_blank_category_can_still_be_clarified_but_cannot_be_routed()
     let mut unsupported = input.clone();
     unsupported.demonstrations.pop();
     unsupported.demonstrations[2].result.queue = "Unavailable".into();
-    for input in [input, unsupported] {
+    for input in [input, unsupported]
+        .into_iter()
+        .flat_map(|i| [interleaved(i.clone()), i])
+    {
         assert!(matches!(
             decision(&input, ask.clone()).await,
             Decision::Ask(_)
@@ -292,6 +305,20 @@ async fn a_literal_history_binds_the_citation_but_does_not_force_an_offer() {
     assert!(matches!(
         decision(&input, json!({"kind":"wait"})).await,
         Decision::Wait
+    ));
+    let mut mixed = interleaved(input.clone());
+    assert!(matches!(
+        decision(&mixed, cite.clone()).await,
+        Decision::Wait
+    ));
+    assert!(matches!(
+        decision(&mixed, json!({"kind":"offer","source_id":"P-103"})).await,
+        Decision::Offer(_)
+    ));
+    mixed.recent[1].item = "P-104".into();
+    assert!(matches!(
+        decision(&mixed, cite.clone()).await,
+        Decision::Offer(_)
     ));
     input.demonstrations[1].events[0].activity = input.recent[0].activity.clone();
     input.destinations.pop();
