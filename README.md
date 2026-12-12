@@ -43,7 +43,7 @@ python3 -B e2e/browser.py
 
 `lint/approval` checks the headless build and compiles examples of invalid approvals to confirm Rust rejects them. Browser checks use a temporary profile with fictional data, `agent-browser` on PATH and `AGENT_BROWSER_EXECUTABLE_PATH` pointing to Chromium.
 
-[Focus cases](evals/focus.jsonl) evaluate one decision. [Activity flows](evals/activity.jsonl) replay settled observations in order, with fresh memory per line. The agent sees only the current event and prior examples. `--trace` emits counts, timings and outcomes without field contents. Decision timing excludes rendering. For opt-in Langfuse export pass `--langfuse` with `LANGFUSE_BASE_URL`, `LANGFUSE_SECRET_KEY` and either `LANGFUSE_PUBLIC_KEY` or `LANGFUSE_PROJECT_ID`.
+[Focus cases](evals/focus.jsonl) evaluate one decision. [Activity flows](evals/activity.jsonl) replay settled observations in order, with fresh memory per line. The agent sees only the current event and prior examples. `--trace` emits counts, timings and outcomes without field contents. Decision timing excludes rendering. For opt-in Langfuse export pass `--langfuse` with `LANGFUSE_BASE_URL`, `LANGFUSE_SECRET_KEY` and either `LANGFUSE_PUBLIC_KEY` or `LANGFUSE_PROJECT_ID`. The inline watcher sends traces in order on a separate thread. It drops a new trace with a warning if 32 are already queued. Stopping the app can leave pending exports unsent. The evaluator waits for each response and fails on a rejected export.
 
 ## Shared model settings
 

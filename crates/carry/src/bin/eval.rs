@@ -156,9 +156,7 @@ async fn run() -> Result<(), &'static str> {
         .map_err(|_| INVALID)?;
     let rows = batch(&input, label.as_deref()).ok_or(INVALID)?;
     let model = label.as_deref().map(Model::from_env).transpose()?;
-    if export && env::var_os("LANGFUSE_BASE_URL").is_none() {
-        return Err("Invalid Langfuse settings");
-    }
+    let client = export.then(carry::trace::Langfuse::from_env).transpose()?;
     let total = rows.len();
     let (mut useful, mut hits, mut quiet_hits, mut interruptions, mut errors) = (0, 0, 0, 0, 0);
     let mut times = Vec::with_capacity(total);
@@ -190,8 +188,8 @@ async fn run() -> Result<(), &'static str> {
             .as_f64()
             .ok_or("Missing decision time")?;
         times.push(ms);
-        if export {
-            trace.export_if_configured().await?;
+        if let Some(client) = &client {
+            client.export(&trace).await?;
         }
     }
     times.sort_unstable_by(f64::total_cmp);
