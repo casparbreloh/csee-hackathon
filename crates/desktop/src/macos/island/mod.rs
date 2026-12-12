@@ -287,30 +287,58 @@ impl Panel {
         let inner = width - 2. * PAD;
         if shown.chat {
             dot(view, (PAD, 15.), 7., &ink, mtm);
-            text(view, shown.caption, (PAD + 13., 10.), 180., 11.5, 0.3, &muted, mtm);
+            text(
+                view,
+                shown.caption,
+                (PAD + 13., 10.),
+                180.,
+                11.5,
+                0.3,
+                &muted,
+                mtm,
+            );
             let x = right(view, "✎ Draw", 10., 11.5, &ink, mtm);
             self.rows.push((
                 NSRect::new(NSPoint::new(x - 6., 86. - 30.), NSSize::new(width - x, 30.)),
                 Input::Draw,
             ));
-            self.field.setFrame(NSRect::new(
-                NSPoint::new(PAD, 26.),
-                NSSize::new(inner, 22.),
-            ));
+            self.field
+                .setFrame(NSRect::new(NSPoint::new(PAD, 26.), NSSize::new(inner, 22.)));
             view.addSubview(&self.field);
-            text(view, "↵ send · esc close · hold right ⌥ to talk", (PAD, 64.), inner, 10.5, 0., &muted, mtm);
+            text(
+                view,
+                "↵ send · esc close · hold right ⌥ to talk",
+                (PAD, 64.),
+                inner,
+                10.5,
+                0.,
+                &muted,
+                mtm,
+            );
             return;
         }
         match &shown.view {
             View::Compact => {
                 dot(view, (PAD, 11.5), 7., &ink, mtm);
-                text(view, shown.caption, (PAD + 13., 7.), inner - 13., 12., 0.3, &white, mtm);
+                text(
+                    view,
+                    shown.caption,
+                    (PAD + 13., 7.),
+                    inner - 13.,
+                    12.,
+                    0.3,
+                    &white,
+                    mtm,
+                );
             }
             View::Listening { partial } => {
                 for bar in 0..BARS {
                     let spot = NSView::initWithFrame(
                         NSView::alloc(mtm),
-                        NSRect::new(NSPoint::new(PAD + 6. * bar as f64, 22.), NSSize::new(3., 14.)),
+                        NSRect::new(
+                            NSPoint::new(PAD + 6. * bar as f64, 22.),
+                            NSSize::new(3., 14.),
+                        ),
                     );
                     spot.setWantsLayer(true);
                     let layer = spot.layer().unwrap();
@@ -321,21 +349,79 @@ impl Panel {
                 }
                 self.pulse();
                 let left = PAD + 6. * BARS as f64 + 10.;
-                let line = if partial.is_empty() { "Listening…" } else { partial };
-                text(view, line, (left, 10.), width - left - PAD, 13., 0.3, &white, mtm);
-                text(view, "release to send", (left, 31.), width - left - PAD, 11., 0., &muted, mtm);
+                let line = if partial.is_empty() {
+                    "Listening…"
+                } else {
+                    partial
+                };
+                text(
+                    view,
+                    line,
+                    (left, 10.),
+                    width - left - PAD,
+                    13.,
+                    0.3,
+                    &white,
+                    mtm,
+                );
+                text(
+                    view,
+                    "release to send",
+                    (left, 31.),
+                    width - left - PAD,
+                    11.,
+                    0.,
+                    &muted,
+                    mtm,
+                );
             }
             View::Thinking { asked } => {
                 dot(view, (PAD, 15.), 7., &ink, mtm);
-                text(view, "Thinking…", (PAD + 13., 10.), inner - 13., 13., 0.3, &white, mtm);
-                text(view, &format!("“{asked}”"), (PAD + 13., 31.), inner - 13., 11., 0., &muted, mtm);
+                text(
+                    view,
+                    "Thinking…",
+                    (PAD + 13., 10.),
+                    inner - 13.,
+                    13.,
+                    0.3,
+                    &white,
+                    mtm,
+                );
+                text(
+                    view,
+                    &format!("“{asked}”"),
+                    (PAD + 13., 31.),
+                    inner - 13.,
+                    11.,
+                    0.,
+                    &muted,
+                    mtm,
+                );
             }
             View::Answer { lines } => {
                 let hint = right(view, "⇥ tab to apply", 12., 11.5, &ink, mtm);
                 let first = lines.first().map_or("", String::as_str);
-                text(view, first, (PAD, 10.), hint - PAD - 8., 13.5, 0.4, &white, mtm);
+                text(
+                    view,
+                    first,
+                    (PAD, 10.),
+                    hint - PAD - 8.,
+                    13.5,
+                    0.4,
+                    &white,
+                    mtm,
+                );
                 for (at, line) in lines.iter().enumerate().skip(1) {
-                    text(view, line, (PAD, 12. + 19. * at as f64), inner, 11.5, 0., &muted, mtm);
+                    text(
+                        view,
+                        line,
+                        (PAD, 12. + 19. * at as f64),
+                        inner,
+                        11.5,
+                        0.,
+                        &muted,
+                        mtm,
+                    );
                 }
             }
             View::Question { question, options } => {
@@ -345,25 +431,86 @@ impl Panel {
                     let top = 34. + ROW * at as f64;
                     let number = format!("{}", at + 1);
                     dot(view, (PAD, top + 3.), 16., &colour(0x23262d), mtm);
-                    text(view, &number, (PAD + 4.5, top + 2.), 12., 11., 0.5, &ink, mtm);
-                    text(view, option, (PAD + 26., top), inner - 26., 13., 0.2, &white, mtm);
+                    text(
+                        view,
+                        &number,
+                        (PAD + 4.5, top + 2.),
+                        12.,
+                        11.,
+                        0.5,
+                        &ink,
+                        mtm,
+                    );
+                    text(
+                        view,
+                        option,
+                        (PAD + 26., top),
+                        inner - 26.,
+                        13.,
+                        0.2,
+                        &white,
+                        mtm,
+                    );
                     self.rows.push((
-                        NSRect::new(NSPoint::new(0., height - top - ROW), NSSize::new(width, ROW)),
+                        NSRect::new(
+                            NSPoint::new(0., height - top - ROW),
+                            NSSize::new(width, ROW),
+                        ),
                         Input::Choose(at),
                     ));
                 }
                 let keys = format!("press 1–{} or click · esc to cancel", options.len());
-                text(view, &keys, (PAD, 38. + ROW * options.len() as f64), inner, 10.5, 0., &muted, mtm);
+                text(
+                    view,
+                    &keys,
+                    (PAD, 38. + ROW * options.len() as f64),
+                    inner,
+                    10.5,
+                    0.,
+                    &muted,
+                    mtm,
+                );
             }
             View::Unclear => {
                 dot(view, (PAD, 15.), 7., &colour(0xe08a00), mtm);
-                text(view, "Didn’t catch that", (PAD + 13., 10.), inner - 13., 13.5, 0.4, &white, mtm);
-                text(view, "Try “set these to …”", (PAD + 13., 31.), inner - 13., 11., 0., &muted, mtm);
+                text(
+                    view,
+                    "Didn’t catch that",
+                    (PAD + 13., 10.),
+                    inner - 13.,
+                    13.5,
+                    0.4,
+                    &white,
+                    mtm,
+                );
+                text(
+                    view,
+                    "Try “set these to …”",
+                    (PAD + 13., 31.),
+                    inner - 13.,
+                    11.,
+                    0.,
+                    &muted,
+                    mtm,
+                );
             }
             View::Done { line, verified } => {
-                let (sign, tint) = if *verified { ("✓", ink.clone()) } else { ("×", colour(0xe08a00)) };
+                let (sign, tint) = if *verified {
+                    ("✓", ink.clone())
+                } else {
+                    ("×", colour(0xe08a00))
+                };
                 text(view, sign, (PAD, 10.), 16., 14., 0.6, &tint, mtm);
-                text(view, line, (PAD + 20., 11.), inner - 20., 13., 0.3, &white, mtm);
+                text(
+                    view,
+                    line,
+                    (PAD + 20., 11.),
+                    inner - 20.,
+                    13.,
+                    0.3,
+                    &white,
+                    mtm,
+                );
             }
         }
     }
@@ -371,7 +518,8 @@ impl Panel {
     pub(crate) fn pulse(&self) {
         let phase = self.began.elapsed().as_secs_f64() * 9.;
         for (at, bar) in self.bars.iter().enumerate() {
-            let swing = ((phase + at as f64 * 0.9).sin() * 0.5 + 0.5) * (1. - (at as f64 - 4.).abs() / 6.);
+            let swing =
+                ((phase + at as f64 * 0.9).sin() * 0.5 + 0.5) * (1. - (at as f64 - 4.).abs() / 6.);
             let height = 4. + 18. * swing;
             let mut frame = bar.frame();
             frame.origin.y = 29. - height / 2.;
@@ -381,7 +529,8 @@ impl Panel {
     }
 
     pub(crate) fn click(&self, event: &NSEvent) -> Option<Input> {
-        if event.r#type() != NSEventType::LeftMouseUp || event.windowNumber() != self.window_number()
+        if event.r#type() != NSEventType::LeftMouseUp
+            || event.windowNumber() != self.window_number()
         {
             return None;
         }
@@ -412,7 +561,9 @@ impl Panel {
         event.windowNumber() == self.window_number()
             && matches!(
                 event.r#type(),
-                NSEventType::LeftMouseDown | NSEventType::LeftMouseUp | NSEventType::LeftMouseDragged
+                NSEventType::LeftMouseDown
+                    | NSEventType::LeftMouseUp
+                    | NSEventType::LeftMouseDragged
             )
     }
 
@@ -457,9 +608,8 @@ fn word(shown: &Shown) -> String {
             format!("question · {question} · {} choices", options.len())
         }
         View::Unclear => "unclear".into(),
-        View::Done { line, verified } => format!(
-            "done · {} {line}",
-            if *verified { "✓" } else { "×" }
-        ),
+        View::Done { line, verified } => {
+            format!("done · {} {line}", if *verified { "✓" } else { "×" })
+        }
     }
 }

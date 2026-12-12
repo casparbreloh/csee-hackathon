@@ -1,4 +1,5 @@
 use crate::marker::Rect;
+use carry_agent::request::Focus;
 
 pub type Point = (f64, f64);
 
@@ -158,6 +159,26 @@ impl Drawing {
                 _ => None,
             })
             .collect()
+    }
+
+    pub fn table(&self, app: &str, table: &str, columns: &[String]) -> Option<Focus> {
+        let rows = self.rows();
+        (!rows.is_empty()).then(|| Focus::Table {
+            app: app.to_owned(),
+            table: table.to_owned(),
+            columns: columns.to_vec(),
+            rows,
+            column: self.column(),
+        })
+    }
+
+    pub fn form(&self, app: &str, labels: &[String]) -> Option<Focus> {
+        let field = self.labels().into_iter().next()?;
+        Some(Focus::Form {
+            app: app.to_owned(),
+            labels: labels.to_vec(),
+            field: Some(field),
+        })
     }
 
     pub fn files(&self) -> Vec<String> {

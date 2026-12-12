@@ -1,5 +1,8 @@
-use crate::marker::Rect;
-use carry_agent::{Change, Target};
+use crate::{marker::Rect, talk::Key};
+use carry_agent::{
+    Change, Target,
+    request::{Focus, Request, Said, parse},
+};
 
 pub const GAP: f64 = 6.;
 pub const RADIUS: f64 = 14.;
@@ -121,6 +124,13 @@ impl Island {
             self.escape();
         } else {
             self.chat = true;
+        }
+    }
+
+    pub fn press(&mut self, key: Key) {
+        match key {
+            Key::Tap => self.tap(),
+            Key::Hold => self.listen(),
         }
     }
 
@@ -257,5 +267,114 @@ pub fn answer(changes: &[Change]) -> Vec<String> {
         vec![line, app]
     } else {
         vec![format!("{line} and {} more", changes.len() - 1), app]
+    }
+}
+
+pub fn ask(text: &str, focus: Focus, session: &str, at_ms: u64) -> Request {
+    Request {
+        transcript: text.trim().to_owned(),
+        focus,
+        session_id: session.to_owned(),
+        at_ms,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Ready(Focus),
+    Question {
+        question: String,
+        options: Vec<String>,
+        focus: Focus,
+    },
+}
+
+impl Asked {
+    pub fn choose(focus: Focus, chosen: &str) -> Focus {
+        match focus {
+            Focus::Table {
+                app,
+                table,
+                columns,
+                rows,
+                ..
+            } => Focus::Table {
+                app,
+                table,
+                columns,
+                rows,
+                column: Some(chosen.to_owned()),
+            },
+            other => other,
+        }
+    }
+}
+
+fn folded(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn names(target: &str, column: &str) -> bool {
+    let column = folded(column);
+    let words = folded(target);
+    let words = words.split(' ').collect::<Vec<_>>();
+    !column.is_empty()
+        && words
+            .windows(column.split(' ').count())
+            .any(|run| run.join(" ") == column)
+}
+
+pub fn clarify(focus: Focus, transcript: &str, grid: Option<&[Vec<String>]>) -> Asked {
+    let Focus::Table {
+        columns,
+        column: None,
+        ..
+    } = &focus
+    else {
+        return Asked::Ready(focus);
+    };
+    let Said::Set { target, value } = parse(transcript) else {
+        return Asked::Ready(focus);
+    };
+    let named = columns.iter().skip(1);
+    if target
+        .as_deref()
+        .is_some_and(|target| named.clone().any(|column| names(target, column)))
+    {
+        return Asked::Ready(focus);
+    }
+    let wanted = folded(&value);
+    let holding = named
+        .clone()
+        .enumerate()
+        .filter(|(at, _)| {
+            grid.is_some_and(|grid| {
+                grid.iter()
+                    .skip(1)
+                    .any(|cells| cells.get(at + 1).is_some_and(|cell| folded(cell) == wanted))
+            })
+        })
+        .map(|(_, column)| column.trim().to_owned())
+        .collect::<Vec<_>>();
+    if let [only] = &holding[..] {
+        let only = only.clone();
+        return Asked::Ready(Asked::choose(focus, &only));
+    }
+    let mut options = if holding.is_empty() {
+        named
+            .map(|column| column.trim().to_owned())
+            .filter(|column| !column.is_empty())
+            .collect()
+    } else {
+        holding
+    };
+    options.truncate(CHOICES);
+    Asked::Question {
+        question: format!("Which column gets {value}?"),
+        options,
+        focus,
     }
 }
