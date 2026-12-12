@@ -24,10 +24,16 @@ pub struct Trace {
     pub(crate) feedback: Feedback,
 }
 
+pub enum OfferExit {
+    Dismissed,
+    TimedOut,
+    ContextChanged,
+}
+
 pub(crate) enum Feedback {
     None,
-    Dismissed,
-    Accepted(Execution),
+    Closed(OfferExit),
+    Executed(Execution),
 }
 
 pub(crate) struct Execution {
@@ -115,7 +121,7 @@ impl Trace {
         self.usage.is_some()
     }
 
-    pub fn dismiss(&mut self) {
-        self.feedback = Feedback::Dismissed;
+    pub fn end_offer(&mut self, exit: OfferExit) {
+        self.feedback = Feedback::Closed(exit);
     }
 }

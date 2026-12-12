@@ -35,6 +35,9 @@ pub(super) struct Card {
 pub(super) enum Pick {
     Primary,
     Alternative,
+    Dismissed,
+    TimedOut,
+    Interrupted,
 }
 
 const WIDTH: f64 = 420.;
@@ -394,7 +397,7 @@ pub(super) fn accept(
     card: &Card,
     alternative: bool,
     mtm: MainThreadMarker,
-) -> Result<Option<Pick>, Box<dyn Error>> {
+) -> Result<Pick, Box<dyn Error>> {
     hold(app_id, vec![panel(anchor, card, mtm)], alternative)
 }
 
@@ -402,8 +405,8 @@ pub(super) fn hold(
     app_id: &str,
     panels: Vec<Retained<NSPanel>>,
     alternative: bool,
-) -> Result<Option<Pick>, Box<dyn Error>> {
-    let accepted: Cell<Option<Option<Pick>>> = Cell::new(None);
+) -> Result<Pick, Box<dyn Error>> {
+    let response = Cell::new(None);
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate
@@ -419,24 +422,30 @@ pub(super) fn hold(
             CGEventType::ScrollWheel,
         ],
         |_, kind, event| {
-            if accepted.get().is_some() {
+            if response.get().is_some() {
                 return CallbackResult::Keep;
             }
-            let tab = matches!(kind, CGEventType::KeyDown)
-                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
-                    == i64::from(KeyCode::TAB)
-                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0
-                && frontmost(app_id);
+            let key = (matches!(kind, CGEventType::KeyDown)
+                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0)
+                .then(|| event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE));
             let held = event.get_flags() & modifiers;
-            let pick = match (tab, held) {
-                (true, held) if held.is_empty() => Some(Pick::Primary),
-                (true, held) if alternative && held == CGEventFlags::CGEventFlagAlternate => {
-                    Some(Pick::Alternative)
+            let pick = match key {
+                Some(code) if code == i64::from(KeyCode::TAB) && frontmost(app_id) => {
+                    if held.is_empty() {
+                        Pick::Primary
+                    } else if alternative && held == CGEventFlags::CGEventFlagAlternate {
+                        Pick::Alternative
+                    } else {
+                        Pick::Interrupted
+                    }
                 }
-                _ => None,
+                Some(code) if code == i64::from(KeyCode::ESCAPE) && held.is_empty() => {
+                    Pick::Dismissed
+                }
+                _ => Pick::Interrupted,
             };
-            accepted.set(Some(pick));
-            if pick.is_some() {
+            response.set(Some(pick));
+            if matches!(pick, Pick::Primary | Pick::Alternative) {
                 CallbackResult::Drop
             } else {
                 CallbackResult::Keep
@@ -446,14 +455,14 @@ pub(super) fn hold(
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(15) {
                 tick(0.03);
-                if let Some(answer) = accepted.get() {
+                if let Some(answer) = response.get() {
                     return answer;
                 }
                 if !frontmost(app_id) {
-                    break;
+                    return Pick::Interrupted;
                 }
             }
-            None
+            Pick::TimedOut
         },
     );
     for panel in &panels {

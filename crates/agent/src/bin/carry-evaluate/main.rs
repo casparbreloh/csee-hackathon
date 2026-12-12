@@ -1,6 +1,8 @@
 mod cases;
 
-use carry_agent::{Decision, DecisionError, Langfuse, Outcome, Trace, model_name, openai_client};
+use carry_agent::{
+    Decision, DecisionError, Langfuse, OfferExit, Outcome, Trace, model_name, openai_client,
+};
 use cases::{Action, Case, cases};
 use serde::Serialize;
 use serde_json::json;
@@ -51,7 +53,7 @@ fn assess(
             let outcome = if case.action == action {
                 Some(trace.accept(offer, &mut case.desk)?)
             } else {
-                trace.dismiss();
+                trace.end_offer(OfferExit::Dismissed);
                 None
             };
             (action, outcome)

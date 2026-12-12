@@ -6,7 +6,7 @@ use axum::{
     routing::post,
 };
 use carry_agent::{
-    Applied, Decision, ExportError, Langfuse, Outcome, PurchaseDesk, Request, Trace,
+    Applied, Decision, ExportError, Langfuse, OfferExit, Outcome, PurchaseDesk, Request, Trace,
 };
 use rig_core::providers::openai::OpenAIConfig;
 use rig_http::test_utils::RecordingHttpClient;
@@ -199,7 +199,8 @@ async fn exported(trace: &Trace) -> (Value, Value) {
         .await
         .unwrap();
     let body = rx.try_recv().unwrap();
-    let scores = rx.try_recv().unwrap();
+    let scores = rx.try_recv().unwrap_or(Value::Null);
+    assert!(rx.try_recv().is_err());
     assert_redacted(&body);
     assert_redacted(&scores);
     (body, scores)
@@ -402,33 +403,78 @@ fn rejects_insecure_or_ambiguous_endpoints() {
     }
 }
 
-#[tokio::test]
-async fn local_routes_export_counts_and_the_destination_index_without_a_generation() {
+async fn local_exit(exit: OfferExit) -> (Value, Value) {
     let request = |id: &str, queue: &str| Request {
         id: id.into(),
         queue: queue.into(),
     };
-    let (_, mut trace) = Trace::route_exact(
+    let (decision, mut trace) = Trace::route_exact(
         &request("P-104", "Intake"),
         "Private",
         &[("Private", request("P-103", "Vendor review"))],
         &["Other", "Vendor review"],
     );
-    trace.dismiss();
+    assert!(matches!(decision, Decision::Offer(_)));
+    trace.end_offer(exit);
     let (body, scores) = exported(&trace).await;
     let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
         .as_array()
         .unwrap();
     assert_eq!(spans.len(), 1);
+    let root = &spans[0];
+    assert_eq!(root["traceId"], trace.id());
+    assert_eq!(root["name"], "carry-route");
+    for score in scores.as_array().into_iter().flatten() {
+        assert_eq!(score["traceId"], trace.id());
+    }
     assert_eq!(
-        attribute(&spans[0], "input"),
+        attribute(root, "input"),
         Some(json!({"demonstrations":1,"recent":1}))
     );
+    (attribute(root, "output").unwrap(), scores)
+}
+
+#[tokio::test]
+async fn explicit_dismissal_counts_as_a_declined_offer() {
+    let (output, scores) = local_exit(OfferExit::Dismissed).await;
     assert_eq!(
-        attribute(&spans[0], "output"),
-        Some(json!({"kind":"offer","destination_index":1,"dismissed":true}))
+        output,
+        json!({"kind":"offer","destination_index":1,"dismissed":true})
     );
     assert_eq!(scores.as_array().unwrap().len(), 1);
     assert_eq!(scores[0]["name"], "accepted");
     assert_eq!(scores[0]["value"], 0.);
+}
+
+#[tokio::test]
+async fn stale_tab_records_acceptance_without_a_tool() {
+    let (output, scores) = local_exit(OfferExit::ContextChanged).await;
+    assert_eq!(
+        output,
+        json!({"kind":"offer","destination_index":1,"outcome":"context_changed"})
+    );
+    let scores = scores.as_array().unwrap();
+    assert_eq!(scores.len(), 3);
+    for (name, value) in [
+        ("accepted", 1.),
+        ("context_changed", 1.),
+        ("verified_completion", 0.),
+    ] {
+        assert!(
+            scores
+                .iter()
+                .any(|s| s["name"] == name && s["value"] == value),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn timeout_is_visible_without_an_acceptance_score() {
+    let (output, scores) = local_exit(OfferExit::TimedOut).await;
+    assert_eq!(
+        output,
+        json!({"kind":"offer","destination_index":1,"timed_out":true})
+    );
+    assert!(scores.is_null());
 }

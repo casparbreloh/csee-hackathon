@@ -1,5 +1,5 @@
 use crate::{
-    Outcome, Trace,
+    OfferExit, Outcome, Trace,
     execute::{Effect, Timing},
     trace::Feedback,
 };
@@ -133,20 +133,22 @@ fn score_batch(trace: &Trace, additional: &[(&str, f64)], environment: &str) -> 
     if let Some(latency_ms) = trace.latency_ms() {
         scores.push(("latency_ms", latency_ms));
     }
+    let mut accepted = |outcome| {
+        scores.push(("accepted", 1.));
+        scores.push((
+            "verified_completion",
+            f64::from(outcome == Some(Outcome::Verified)),
+        ));
+        scores.push((
+            "context_changed",
+            f64::from(outcome == Some(Outcome::ContextChanged)),
+        ));
+    };
     match &trace.feedback {
-        Feedback::None => (),
-        Feedback::Dismissed => scores.push(("accepted", 0.)),
-        Feedback::Accepted(execution) => {
-            scores.push(("accepted", 1.));
-            scores.push((
-                "verified_completion",
-                f64::from(execution.outcome == Some(Outcome::Verified)),
-            ));
-            scores.push((
-                "context_changed",
-                f64::from(execution.outcome == Some(Outcome::ContextChanged)),
-            ));
-        }
+        Feedback::None | Feedback::Closed(OfferExit::TimedOut) => (),
+        Feedback::Closed(OfferExit::Dismissed) => scores.push(("accepted", 0.)),
+        Feedback::Closed(OfferExit::ContextChanged) => accepted(Some(Outcome::ContextChanged)),
+        Feedback::Executed(execution) => accepted(execution.outcome),
     }
     scores
         .into_iter()
@@ -237,26 +239,32 @@ fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
         children.push(span(2, "predict-route", trace.start, end, attrs));
     }
     let mut error = trace.decision == "error";
-    if let Feedback::Accepted(execution) = &trace.feedback {
-        end = execution.start + execution.duration;
-        output["outcome"] = match execution.outcome {
-            Some(outcome) => json!(outcome),
-            None if execution.effects.is_empty() => json!("no_effects"),
-            None => json!("move_error"),
-        };
-        let mut attrs = vec![
-            attribute("type", "tool"),
-            attribute("input", decision),
-            attribute("output", &output),
-        ];
-        add_timings(&mut attrs, &execution.effects);
-        if execution.outcome.is_none() {
-            attrs.push(attribute("level", "ERROR"));
-            error = true;
+    match &trace.feedback {
+        Feedback::None => (),
+        Feedback::Closed(OfferExit::Dismissed) => output["dismissed"] = json!(true),
+        Feedback::Closed(OfferExit::TimedOut) => output["timed_out"] = json!(true),
+        Feedback::Closed(OfferExit::ContextChanged) => {
+            output["outcome"] = json!(Outcome::ContextChanged)
         }
-        children.push(span(3, "move-and-verify", execution.start, end, attrs));
-    } else if matches!(trace.feedback, Feedback::Dismissed) {
-        output["dismissed"] = json!(true);
+        Feedback::Executed(execution) => {
+            end = execution.start + execution.duration;
+            output["outcome"] = match execution.outcome {
+                Some(outcome) => json!(outcome),
+                None if execution.effects.is_empty() => json!("no_effects"),
+                None => json!("move_error"),
+            };
+            let mut attrs = vec![
+                attribute("type", "tool"),
+                attribute("input", decision),
+                attribute("output", &output),
+            ];
+            add_timings(&mut attrs, &execution.effects);
+            if execution.outcome.is_none() {
+                attrs.push(attribute("level", "ERROR"));
+                error = true;
+            }
+            children.push(span(3, "move-and-verify", execution.start, end, attrs));
+        }
     }
     let mut attrs = vec![
         attribute("type", "agent"),
