@@ -4,6 +4,7 @@ import { Badge, Button, MantineProvider, createTheme } from '@mantine/core';
 import { EventList } from './event-list';
 import { EventFilters } from './event-filters';
 import { EventDetails } from './event-details';
+import { RecordingControls } from './recording-controls';
 import { appName } from './observation';
 import { emptyFilters, useInspector } from './use-inspector';
 import './styles.css';
@@ -23,9 +24,13 @@ function Inspector() {
   return <>
     <a className="sr-only focus:not-sr-only" href="#inspector">Skip to event inspector</a>
     <main id="inspector" aria-label="Observation events" className="mx-auto min-h-screen max-w-450 px-4 pb-8 text-ink lg:px-9">
-      <div className="flex items-center justify-end gap-3 pt-4 pb-3">
-        {state.purchaseMode && <Badge variant="light" color="gray" size="sm" tt="none">Purchase mode</Badge>}
-        <StreamStatus connection={state.connection} paused={state.paused} failed={state.captureError !== null}/>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 pt-4 pb-3">
+        <RecordingControls recording={state.recording} available={state.recordingAvailable} purchaseMode={state.purchaseMode}
+          onRecord={state.startRecording} onStop={state.stopRecording} onDownload={state.downloadRecording}/>
+        <div className="flex flex-wrap items-center gap-3">
+          {state.purchaseMode && <Badge variant="light" color="gray" size="sm" tt="none">Purchase mode</Badge>}
+          <StreamStatus connection={state.connection} paused={state.paused} failed={state.captureError !== null}/>
+        </div>
       </div>
       <EventFilters filters={state.filters} apps={apps} kinds={kinds} onChange={state.setFilters}/>
       {state.connection === 'disconnected' && <div role="alert" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-1 text-xs text-red-800"><span>Stream disconnected. Buffered events are still available.</span><Button variant="subtle" size="xs" color="red" onClick={state.reconnect}>Reconnect</Button></div>}

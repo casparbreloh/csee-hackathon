@@ -185,6 +185,10 @@ impl RequestProfiles {
         Ok(Self(Arc::new(profiles)))
     }
 
+    pub(crate) fn replay_snapshot(&self) -> serde_json::Value {
+        serde_json::to_value(self.0.as_ref()).expect("serializable request profiles")
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn native_json(&self) -> String {
         serde_json::to_string(self.0.as_ref()).expect("serializable request profiles")

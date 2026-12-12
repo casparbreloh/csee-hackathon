@@ -9,7 +9,15 @@ use std::{
 
 use serde::Deserialize;
 
-use super::{HandoffWindow, PurchaseTrigger};
+use super::{HandoffWindow, PurchaseTrigger, ReplayContext};
+use crate::{capture::Observation, request_profiles::RequestProfiles};
+
+#[derive(Deserialize)]
+struct RecordingHeader {
+    #[serde(flatten)]
+    context: ReplayContext,
+    profiles: serde_json::Value,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,8 +69,35 @@ pub fn run(
     mut output: impl Write,
 ) -> Result<(), Box<dyn Error>> {
     let mut trigger = trigger_for(args)?;
-    for line in input.lines() {
-        let event = serde_json::from_str(&line?)?;
+    let mut has_context = false;
+    for (index, line) in input.lines().enumerate() {
+        let line = line?;
+        if index == 0
+            && let Ok(RecordingHeader {
+                context:
+                    ReplayContext::PurchaseReplayContext {
+                        schema_version,
+                        state,
+                    },
+                profiles,
+            }) = serde_json::from_str(&line)
+        {
+            if schema_version != 1 {
+                return Err("invalid purchase replay context".into());
+            }
+            trigger.profiles = RequestProfiles::from_json(&profiles.to_string())?;
+            trigger.state = state;
+            has_context = true;
+            continue;
+        }
+        let event: Observation = serde_json::from_str(&line)?;
+        if has_context
+            && (event.schema_version != 1
+                || (trigger.state.sequence != 0 && event.session_id != trigger.state.session_id)
+                || trigger.state.sequence.checked_add(1) != Some(event.sequence))
+        {
+            return Err("observation does not continue the recorded capture".into());
+        }
         if let Some(decision) = trigger.ingest(&event) {
             serde_json::to_writer(&mut output, &decision)?;
             output.write_all(b"\n")?;

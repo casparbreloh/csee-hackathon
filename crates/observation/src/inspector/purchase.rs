@@ -1,6 +1,6 @@
 use crate::{
     capture::Observation,
-    purchase_trigger::{PurchaseHoldReason, PurchaseOutcome, PurchaseTrigger},
+    purchase_trigger::{PurchaseHoldReason, PurchaseOutcome, PurchaseTrigger, ReplayContext},
     request_profiles::RequestProfiles,
 };
 
@@ -29,6 +29,14 @@ impl PurchaseDiagnostics {
             session_id: String::new(),
             last_hold: None,
         }
+    }
+
+    pub fn replay_context(&self) -> ReplayContext {
+        self.trigger.replay_context()
+    }
+
+    pub fn replay_profiles(&self) -> serde_json::Value {
+        self.trigger.replay_profiles()
     }
 
     pub fn ingest(&mut self, observation: &Observation) -> Option<PurchaseDiagnostic> {

@@ -200,6 +200,63 @@ test('purchase evidence clears filters hiding a buffered row but never links to 
   await inspector.shouldShowEvents(['fixture:2', 'fixture:1']);
 });
 
+test('a purchase recording downloads original rows and context independently of the timeline', async () => {
+  await inspector.open(true);
+  await inspector.shouldNotOfferDownload();
+  await inspector.preparePurchaseHandoff();
+
+  await inspector.startRecording();
+  await inspector.pause();
+  await inspector.searchFor('not present');
+  await inspector.clear();
+  await inspector.finishPurchaseHandoff();
+  await inspector.publishThroughEvent(257, 7);
+  await inspector.shouldShowPausedAndEmpty();
+  await inspector.shouldNotOfferDownload();
+  await inspector.stopRecording();
+  await inspector.publishEvent('fixture:258');
+
+  await inspector.shouldDownloadOnlyRecordedSelectionsWithContext();
+});
+
+test('a gap prevents downloading the partial recording', async () => {
+  await inspector.openWithEvents(['fixture:1']);
+  await inspector.startRecording();
+  await inspector.publishEvent('fixture:2');
+
+  await inspector.announceStreamGap();
+
+  await inspector.shouldMarkRecordingIncomplete('Events were missed.');
+});
+
+test('an unannounced sequence gap prevents downloading the partial recording', async () => {
+  await inspector.openWithEvents(['fixture:1']);
+  await inspector.startRecording();
+
+  await inspector.publishSelectionAfterMissingEvent();
+
+  await inspector.shouldMarkRecordingIncomplete('Events were missed.');
+});
+
+test('a recording that exceeds the byte limit cannot be downloaded', async () => {
+  await inspector.open();
+  await inspector.startRecording();
+
+  await inspector.publishOversizedFocusedText();
+
+  await inspector.shouldMarkRecordingIncomplete('Recording limit reached.');
+});
+
+test('a disconnect ends recording without offering an export', async () => {
+  await inspector.open();
+  await inspector.startRecording();
+  await inspector.publishEvent('fixture:1');
+
+  await inspector.disconnectStream();
+
+  await inspector.shouldMarkRecordingIncomplete('Stream disconnected.');
+});
+
 test('paused purchase diagnostics use the visible snapshot, including evidence later evicted from the live buffer', async () => {
   await inspector.open(true);
   await inspector.publishSelection('fixture:1');
