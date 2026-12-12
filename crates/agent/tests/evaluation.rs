@@ -258,23 +258,34 @@ fn score(batch: &[Value], name: &str) -> Option<f64> {
 
 #[tokio::test]
 async fn identity_scores_each_kind_and_its_quiet_twin_without_model_calls() {
-    let kinds = ["cells", "text", "file", "compound"];
+    let pairs = [
+        ("cells", "/current/facts/Damage"),
+        ("text", "/current/slots/0/target/fields/0/observed"),
+        ("file", "/current/slots/0/target/available"),
+        ("compound", "/current/values/Envelope code"),
+    ];
     let mut command = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"));
     command.arg("--routine");
-    for kind in kinds {
-        for decision in ["offer", "wait"] {
-            command.arg(format!("tests/fixtures/routines/{kind}-{decision}.json"));
-        }
+    for (kind, path) in pairs {
+        let [mut offer, wait] = ["offer", "wait"].map(|decision| {
+            let file = format!("tests/fixtures/routines/{kind}-{decision}.json");
+            command.arg(&file);
+            let mut case: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            case["context"].take()
+        });
+        *offer.pointer_mut(path).unwrap() = wait.pointer(path).unwrap().clone();
+        assert_eq!(offer, wait, "{kind} differs beyond {path}");
     }
-    let run = run(command, kinds.len() * 2, vec![]).await;
+    let run = run(command, pairs.len() * 2, vec![]).await;
     assert!(run.passed);
     assert!(run.inputs.is_empty());
     assert_eq!(run.summary["quiet_cases"], 4);
     assert_eq!(run.summary["accepted"], 0);
     assert_eq!(run.summary["latency_samples"], 0);
     for (i, batch) in run.scores.iter().enumerate() {
+        let (kind, _) = pairs[i / 2];
         assert_eq!(run.rows[i]["ordinal"], i + 1);
-        assert_eq!(run.rows[i]["target_kind"], kinds[i / 2]);
+        assert_eq!(run.rows[i]["target_kind"], kind);
         assert_eq!(
             batch
                 .iter()
@@ -289,10 +300,7 @@ async fn identity_scores_each_kind_and_its_quiet_twin_without_model_calls() {
         );
         assert_eq!(score(batch, "model_called"), Some(0.));
         assert_eq!(score(batch, "accepted"), None);
-        assert_eq!(
-            score(batch, &format!("decision_correct_{}", kinds[i / 2])),
-            Some(1.)
-        );
+        assert_eq!(score(batch, &format!("decision_correct_{kind}")), Some(1.));
         assert_eq!(score(batch, "wrong_offer"), (i % 2 == 0).then_some(0.));
         assert_eq!(
             score(batch, "unwanted_interruption"),
