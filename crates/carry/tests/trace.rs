@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     time::timeout,
 };
 
@@ -162,6 +162,34 @@ fn a_stale_context_is_terminal_and_records_only_the_failed_preflight() {
 
 type Connect = fn(&str, &str, &str) -> Result<Langfuse, &'static str>;
 
+async fn receive(listener: &TcpListener) -> (TcpStream, String, Value) {
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut reader = BufReader::new(socket);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert!(reader.read_line(&mut headers).await.unwrap() > 0);
+    }
+    let len = headers
+        .lines()
+        .find_map(|s| s.strip_prefix("content-length: "))
+        .unwrap();
+    let mut bytes = vec![0; len.parse().unwrap()];
+    reader.read_exact(&mut bytes).await.unwrap();
+    (
+        reader.into_inner(),
+        headers,
+        serde_json::from_slice(&bytes).unwrap(),
+    )
+}
+
+async fn respond(mut socket: TcpStream, status: u16, body: &str) {
+    let length = body.len();
+    let reply = format!(
+        "HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}"
+    );
+    socket.write_all(reply.as_bytes()).await.unwrap();
+}
+
 async fn exchange(
     trace: &Trace,
     connect: Connect,
@@ -173,33 +201,57 @@ async fn exchange(
     let collect = async move {
         let mut requests = vec![];
         for (status, body) in replies {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(socket);
-            let mut headers = String::new();
-            while !headers.ends_with("\r\n\r\n") {
-                assert!(reader.read_line(&mut headers).await.unwrap() > 0);
-            }
-            let len = headers
-                .lines()
-                .find_map(|s| s.strip_prefix("content-length: "))
-                .unwrap();
-            let mut bytes = vec![0; len.parse().unwrap()];
-            reader.read_exact(&mut bytes).await.unwrap();
-            requests.push((headers, serde_json::from_slice(&bytes).unwrap()));
-            let length = body.len();
-            let reply = format!(
-                "HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}"
-            );
-            reader
-                .into_inner()
-                .write_all(reply.as_bytes())
-                .await
-                .unwrap();
+            let (socket, headers, payload) = receive(&listener).await;
+            requests.push((headers, payload));
+            respond(socket, *status, body).await;
         }
         requests
     };
     let join = async { tokio::join!(client.export(trace), collect) };
     timeout(MS * 3000, join).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_delayed_score_cannot_block_observation_or_reorder_queued_traces() {
+    timeout(Duration::from_secs(4), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let submit = Langfuse::new(&base, "pk", "sk").unwrap().live().unwrap();
+        let mut first = offer(1);
+        first.displayed();
+        first.finish(Dismissed);
+        let id = first.id().to_owned();
+        submit(first).unwrap();
+        let payload =
+            |body: &Value| body["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["traceId"].clone();
+        let (trace, _, body) = receive(&listener).await;
+        assert_eq!(payload(&body), id);
+        respond(trace, 200, "{}").await;
+        let (score, _, body) = receive(&listener).await;
+        assert_eq!(body[0]["traceId"], id);
+        let queued = tokio::task::spawn_blocking(move || {
+            let mut ids = Vec::new();
+            for _ in 0..32 {
+                let t = Trace::new(Focus, Wait, 0, MS);
+                ids.push(t.id().to_owned());
+                submit(t).unwrap();
+            }
+            assert!(submit(offer(1)).is_err());
+            ids
+        });
+        let ids = timeout(Duration::from_secs(1), queued)
+            .await
+            .unwrap()
+            .unwrap();
+        respond(score, 202, "").await;
+        for id in ids {
+            let (trace, _, body) = receive(&listener).await;
+            assert_eq!(payload(&body), id);
+            respond(trace, 200, "{}").await;
+        }
+    })
+    .await
+    .unwrap()
 }
 
 fn attr<'a>(span: &'a Value, name: &str) -> &'a str {

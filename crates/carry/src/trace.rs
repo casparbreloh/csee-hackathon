@@ -249,6 +249,29 @@ pub struct Langfuse {
 }
 
 impl Langfuse {
+    pub fn live(self) -> Result<impl Fn(Trace) -> Result> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "Cannot start Langfuse export")?;
+        let (sender, queue) = std::sync::mpsc::sync_channel(32);
+        std::thread::Builder::new()
+            .name("langfuse".into())
+            .spawn(move || {
+                for trace in queue {
+                    if let Err(error) = runtime.block_on(self.export(&trace)) {
+                        eprintln!("{error}");
+                    }
+                }
+            })
+            .map_err(|_| "Cannot start Langfuse export")?;
+        Ok(move |trace| {
+            sender
+                .try_send(trace)
+                .map_err(|_| "Langfuse export unavailable, dropped one trace")
+        })
+    }
+
     pub fn from_env() -> Result<Self> {
         let settings = ["BASE_URL", "PUBLIC_KEY", "SECRET_KEY", "PROJECT_ID"].map(|key| {
             env::var_os(format!("LANGFUSE_{key}")).map(|v| v.into_string().unwrap_or_default())

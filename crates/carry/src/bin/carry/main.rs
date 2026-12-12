@@ -6,7 +6,7 @@ use carry::{
     memory::Memory,
     trace::{Langfuse, Trace},
 };
-use std::{sync::mpsc, time::Duration};
+use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
 
 const USAGE: &str = "carry --browser SESSION [--item LABEL --match LABEL...] [--memory FILE] [--infer LABEL] [--trace] [--langfuse]\ncarry --app NAME --item LABEL --match LABEL... [--memory FILE] [--infer LABEL] [--trace] [--langfuse]\ncarry --memory FILE --forget";
@@ -64,23 +64,6 @@ fn runtime() -> Result<Runtime, &'static str> {
         .map_err(|_| "Cannot start Carry")
 }
 
-fn delivery() -> Result<mpsc::SyncSender<Trace>, &'static str> {
-    let client = Langfuse::from_env()?;
-    let runtime = runtime()?;
-    let (sender, queue) = mpsc::sync_channel(32);
-    std::thread::Builder::new()
-        .name("langfuse".into())
-        .spawn(move || {
-            for trace in queue {
-                if let Err(error) = runtime.block_on(client.export(&trace)) {
-                    eprintln!("{error}");
-                }
-            }
-        })
-        .map_err(|_| "Cannot start Langfuse export")?;
-    Ok(sender)
-}
-
 async fn watch<S: Surface>(
     mut agent: Agent,
     surface: &mut S,
@@ -136,15 +119,18 @@ fn run() -> Result<(), &'static str> {
         if let Some(label) = &opts.infer {
             agent = agent.with_model(Model::from_env(label)?);
         }
-        let sender = opts.export.then(delivery).transpose()?;
+        let submit = opts
+            .export
+            .then(|| Langfuse::from_env()?.live())
+            .transpose()?;
         let report = move |trace: Trace| {
             if opts.trace {
                 println!("{}", trace.json())
             }
-            if let Some(sender) = &sender
-                && sender.try_send(trace).is_err()
+            if let Some(submit) = &submit
+                && let Err(error) = submit(trace)
             {
-                eprintln!("Langfuse export unavailable, dropped one trace")
+                eprintln!("{error}")
             }
         };
         Ok::<_, &'static str>((agent, report))
