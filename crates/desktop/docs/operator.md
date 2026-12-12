@@ -158,6 +158,24 @@ In the live loop, gpt-6-luna with effort `none` broke the structured output (see
 
 ## Live results
 
+### v2: marks, batches, adapter writes
+
+All runs were in the `carry-play-2` VM (macOS 26.6, 2560×1440 points), with fictional data, `gpt-6-luna` at low effort and no `--real-mouse`. Time runs from the first observation to the verified receipt; setup and the 2 s settle aren't included. Media and logs are in `target/e2e/operator-v2/` on the host.
+
+| Task | Verified | Actions | Model calls | Median total | Range | via | #44 baseline |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| P-104 Queue in Numbers | **5/5** | 1 | 1 | **3.2 s** | 2.3–5.4 s | 5 adapter | 6/6, 3–4 calls, 9.3 s |
+| Reminder in TextEdit | **5/5** | 1 (1–2) | 1 | **4.7 s** | 3.2–15.0 s | 5 mark (`ax set value`) | 5/5, 1–2 calls, 6.2 s |
+| R-502 Owner and Queue in *Carry Requests* (new) | **5/5** | 2 | 1 (1–2) | **6.0 s** | 4.2–7.5 s | 5 mark (raise window), 5 adapter | — |
+| P-104, writes off | 2/3 | 3 | 1 | 4.4 s | 4.3–56.7 s | pixel click, keys | — |
+| R-502, writes off | **3/3** | 3 | 2 | 8.2 s | 7.1–9.6 s | 9 mark (raise, 2 × `ax set value`) | — |
+
+- Medians per call: observe 0.06–0.45 s (window walk plus cropped capture), model 1.6–2.2 s. The 15.0 s TextEdit run was a single 13.5 s model call.
+- The real cursor never moved (`cursor_moved` false on every action), and no action used `hid`.
+- **Writes off, P-104 2/3:** in the failed run the runner left *Carry Requests* in front of Numbers. The model only had the form's marks, so it raised form windows, planned nothing twice, and stopped with `Mismatch`, claiming nothing. That run led to `{"open": "App"}`. With the same setup, writes off, the build with `open` verified 2/2 in 5.9 s and 7.6 s: `open Numbers`, then click, type and Return.
+- **Esc** during the first model call of the form task: 0 actions, "Stopped. Nothing claimed.", and both R-502 fields stayed empty.
+- In P-104 with writes on, the first build's prompt let the model click D6 before `write` (2 calls), or type through the GUI. Saying that a writable change needs no selection made it 5/5 single `write` batches.
+
 ### Merged build, #89 cursor
 
 These runs used the build after merging `main` through #96 (island) and #95, in the `carry-play` VM (macOS 26.6), with fictional data, `gpt-6-luna` at low effort and no `--real-mouse`. The real cursor was warped to (333, 777) before each run, and it was read after the run and before and after every step.
@@ -215,6 +233,9 @@ Screenshots of one successful run, exactly as the model saw them: [step 0](opera
 - Hands off isn't covered for every app. A background or non-frontmost window may ignore per-pid clicks, and apps that need the mouse to hover or drag will get a refusal unless `--real-mouse` is set. The refusal and `--real-mouse` paths were checked offline only, not live.
 - Typing via pid goes to the frontmost app, which is usually the app the model just clicked. A pid click may not activate a background app (not measured), so a model that clicks into a non-frontmost window and then types could type into the frontmost one. The read-back catches this.
 - The cursor animation adds about 0.2 s a step. It could overlap the settle.
-- No modifier keys, drag or scroll yet. Add them as new `Act` variants with tests first.
+- No modifier keys or drag yet. Scroll posts a per-pid wheel event at the element's centre and wasn't exercised live. Add new `Act` variants with tests first.
+- The mismatch budget resets after a clean batch, so a model that alternates a harmless action with an empty plan runs until the step limit or budget. In practice the step limit (20 actions) and the budget (120 s) bound it.
+- Marks cover the front window only. Other apps are reachable through `open`, other windows of the front app through their `AXWindow` marks.
+- Long runs could move to #97's background jobs: `Operator` only needs a `Screen + Hands` desk and a `Pilot`, so a warm-VM desk can drive the same loop.
 - Esc is polled every 10 ms through `CGEventSourceKeyState`. An in-flight model call isn't cancelled; the action it returns is dropped.
 - No Langfuse trace yet. `Trace` has no constructor without a decision, and adding one belongs to W0.
