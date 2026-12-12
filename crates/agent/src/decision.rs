@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use carry_observation::Activity;
+use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::{CodePointSetData, props::DefaultIgnorableCodePoint};
 use rig_core::{
     completion::{CompletionRequest, message::StopReason},
@@ -85,6 +86,8 @@ enum Choice {
     },
 }
 
+pub(crate) const NFC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfc();
+
 pub(crate) fn visible_chars(text: &str) -> impl Iterator<Item = char> {
     let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
     text.chars().filter(move |&c| {
@@ -94,7 +97,7 @@ pub(crate) fn visible_chars(text: &str) -> impl Iterator<Item = char> {
 
 fn valid_question(question: &str, options: &[String]) -> bool {
     let key = |text: &str| {
-        visible_chars(text)
+        NFC.normalize_iter(visible_chars(text))
             .collect::<String>()
             .split_whitespace()
             .collect::<Vec<_>>()

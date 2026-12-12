@@ -113,6 +113,7 @@ async fn malformed_questions_do_not_interrupt() {
         (question, vec!["Yes", " ", "No"]),
         (question, vec!["Yes", "\u{200d}\u{2060}\u{feff}"]),
         (question, vec!["Yes", "Yes"]),
+        (question, vec!["Café", "Cafe\u{301}"]),
         (question, vec!["Yes", "Ye\u{200b}s"]),
         (question, vec!["Yes", "\u{2800}"]),
         (question, vec!["Yes", "No", " Yes "]),
