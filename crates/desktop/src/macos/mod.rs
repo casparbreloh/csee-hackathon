@@ -8,8 +8,8 @@ use self::{
     suggestion::{Area, Card, Pick},
 };
 use carry_agent::{
-    Change, Context, Decision, Demonstration, OpenAI, Proposal, PurchaseDesk, Request, Trace,
-    model_name, openai_client,
+    Change, Context, Decision, DecisionError, Demonstration, Proposal, PurchaseDesk, Request,
+    Trace, model_name, openai_client,
 };
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
 trait Target: PurchaseDesk<Error = Box<dyn Error>> {
     fn change(&self, request: &Request, destination: &str) -> Change;
@@ -30,14 +30,14 @@ trait Target: PurchaseDesk<Error = Box<dyn Error>> {
     fn also(&self, destination: &str) -> String;
 }
 
-trait Demo: Target {
+trait Demo<E = Context>: Target {
     const APP: &'static str;
 
-    fn cell(&self) -> Result<Option<(Area, &'static str)>> {
+    fn cell(&self, _: &E) -> Result<Option<(Area, &'static str)>> {
         Ok(None)
     }
 
-    fn observe(&self) -> Result<Option<(NSPoint, Context)>>;
+    fn observe(&self) -> Result<Option<(NSPoint, E)>>;
 }
 
 fn observation(app: &str, item: &str, activity: impl Into<String>) -> Activity {
@@ -109,21 +109,32 @@ pub(super) async fn run() -> Result<()> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
-    if let Mode::Preview(proposal) = &mode {
-        suggestion::preview(proposal, mtm);
-        return Ok(());
-    }
-    if let Mode::ProbeD6 = mode {
-        return probe_d6(mtm);
-    }
-    let client = openai_client()?;
     match mode {
-        Mode::Numbers { card } => run_demo(Numbers::open()?, vec![], card, client, mtm).await,
-        Mode::Both { card } => {
-            let finder: Box<dyn Target> = Box::new(Finder::alongside()?);
-            run_demo(Numbers::open()?, vec![finder], card, client, mtm).await
+        Mode::Preview(proposal) => {
+            suggestion::preview(&proposal, mtm);
+            Ok(())
         }
-        _ => run_demo(Finder::open()?, vec![], true, client, mtm).await,
+        Mode::ProbeD6 => probe_d6(mtm),
+        Mode::Numbers { card } | Mode::Both { card } => {
+            let mut more: Vec<Box<dyn Target>> = vec![];
+            if matches!(mode, Mode::Both { .. }) {
+                more.push(Box::new(Finder::alongside()?));
+            }
+            run_demo(Numbers::open()?, more, card, mtm, async |sheet| {
+                let (decision, trace) = numbers::decide(sheet)?;
+                Some((Ok(decision), trace))
+            })
+            .await
+        }
+        Mode::Finder => {
+            let client = openai_client()?;
+            run_demo(Finder::open()?, vec![], true, mtm, async |context| {
+                let model = model_name();
+                println!("Checking selection with {model}");
+                Some(Trace::decide(&client, &model, context).await)
+            })
+            .await
+        }
     }
 }
 
@@ -153,12 +164,12 @@ fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
     Ok(())
 }
 
-async fn run_demo<D: Demo>(
+async fn run_demo<E: Eq, D: Demo<E>>(
     mut desk: D,
     mut more: Vec<Box<dyn Target>>,
     card_only: bool,
-    client: OpenAI,
     mtm: MainThreadMarker,
+    decide: impl AsyncFnOnce(&E) -> Option<(Result<Decision, DecisionError>, Trace)>,
 ) -> Result<()> {
     let start = Instant::now();
     let (_, context) = loop {
@@ -170,9 +181,9 @@ async fn run_demo<D: Demo>(
         }
         thread::sleep(Duration::from_millis(300));
     };
-    let model = model_name();
-    println!("Checking selection with {model}");
-    let (decision, mut trace) = Trace::decide(&client, &model, &context).await;
+    let Some((decision, mut trace)) = decide(&context).await else {
+        return Ok(());
+    };
     let result = decision.map_err(Into::into).and_then(|decision| {
         present(
             &mut desk, &mut more, card_only, &context, decision, &mut trace, mtm,
@@ -184,11 +195,11 @@ async fn run_demo<D: Demo>(
     result
 }
 
-fn present<D: Demo>(
+fn present<E: Eq, D: Demo<E>>(
     desk: &mut D,
     more: &mut [Box<dyn Target>],
     card_only: bool,
-    context: &Context,
+    context: &E,
     decision: Decision,
     trace: &mut Trace,
     mtm: MainThreadMarker,
@@ -221,13 +232,12 @@ fn present<D: Demo>(
         }
         Decision::Offer(offer) => offer,
     };
-    let cell = if card_only { None } else { desk.cell()? };
+    let cell = if card_only { None } else { desk.cell(context)? };
     let Some(mut anchor) = refresh()? else {
         return Ok(());
     };
     let mut plan = offer.plan();
     let (request, destination) = (offer.request(), offer.destination());
-    plan.runs = context.runs_to(destination);
     plan.changes = std::iter::once(desk.change(request, destination))
         .chain(
             more.iter()
@@ -261,11 +271,7 @@ fn present<D: Demo>(
         trace.dismiss();
         return Ok(());
     }
-    let mut ready = desk.ready()?;
-    for target in more.iter() {
-        ready = ready && target.ready()?;
-    }
-    if !ready {
+    if refresh()?.is_none() {
         let cancelled = Card::receipt("Something changed. Nothing was done.", false);
         suggestion::show(anchor, &cancelled, 2.5, mtm);
         return Ok(());
