@@ -305,13 +305,16 @@ impl Speech for Apple {
             self.hex.as_ref(),
             &path,
             || tick(0.01),
-            |path| self.recognize(path),
+            |path, miss| {
+                if let Some(miss) = miss {
+                    println!("Talk: {miss} · Apple on-device answers");
+                }
+                self.recognize(path)
+            },
         )
         .map(|heard| {
-            match (heard.by, &heard.missed) {
-                (By::Hex, _) => println!("Talk: heard by Hex"),
-                (By::Apple, Some(miss)) => println!("Talk: {miss} · Apple on-device answers"),
-                (By::Apple, None) => {}
+            if heard.by == By::Hex {
+                println!("Talk: heard by Hex");
             }
             heard.text
         });

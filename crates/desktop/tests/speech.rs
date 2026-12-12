@@ -41,8 +41,8 @@ fn recording(dir: &Path) -> PathBuf {
     file
 }
 
-fn apple(said: &str) -> impl FnOnce(&Path) -> Result<Option<String>, String> + '_ {
-    move |file| {
+fn apple(said: &str) -> impl FnOnce(&Path, Option<&Miss>) -> Result<Option<String>, String> + '_ {
+    move |file, _| {
         assert!(file.exists(), "Apple gets the same recording");
         Ok(Some(said.to_owned()))
     }
@@ -135,7 +135,7 @@ fn hex_transcribes_the_recording_as_json_with_nothing_else() {
         Some(&hex),
         &file,
         || ticks += 1,
-        |_| -> Result<_, String> { panic!("Apple is not asked when Hex hears") },
+        |_, _| -> Result<_, String> { panic!("Apple is not asked when Hex hears") },
     )
     .unwrap();
     assert_eq!(heard.text.as_deref(), Some("Set Queue to Vendor review"));
@@ -173,7 +173,22 @@ fn every_hex_miss_falls_back_to_apple_for_the_same_recording() {
     ];
     for (name, script, missed) in cases {
         let hex = Hex::find([fake(dir.path(), name, script)]).unwrap();
-        let heard = recognize(Some(&hex), &file, || {}, apple("Set Queue to Purchasing")).unwrap();
+        let mut told = None;
+        let heard = recognize(
+            Some(&hex),
+            &file,
+            || {},
+            |file, miss| {
+                told = miss.cloned();
+                apple("Set Queue to Purchasing")(file, miss)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            told.as_ref(),
+            Some(&missed),
+            "Apple is told why before it listens: {name}"
+        );
         assert_eq!(
             heard.text.as_deref(),
             Some("Set Queue to Purchasing"),
@@ -233,7 +248,15 @@ fn without_hex_apple_answers_and_its_errors_stay_errors() {
     let heard = recognize(None, &file, || {}, apple("Set Queue to Vendor review")).unwrap();
     assert_eq!(heard.by, By::Apple);
     assert_eq!(heard.missed, None);
-    let failed = recognize(None, &file, || {}, |_| Err("Speech failed".to_owned()));
+    let failed = recognize(
+        None,
+        &file,
+        || {},
+        |_, miss| {
+            assert_eq!(miss, None);
+            Err("Speech failed".to_owned())
+        },
+    );
     assert_eq!(failed.err().as_deref(), Some("Speech failed"));
 }
 

@@ -221,7 +221,7 @@ pub fn recognize<E>(
     hex: Option<&Hex>,
     file: &Path,
     tick: impl FnMut(),
-    apple: impl FnOnce(&Path) -> Result<Option<String>, E>,
+    apple: impl FnOnce(&Path, Option<&Miss>) -> Result<Option<String>, E>,
 ) -> Result<Heard, E> {
     let missed = match hex.map(|hex| hex.transcribe(file, tick)) {
         Some(Ok(text)) => {
@@ -235,7 +235,7 @@ pub fn recognize<E>(
         None => None,
     };
     Ok(Heard {
-        text: apple(file)?,
+        text: apple(file, missed.as_ref())?,
         by: By::Apple,
         missed,
     })
