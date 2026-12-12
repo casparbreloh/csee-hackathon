@@ -10,21 +10,28 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, Bool},
+    sel,
 };
 use objc2_app_kit::{
     NSAffineTransformNSAppKitAdditions, NSAttributedStringNSExtendedStringDrawing,
     NSAttributedStringNSStringDrawing, NSBezierPath, NSColor, NSFont, NSFontAttributeName,
     NSForegroundColorAttributeName, NSGraphicsContext, NSLineBreakMode, NSLineCapStyle,
     NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSResponder, NSStringDrawingOptions,
-    NSView,
+    NSView, NSWindow,
 };
-use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
-use std::cell::RefCell;
+use objc2_foundation::{
+    NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSTimer,
+};
+use std::{
+    cell::{Cell, RefCell},
+    time::Instant,
+};
 
 const LINK: &str = "Open Settings →";
 const CLEAR: &str = "clear";
 const DRAW: &str = "✎ draw";
 const ROOM: f64 = 10_000.;
+const FRAME: f64 = 1. / 60.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Scene {
@@ -33,6 +40,19 @@ pub(crate) struct Scene {
     pub(crate) accent: u32,
     pub(crate) draws: bool,
     pub(crate) phase: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tween {
+    from: NSRect,
+    to: NSRect,
+    start: Instant,
+}
+
+#[derive(Default)]
+pub(crate) struct Held {
+    scene: RefCell<Option<Scene>>,
+    tween: Cell<Option<Tween>>,
 }
 
 #[derive(Clone, Debug)]
@@ -45,7 +65,7 @@ define_class!(
     #[unsafe(super(NSView, NSResponder, objc2::runtime::NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CarryNotchView"]
-    #[ivars = RefCell<Option<Scene>>]
+    #[ivars = Held]
     pub(crate) struct NotchView;
 
     impl NotchView {
@@ -56,8 +76,15 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            if let Some(scene) = self.ivars().borrow().as_ref() {
+            if let Some(scene) = self.ivars().scene.borrow().as_ref() {
                 paint(scene, self.bounds().size);
+            }
+        }
+
+        #[unsafe(method(step:))]
+        fn step(&self, timer: &NSTimer) {
+            if self.advance() {
+                timer.invalidate();
             }
         }
     }
@@ -65,7 +92,7 @@ define_class!(
 
 impl NotchView {
     pub(crate) fn new(frame: NSRect, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(RefCell::new(None));
+        let this = Self::alloc(mtm).set_ivars(Held::default());
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         view.setAutoresizingMask(
             objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
@@ -75,12 +102,69 @@ impl NotchView {
     }
 
     pub(crate) fn show(&self, scene: Scene) {
-        *self.ivars().borrow_mut() = Some(scene);
+        *self.ivars().scene.borrow_mut() = Some(scene);
         self.setNeedsDisplay(true);
     }
 
+    pub(crate) fn morph(
+        &self,
+        window: &NSWindow,
+        to: NSRect,
+        animate: bool,
+    ) -> Option<Retained<NSTimer>> {
+        let from = window.frame();
+        if !animate || from == to {
+            self.ivars().tween.set(None);
+            window.setFrame_display(to, true);
+            return None;
+        }
+        self.ivars().tween.set(Some(Tween {
+            from,
+            to,
+            start: Instant::now(),
+        }));
+        Some(unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                FRAME,
+                self,
+                sel!(step:),
+                None,
+                true,
+            )
+        })
+    }
+
+    fn advance(&self) -> bool {
+        let Some(tween) = self.ivars().tween.get() else {
+            return true;
+        };
+        let Some(window) = self.window() else {
+            return true;
+        };
+        let t = (tween.start.elapsed().as_secs_f64() * 1000. / notch::MORPH_MS as f64).min(1.);
+        let eased = 1. - (1. - t).powi(3);
+        let mix = |a: f64, b: f64| a + (b - a) * eased;
+        window.setFrame_display(
+            NSRect::new(
+                NSPoint::new(
+                    mix(tween.from.origin.x, tween.to.origin.x),
+                    mix(tween.from.origin.y, tween.to.origin.y),
+                ),
+                NSSize::new(
+                    mix(tween.from.size.width, tween.to.size.width),
+                    mix(tween.from.size.height, tween.to.size.height),
+                ),
+            ),
+            true,
+        );
+        if t >= 1. {
+            self.ivars().tween.set(None);
+        }
+        t >= 1.
+    }
+
     pub(crate) fn pulse(&self, phase: f64, listened: Option<u64>) {
-        let mut held = self.ivars().borrow_mut();
+        let mut held = self.ivars().scene.borrow_mut();
         let Some(scene) = held.as_mut() else {
             return;
         };

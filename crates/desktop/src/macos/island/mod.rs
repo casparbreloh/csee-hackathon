@@ -24,16 +24,15 @@ use objc2::{
     runtime::{AnyObject, Bool, NSObjectProtocol},
 };
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSApplication, NSBackingStoreType, NSColor,
-    NSEvent, NSEventMask, NSEventType, NSFont, NSForegroundColorAttributeName, NSPanel,
-    NSResponder, NSRunningApplication, NSScreen, NSStatusBar, NSStatusWindowLevel, NSTextField,
-    NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSFont,
+    NSForegroundColorAttributeName, NSPanel, NSResponder, NSRunningApplication, NSScreen,
+    NSStatusBar, NSStatusWindowLevel, NSTextField, NSWindow, NSWindowCollectionBehavior,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSAttributedString, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRange, NSRect,
-    NSSize, NSString, NSURL,
+    NSSize, NSString, NSTimer, NSURL,
 };
-use objc2_quartz_core::{CAMediaTimingFunction, kCAMediaTimingFunctionEaseOut};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -104,6 +103,7 @@ pub(crate) struct Panel {
     shown: Option<Shown>,
     spots: Vec<Spot>,
     docked: bool,
+    timer: Option<Retained<NSTimer>>,
     front: Option<Retained<NSRunningApplication>>,
     began: Instant,
     listening: Option<Instant>,
@@ -165,20 +165,6 @@ fn inside(point: NSPoint, frame: &NSRect) -> bool {
         && point.y <= frame.origin.y + frame.size.height
 }
 
-fn morph(panel: &NSWindow, frame: NSRect, animate: bool) {
-    if !animate {
-        panel.setFrame_display(frame, true);
-        return;
-    }
-    NSAnimationContext::beginGrouping();
-    let context = NSAnimationContext::currentContext();
-    context.setDuration(notch::MORPH_MS as f64 / 1000.);
-    let ease = CAMediaTimingFunction::functionWithName(unsafe { kCAMediaTimingFunctionEaseOut });
-    context.setTimingFunction(Some(&ease));
-    panel.animator().setFrame_display(frame, true);
-    NSAnimationContext::endGrouping();
-}
-
 pub(crate) fn field(mtm: MainThreadMarker) -> Retained<NSTextField> {
     let field = NSTextField::textFieldWithString(&NSString::new(), mtm);
     field.setBezeled(false);
@@ -232,6 +218,7 @@ impl Panel {
             shown: None,
             spots: Vec::new(),
             docked: false,
+            timer: None,
             front: None,
             began: Instant::now(),
             listening: None,
@@ -298,7 +285,10 @@ impl Panel {
         self.view.show(scene);
         let at = layout.frame;
         let animate = before.is_some() && !reduced();
-        morph(&self.panel, flipped(at, mtm), animate);
+        if let Some(timer) = self.timer.take() {
+            timer.invalidate();
+        }
+        self.timer = self.view.morph(&self.panel, flipped(at, mtm), animate);
         self.panel.orderFrontRegardless();
         if shown.chat && !was_chat {
             self.focus_chat();
