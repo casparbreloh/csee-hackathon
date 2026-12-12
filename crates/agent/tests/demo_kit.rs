@@ -344,6 +344,17 @@ fn the_demo_config_loads_with_one_workflow() {
 }
 
 #[test]
+fn the_combined_shell_loads_both_workflows_without_global_field_capture() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e/demo/live/combined.json");
+    let config = LiveConfig::load(&path).unwrap();
+    assert_eq!(
+        config.workflow_ids(),
+        ["demo-purchase", "inventory-recount"]
+    );
+    assert!(!config.learns());
+}
+
+#[test]
 fn the_sample_has_forty_completed_requests_eight_per_branch_and_eight_open() {
     let open = open();
     assert_eq!(open.len(), 8);
