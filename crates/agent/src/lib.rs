@@ -5,13 +5,15 @@ mod execute;
 mod langfuse;
 mod matching;
 mod plan;
+mod routine_case;
 mod trace;
 
-pub use binding::{Preview, Routine};
+pub use binding::{Preview, Routine, RoutineKind};
 pub use credentials::{openai_client, project_openai_config};
 pub use execute::Applied;
 pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};
+pub use routine_case::RoutineCase;
 use trace::Usage;
 pub use trace::{DecisionTrace, OfferExit, Trace};
 

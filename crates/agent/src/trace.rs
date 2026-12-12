@@ -26,6 +26,12 @@ pub struct Trace {
 
 pub struct DecisionTrace(Trace);
 
+impl From<Trace> for DecisionTrace {
+    fn from(trace: Trace) -> Self {
+        Self(trace)
+    }
+}
+
 impl std::ops::Deref for DecisionTrace {
     type Target = Trace;
 

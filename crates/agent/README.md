@@ -64,6 +64,22 @@ Each JSON line gives the case, expected and actual decisions, outcome, decision 
 
 A perfect run has eight correct decisions and **three verified moves out of five simulated accepts**. The two remaining cases check that Carry withholds success. Ask is scored by decision kind. Review the wording separately. Scripted responses test the evaluator and cannot establish model accuracy.
 
+## Replay typed routines
+
+Pass one or more JSON files in replay order. Identity matching needs no OpenAI credentials. Add `--live` after `--routine` to match descriptions. That sends all current and example `facts` to the model when a call is needed, so use only fictional categorical descriptions there. Configured Langfuse export applies in either mode.
+
+```sh
+cargo run --locked -p carry-agent --bin carry-evaluate -- --routine crates/agent/tests/fixtures/routine.json
+```
+
+Each [fixture](tests/fixtures/routine.json) contains a `context` (`Routine`) and an `expected` proposal. Include only prior examples, fictional permissions and the snapshot at decision time. Use `{"kind":"wait"}` or an offer with at least one change. For offers, an optional top-level `source_id` names the expected example and must be visible under the same rules as a demonstration ID.
+
+The evaluator parses every file with `RoutineCase::from_json` before replay. It reads both the fixture and the proposal as named objects directly from JSON bytes so duplicate fields fail. Use string tags and nonempty lists for each demonstration’s changes, cell columns, values and text fields.
+
+An offer must match every app and target in order, including `before`, `guessed` and the citation if supplied. Wording and other plan metadata are ignored. Replay never accepts a preview or touches the desktop.
+
+Use the one-based `ordinal` to locate a fixture. The input’s supported targets determine `target_kind` for offers and quiet cases alike. A single target produces a `decision_correct_cells`, `decision_correct_text` or `decision_correct_file` score. Several targets produce `decision_correct_compound`. No targets means only global scores apply. Every evaluation records `model_called` and elapsed `decision_ms`, including local and failed decisions. The latency mean still covers successful model responses only.
+
 ## Langfuse
 
 Set `LANGFUSE_BASE_URL` to your project’s HTTPS origin, plus `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the process environment. Omit all three to disable export. Only loopback endpoints allow plain HTTP. Keep keys out of fixture files.
