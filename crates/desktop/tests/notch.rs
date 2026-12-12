@@ -83,7 +83,7 @@ fn hovering_opens_both_ears_evenly_around_the_camera() {
     let mut island = Island::new(true);
     island.hover(true);
     let (face, at) = shape(&island, &notched());
-    assert_eq!(face.left, Some(Mark::Glyph(Glyph::Cursor)));
+    assert_eq!(face.left, None);
     assert_eq!(face.right, Some(Mark::Words("⌥ talk · tap to chat".into())));
     assert!(at.ear > EAR + 100., "{at:?}");
     assert_eq!(at.frame.width, 188. + 2. * at.ear);
@@ -150,7 +150,7 @@ fn thinking_stays_in_the_ears() {
     let mut island = Island::new(true);
     island.heard("set these to Vendor review");
     let (face, at) = shape(&island, &notched());
-    assert_eq!(face.left, Some(Mark::Glyph(Glyph::Cursor)));
+    assert_eq!(face.left, None);
     assert_eq!(face.right, Some(Mark::Glyph(Glyph::Dots)));
     assert_eq!(at.frame.height, 38.);
 }
@@ -345,7 +345,7 @@ fn without_a_notch_the_ears_join_into_one_row() {
     island.hover(true);
     let (_, at) = shape(&island, &flat());
     assert!(at.joined());
-    assert_eq!(at.frame.width, 34. + 7. * 20. + 20.);
+    assert_eq!(at.frame.width, 7. * 20. + 20.);
     assert_eq!(centre(&at), 512.);
 }
 
