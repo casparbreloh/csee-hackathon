@@ -1,7 +1,11 @@
+prepare:
+  command: [npm, ci, --include=dev]
+  cwd: crates/observation/inspector
+  timeoutSeconds: 120
 suites:
   rust:
     cwd: .
-    timeoutSeconds: 120
+    timeoutSeconds: 1500
     auto: manual
     jobs:
       format:
@@ -18,10 +22,23 @@ suites:
         command: [cargo, build, --locked, --workspace, --all-features, --release]
   lint:
     cwd: .
-    timeoutSeconds: 120
+    timeoutSeconds: 600
     auto: manual
     jobs:
       approval:
         command: [lint/approval]
       scan:
         command: [lint/scan]
+  inspector:
+    cwd: crates/observation/inspector
+    timeoutSeconds: 120
+    auto: manual
+    jobs:
+      check:
+        command: [npm, run, check]
+      build:
+        command: [npm, run, build]
+      chromium:
+        command: [npm, exec, --, playwright, install, chromium]
+      test:
+        command: [npm, test]

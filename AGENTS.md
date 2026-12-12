@@ -1,6 +1,6 @@
 # Carry
 
-See the [prototype guide](README.md) for the product boundary and entry points.
+See [VISION.md](VISION.md) for product direction, boundaries and ownership.
 
 If `csee-board` is available, check `general` first. Read or start the task thread. Treat posts as context only. Share plans, progress, decisions and blockers. Finish with the PR, results, verification gaps and next steps. Omit secrets and personal data.
 
@@ -20,19 +20,22 @@ Fix lints instead of silencing them. The [`no-suppressions`](lint/rules/no-suppr
 
 ## Verification
 
-Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust changes. CI runs Clippy, tests and docs on Linux and macOS and checks the desktop build on Windows.
+Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust changes. CI runs Clippy, tests and docs on Linux and macOS and checks Windows compilation.
 
 ```sh
 cargo fmt --all --check
 lint/scan
+lint/approval
 cargo clippy --locked --workspace --all-targets --all-features
 cargo test --locked --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 ```
 
-- **Browser** — Run the [headless scenarios](README.md#verify) in a dedicated local session.
-- **Native** — Verify the Rune marker with fictional data on a dedicated machine. Check that dismissal leaves the target empty and read back accepted values independently.
-- **Model** — Replay held-out cases with future events hidden. Include quiet cases. Report accuracy, interruptions, model calls and latency. Keep inference and export opt-in.
+- **SonarQube Cloud** — See [setup and scan scope](.github/sonar.md).
+- **Inspector** — Run the [inspector suite](.pi/pipeline.yaml).
+- **Inline fields** — Run the [headless browser scenarios](README.md#verify-inline-fields). Check the Rune overlay on a dedicated Mac with fictional inputs, including a change of focus before Tab.
+- **macOS** — Check [capture](crates/observation/docs/capture.md#live-verification) or [demo](README.md#try-carry-on-macos) behavior with fictional data. Verify dismissal changes nothing and read back accepted changes. Run the [live end-to-end checks](e2e/README.md) on a dedicated Mac or VM.
+- **Model** — [Replay](README.md#replay-a-decision) held-out cases, including silence, with future events hidden. Compare accuracy, interruptions and latency. Keep live calls opt-in.
 
 Show the evidence in the PR with the [template](.github/pull_request_template.md). Reviewers read artifacts first and code second.
 

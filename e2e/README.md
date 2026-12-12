@@ -1,0 +1,171 @@
+# Live end-to-end checks
+
+These scripts drive the real `carry-desktop` app with real mouse and key events, record the screen, and verify the result. They read Numbers and the filesystem directly, so the result does not depend on Carry's own report.
+
+## Prerequisites
+
+- macOS with Numbers (Creator Studio). The scripts address it as `application id "com.apple.Numbers"` because a Mac may have two Numbers apps.
+- Your terminal app has **Accessibility** access to send clicks and keys and **Screen Recording** access for `screencapture`. Allow Automation access for Numbers, Finder and System Events when macOS asks.
+- Numbers opens new documents at **125% zoom** in a default-size window. The C6 click uses a fixed offset (`+533,+470`) from the window origin.
+- `OPENAI_API_KEY` in your shell or in the repo's `.env`. Shell values take precedence. The scripts never print the key.
+- Xcode command line tools (`swiftc`) and the Rust toolchain.
+- **Keep your hands off the mouse and keyboard during a run.** Each run closes all open Numbers documents without saving, and closes Finder windows whose names contain `Carry-`, `Intake` or `Vendor review`. Prefer a dedicated macOS VM or a separate desktop session.
+
+On a VM, grant the permissions above once to the terminal app inside the guest. Then run the scripts from that terminal, not over SSH, which usually lacks these permissions.
+
+## Run
+
+```sh
+e2e/p104.sh tab   # accept: D6 and Finder both change
+e2e/p104.sh esc   # dismiss: nothing changes
+```
+
+Generic adapter scenarios run `carry-desktop --offer` on fixtures in `crates/desktop/tests/fixtures`:
+
+```sh
+e2e/file.sh tab|esc|stale take    # Finder: Take-23.wav, Imports → Voices
+e2e/file.sh tab|esc|stale lease   # Finder: Lease 14 Elm St.pdf, Inbox/Contracts → Signed/2026
+e2e/file.sh suggest take          # Finder: the take move offered by a routine through --suggest
+e2e/stock.sh tab|esc|stale        # Numbers: three cells in SKU-0417 of "Stock count"
+```
+
+`file.sh` creates a fresh root under `$TMPDIR`, selects the file in Finder and passes the root as `CARRY_FILE_ROOT`. `stale` edits the file or cell after the offer appears and before Tab. The scenario then expects `Something changed. Nothing was done.` and no write.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `E2E_BIN` | `target/debug/carry-desktop`, built with `cargo build --locked -p carry-desktop` if missing | Binary to test. Rebuild yourself after changes. |
+| `E2E_DISPLAY` | Display containing the Numbers window, otherwise 1 | `screencapture -D` index. Setting it also starts the recording before launch. |
+| `E2E_RECORD_SECONDS` | `60` | Recording length cap |
+
+Each run writes `target/e2e/<scenario>-<mode>-<timestamp>/` with `results.txt`, `carry.log`, `recording.mov`, and screenshots (`ghost`, `result`, `after`, `failure`, each with a `-window` crop). The script exits with a non-zero status if any check fails. Every wait has a time limit.
+
+## Measure native Rust coverage
+
+On a dedicated Mac or VM, install `cargo-llvm-cov` (the [CI workflow](../.github/workflows/ci.yml) pins the version) and `llvm-tools-preview`. From the repository root with the default Cargo target directory:
+
+```sh
+(
+    set -e
+    cargo llvm-cov --locked --workspace --lcov --output-path target/workspace.lcov
+    export CARGO_TARGET_DIR="$PWD/target/llvm-cov-target"
+    coverage_env=$(cargo llvm-cov show-env --sh)
+    eval "$coverage_env"
+    export E2E_BIN="$CARGO_TARGET_DIR/debug/carry-desktop"
+    e2e/island.sh
+    e2e/live-loop.sh
+    cargo llvm-cov report --lcov --output-path target/workspace-and-live.lcov
+)
+```
+
+Compare the `crates/desktop/src/macos/` records in the two reports. Both scenarios must pass and quit cleanly to contribute complete profiles. The combined report is local and covers Rust only; it is not the [Sonar CI artifact](../.github/sonar.md).
+
+## What `p104` proves
+
+`PASS`/`FAIL` lines are checks. `INFO` lines report latency and do not count as checks.
+
+| Check | Proves |
+| --- | --- |
+| sheet created | Carry created the Numbers sample and printed `Select C6` within 30 s |
+| file starts in Intake | `P-104.txt` exists in Intake and not in Vendor review |
+| Numbers window found | System Events reports window bounds, which set the click target and display |
+| click selected C6 | A real click selected C6, confirmed by Numbers. The script tries up to 3 clicks. |
+| ghost offered | Carry decided to offer and drew the D6 ghost within 60 s |
+| ghost changes nothing by itself | While the ghost is visible, D6 is still empty and the file has not moved |
+| Tab applied both changes *(tab)* | Carry reported a Finder result within 30 s of Tab |
+| Numbers is in front for the result *(tab)* | Numbers, not Finder, is frontmost when the result shows |
+| result title *(tab)* | Carry printed `Both changes verified` |
+| Carry reports Numbers/Finder verified *(tab)* | Carry's own read-back succeeded for each app |
+| app exited cleanly | `carry-desktop` exited with status 0 within 10 s |
+| rows 2-5 untouched | The four examples are unchanged |
+| read back: D6 = Vendor review *(tab)* | Numbers itself shows the accepted value |
+| read back: file moved, content intact *(tab)* | The file exists only in Vendor review and still contains its fictional content |
+| read back: D6 still empty, file still in Intake *(esc)* | Dismissal changed nothing |
+| Carry applied nothing *(esc)* | Carry printed no per-app result |
+
+## What `shell` proves
+
+`e2e/shell.sh` starts `carry-desktop --shell` once with a table scenario (`numbers-orders.json`) and a text scenario (`textedit-reminder.json`), then runs every step against that one process. It opens the menu with a real click on the status item and finds menu items through System Events.
+
+| Step | Proves |
+| --- | --- |
+| status item | The item is in the menu bar and its description reads `Carry: watching` |
+| table offer, then Tab | Ghost cells appear for a new Orders sheet. Tab writes O-311, and the read-back matches. The shell keeps running. |
+| Recent | The menu lists `Verified in Numbers · just now`. Its submenu shows the receipt line `✓ Numbers · …`. The Cursor colour submenu is captured as a screenshot. |
+| text offer, then Esc | Without a restart, a new TextEdit document gets ghost text. Esc leaves it empty. |
+| Carry active off, trigger, on | While inactive, switching apps offers nothing. Turning it on brings the offer back, and Tab writes the reminder. |
+| reset, then Esc | A fresh Orders sheet is offered again. Esc changes no rows. Only the two accepted offers wrote. |
+| Pause for 1 hour | The menu reads `Paused · resumes in 60 min`. Resume shows the dismissed offer again, and Esc dismisses it. |
+| Permissions | The window lists every permission with its state |
+| Quit | **Quit Carry** exits with status 0 |
+
+Screenshots are cropped to the status item, the menu, the Recent and Cursor colour submenus and the Permissions window (`*-crop.png`).
+
+## What `live-loop` proves
+
+`e2e/live-loop.sh` starts `carry-desktop --shell --live crates/desktop/live/purchase.json` with live capture. It opens a fictional `Carry Observation Requests.csv` in Numbers (table renamed to `Purchase requests`) and a `Carry Observation Intake` folder with `P-104.txt` to `P-106.txt` under a fresh `CARRY_FILE_ROOT`. Selections are made with AppleScript. Nothing clicks the target cell, and the scenario never focuses an app on Carry's behalf. It needs the capture helper at the path baked into the binary.
+
+| Step | Proves |
+| --- | --- |
+| prefix | Finder `P-106.txt`, then Numbers `P-104`: no trigger, no offer |
+| Numbers → Finder, then Tab | Numbers `P-104`, then Finder `P-104.txt` triggers in Finder. No offer while Finder is in front (`Progress: Offer waits for Numbers`). When Numbers is in front again, the offer sets the queue and moves the file. Tab verifies both, and the read-back shows `Vendor review` and the file in `Vendor review`. The same item is not offered again. |
+| Finder → Numbers, then Esc | Finder `P-105.txt`, then Numbers `P-105`: the queue offer appears in Numbers. Esc writes nothing. |
+| Carry active off, on | While inactive, the same handoff for `P-106` gives no trigger and no offer. Turned on, it triggers and offers again, and Esc writes nothing. Only the accepted offer wrote. |
+
+## What `learn` proves
+
+`e2e/learn.sh` starts `carry-desktop --shell --live crates/desktop/live/learn.json`. That runs the two purchase workflows and learning from repeated edits in one shell, with no workflow or template for any case below. Edits are typed with real key events (`input type`, `return`, `tab`, `key 8 cmd`). Numbers cells and Finder files are selected with AppleScript, and form fields with real clicks. A Numbers selection is read back and retried up to three times, because AppleScript sometimes doesn't apply it. The data is fictional: a new `Workshop` table, a `Returns` table, the fictional form app [`requests.swift`](requests.swift) (built into `target/e2e/Carry Requests.app`, bundle `com.example.carry-requests`) with three request windows, and `Scan-01.pdf` to `Scan-05.pdf` in `Inbox` under a fresh `CARRY_FILE_ROOT`.
+
+| Step | Proves |
+| --- | --- |
+| Numbers | Status typed as `Triaged` on T-201, then T-202, each committed with Return. One example offers nothing. Return moves to T-203, and its Status is offered as a ghost. The user moves to the ghost's cell, and Tab writes it. The read-back shows T-203 `Triaged` and T-204 untouched. |
+| Own write | Selecting an example row commits the cell Carry wrote. The log reports it as Carry's own write, not an example. No offer follows, and the history stays at 2. |
+| Esc | Selecting T-205 offers it. Esc writes nothing. |
+| Disagreement | `Refund` on X-11 and `Exchange` on X-12, then X-13: Carry stays quiet and writes nothing. |
+| Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. Tab through both writes them, and System Events reads them back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
+| Finder | Scan-01 and Scan-02 moved from Inbox to Filed with ⌘C and ⌥⌘V. Selecting Scan-03 offers the move. Tab moves it, and the read-back shows Scan-04 still in Inbox. Carry's own move is not an example, with no new offer. Only the three accepted offers wrote. |
+
+## What `suggest` proves
+
+`e2e/suggest.sh <kind>-<mode>` runs `carry-desktop --suggest` on a fictional routine for each of two kinds: `cells` is an Orders sheet in Numbers ([routine-numbers.json](../crates/agent/tests/fixtures/routine-numbers.json)), and `text` is an empty TextEdit document ([routine-textedit.json](../crates/agent/tests/fixtures/routine-textedit.json)). The routine is copied into the run folder so the scenario can change it.
+
+| Mode | Proves |
+| --- | --- |
+| `cells-tab`, `text-tab` | The ghost and marker appear and change nothing by themselves. Tab writes the change, Carry reports it verified, and the read-back from Numbers or TextEdit matches |
+| `cells-esc`, `text-esc` | Esc dismisses the marker. The app is unchanged and no step ran |
+| `cells-stale`, `text-stale` | The routine file changes after the marker appears. Tab reports `Something changed. Nothing was done.` The app is unchanged and no step ran |
+| `cells-edited` | O-311's Status changes in Numbers after the marker appears, while the routine stays the same. The adapter's precheck reports `ContextChanged`, and the user's value remains |
+
+## What `talk` proves
+
+`e2e/talk.sh grammar|model` starts the live shell and drives [Talk to Carry](../crates/desktop/docs/talk.md) with real key events: `input hold ropt|tab SECONDS`. Speech comes from `say -o` through `CARRY_SPEECH_FILE`. With `E2E_SPEECH=transcript`, a text file goes through `CARRY_SPEECH_TRANSCRIPT` and skips the recognizer. `model` sets `CARRY_TALK_MODEL=1`.
+
+| Step | Proves |
+| --- | --- |
+| Do | Hold right ⌥ with P-107 to P-109's Queue cells selected and say "Set these to vendor review": three ghosts appear and nothing is written. Tab verifies all three, and the read-back shows `Vendor review`. |
+| Esc | The same for two rows, then Esc writes nothing |
+| Unclear | A sentence that isn't a request: no offer and nothing written |
+| Correct | The Numbers → Finder workflow suggests `Vendor review` and a file move for P-106. Hold Tab and say "No, purchasing": both ghosts change to `Purchasing`. Tab verifies both, and the read-back shows the cell and the file in Purchasing. |
+
+Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`, `correct-after`. The log reports `talk · release → ghost` latency.
+
+## Add a scenario
+
+1. Create `e2e/<name>.sh`, source `lib.sh`, and call `e2e_start "<name>-<mode>"`.
+2. Clean up the state from earlier runs, for example with `numbers_close_all` and `finder_close_matching`. Then call `app_start <flags>`.
+3. Use `wait_for '<log regex>' <seconds>` before each step. Act with `numbers_select`, `click`, and `press tab|esc`, and capture screenshots with `shot <name>`.
+4. Record each result as `<command>; check "<name>" $? "<detail>"`. Add `|| finish` when later steps cannot run.
+5. Read back outcomes with `numbers_cell`, `numbers_range`, and file tests. Do not rely only on Carry's log.
+6. End with `app_finish` and `finish`. Use fictional data only.
+
+## What `island` proves
+
+`e2e/island.sh` starts the live shell with `purchase.json` and drives the [Carry island](../crates/desktop/docs/island.md) with real key and mouse events: `input hold ropt 0.06` taps right ⌥, `input type` and `return` chat, and `input drag X,Y …` draws. Speech goes through `CARRY_SPEECH_TRANSCRIPT`. The data is the fictional purchase table P-100 to P-110. Island screenshots are cropped to the island's logged frame.
+
+| Step | Proves |
+| --- | --- |
+| placement | The compact island reads `Carry · watching`, centred top under the menu bar (no notch in the VM) |
+| (a) Carry active | Off: `Carry · paused`, and a Finder → Numbers handoff gives no trigger and no offer. A tap still opens the chat without taking the front app. On: the handoff offers again, on the marker only. Esc writes nothing. |
+| (b) chat | P-104 to P-106's Queue selected, "set these to Vendor review": the island answers `Set 3 rows to Vendor review`, three ghosts appear, Numbers stays in front and nothing is written. Tab verifies all three, the island shows done and collapses, and the read-back matches. |
+| (c) question | Supplier to Queue selected for two rows, "set these to Hold": the island asks `Which column gets Hold?`. Key 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |
+| (d) draw | Draw mode maps the table. A dragged ring around P-108 to P-110's Queue marks three cells. "set these to Vendor review" turns the marks into the focus and shows three ghosts. Esc writes nothing. |
+| (e) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows `Didn't catch that`. Esc in the chat sends nothing. Only the accepted chat wrote. |

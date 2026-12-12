@@ -1,0 +1,24 @@
+{
+  "expected": {
+    "kind": "offer",
+    "action": {"branch": "route", "item": "SKU-0417", "destination": "C-12"},
+    "reason": "Aisle C items are counted into C bins, like SKU-0398",
+    "runs": 3,
+    "changes": [
+      {
+        "app": "Numbers",
+        "summary": "Record the count for SKU-0417",
+        "target": {
+          "kind": "cells",
+          "table": "Stock count",
+          "row": "SKU-0417",
+          "values": [
+            {"column": "bin", "value": "C-12", "before": ""},
+            {"column": "Counted by", "value": "Rio", "before": "", "guessed": true},
+            {"column": "Status", "value": "Counted", "before": "Pending"}
+          ]
+        }
+      }
+    ]
+  }
+}

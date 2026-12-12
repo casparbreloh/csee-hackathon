@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 
 build = subprocess.check_output([
-    "cargo", "build", "--locked", "--no-default-features", "--lib", "--bin", "eval",
+    "cargo", "build", "--locked", "-p", "carry", "--no-default-features", "--lib", "--bin", "eval",
     "--message-format=json-render-diagnostics",
 ])
 deps = set()

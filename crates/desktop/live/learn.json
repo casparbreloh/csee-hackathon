@@ -1,0 +1,14 @@
+{
+  "profiles": "../../observation/profiles/purchase.v1.json",
+  "learn": true,
+  "workflows": [
+    {
+      "workflow": "../../observation/workflows/numbers-finder.json",
+      "routine": "../../observation/workflows/numbers-finder.routine.json"
+    },
+    {
+      "workflow": "../../observation/workflows/finder-numbers.json",
+      "routine": "../../observation/workflows/finder-numbers.routine.json"
+    }
+  ]
+}

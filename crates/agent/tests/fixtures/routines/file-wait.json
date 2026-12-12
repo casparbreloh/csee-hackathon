@@ -1,0 +1,26 @@
+{
+  "context": {
+    "examples": [
+      {
+        "item":"Take-05", "facts":{"Recording":"Room tone"},
+        "changes":[{"app":"Soundbox","summary":"File room tone","target":{
+          "kind":"file","name":"Take-05.wav","from":"Imports","to":"Ambience"
+        }}]
+      },
+      {
+        "item":"Take-08", "facts":{"Recording":"Interview"},
+        "changes":[{"app":"Soundbox","summary":"File interview","target":{
+          "kind":"file","name":"Take-08.wav","from":"Imports","to":"Voices"
+        }}]
+      }
+    ],
+    "current": {
+      "item":"Take-23", "session":"Audio ingest", "focused":"clip", "complete":true,
+      "facts":{"Recording":"Interview"},
+      "slots":[{"item":"Take-23","handle":"clip","app":"Soundbox","target":{
+        "kind":"file","name":"Take-23.wav","from":"Imports","available":["Ambience"]
+      }}]
+    }
+  },
+  "expected":{"kind":"wait"}
+}

@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "workflow_id": "purchase-routing",
+  "rollout_id": "P-104",
+  "provenance": "synthetic",
+  "recording": null,
+  "viewport": {
+    "width": 1200,
+    "height": 750
+  },
+  "operator_feedback": "An active alternative is not approval to switch vendors. Ask vendor review.",
+  "expected_receipt": "P-104 \u2192 Vendor review",
+  "events": [
+    {
+      "t_ms": 500,
+      "node_id": "budget",
+      "target": "Check budget",
+      "type": "click",
+      "x": 142,
+      "y": 254
+    },
+    {
+      "t_ms": 1400,
+      "node_id": "vendor",
+      "target": "Inspect vendors",
+      "type": "click",
+      "x": 372,
+      "y": 254
+    },
+    {
+      "t_ms": 2300,
+      "node_id": "route",
+      "target": "Operator confirms route",
+      "type": "observe"
+    },
+    {
+      "t_ms": 3200,
+      "node_id": "route",
+      "target": "Vendor review",
+      "type": "click",
+      "x": 372,
+      "y": 454
+    },
+    {
+      "t_ms": 4100,
+      "node_id": "verify",
+      "target": "Read receipt",
+      "type": "observe"
+    }
+  ]
+}

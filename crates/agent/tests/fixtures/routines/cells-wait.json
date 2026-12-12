@@ -1,0 +1,27 @@
+{
+  "context": {
+    "examples": [
+      {
+        "item":"Book-14", "facts":{"Damage":"Missing pages"},
+        "changes":[{"app":"Stacks","summary":"Send for replacement","target":{
+          "kind":"cells","table":"Returns","row":"Book-14","values":[{"column":"Queue","value":"Replacement"}]
+        }}]
+      },
+      {
+        "item":"Book-26", "facts":{"Damage":"Split spine"},
+        "changes":[{"app":"Stacks","summary":"Send for repair","target":{
+          "kind":"cells","table":"Returns","row":"Book-26","values":[{"column":"Queue","value":"Repair"}]
+        }}]
+      }
+    ],
+    "current": {
+      "item":"Book-38", "session":"Returns desk", "focused":"record", "complete":true,
+      "facts":{"Damage":"Ink stains"},
+      "slots":[{"item":"Book-38","handle":"record","app":"Stacks","target":{
+        "kind":"cells","table":"Returns","row":"Book-38",
+        "columns":[{"label":"Queue","observed":"Triage","replace":"Triage","rule":{"fixed":["Repair","Replacement"]}}]
+      }}]
+    }
+  },
+  "expected":{"kind":"wait"}
+}

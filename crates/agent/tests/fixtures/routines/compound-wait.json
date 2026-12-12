@@ -1,0 +1,42 @@
+{
+  "context": {
+    "examples": [
+      {
+        "item":"Print-40", "facts":{"Delivery":"Pickup"}, "values":{"Envelope code":"GF72"},
+        "changes":[
+          {"app":"Lab","summary":"Assign bin","target":{
+            "kind":"cells","table":"Prints","row":"Print-40","values":[{"column":"Bin","value":"Counter"}]
+          }},
+          {"app":"Labels","summary":"Fill envelope code","target":{
+            "kind":"text","fields":[{"label":"Code","value":"GF72"}]
+          }}
+        ]
+      },
+      {
+        "item":"Print-51", "facts":{"Delivery":"Post"}, "values":{"Envelope code":"DX35"},
+        "changes":[
+          {"app":"Lab","summary":"Assign bin","target":{
+            "kind":"cells","table":"Prints","row":"Print-51","values":[{"column":"Bin","value":"Mailroom"}]
+          }},
+          {"app":"Labels","summary":"Fill envelope code","target":{
+            "kind":"text","fields":[{"label":"Code","value":"DX35"}]
+          }}
+        ]
+      }
+    ],
+    "current": {
+      "item":"Print-67", "session":"Photo lab", "focused":"job", "complete":true,
+      "facts":{"Delivery":"Pickup"}, "values":{"Envelope code":""},
+      "slots":[
+        {"item":"Print-67","handle":"job","app":"Lab","target":{
+          "kind":"cells","table":"Prints","row":"Print-67",
+          "columns":[{"label":"Bin","observed":"","rule":{"fixed":["Mailroom","Counter"]}}]
+        }},
+        {"item":"Print-67","handle":"label","app":"Labels","target":{
+          "kind":"text","focus":"Code","fields":[{"label":"Code","observed":"","rule":{"current":"Envelope code"}}]
+        }}
+      ]
+    }
+  },
+  "expected":{"kind":"wait"}
+}
