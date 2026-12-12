@@ -1,3 +1,6 @@
+use carry_agent::OfferExit;
+use std::time::Duration;
+
 pub const CURSOR: f64 = 18.;
 pub const TIP: (f64, f64) = (5. / 24., 4.4 / 24.);
 pub const SINGLE_LINE: f64 = 36.;
@@ -134,6 +137,49 @@ pub fn place(spot: Spot, area: Rect, end: f64, screen: Rect) -> Placed {
         x: placed.x.max(screen.x),
         y: placed.y.min(screen.bottom() - placed.size).max(screen.y),
         ..placed
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Primary,
+    All,
+    Dismissed,
+    TimedOut,
+    Interrupted,
+}
+
+pub struct Keys<F> {
+    retire: F,
+    response: Option<Pick>,
+}
+
+impl<F: FnMut() -> Option<OfferExit>> Keys<F> {
+    pub fn new(retire: F) -> Self {
+        Self {
+            retire,
+            response: None,
+        }
+    }
+
+    pub fn poll(&mut self, elapsed: Duration) -> Option<Pick> {
+        if self.response.is_none() {
+            self.response = match (self.retire)() {
+                Some(OfferExit::TimedOut) => Some(Pick::TimedOut),
+                Some(_) => Some(Pick::Interrupted),
+                None if elapsed >= Duration::from_secs(15) => Some(Pick::TimedOut),
+                None => None,
+            };
+        }
+        self.response
+    }
+
+    pub fn intercept(&mut self, pick: Pick, elapsed: Duration) -> bool {
+        if self.poll(elapsed).is_some() {
+            return false;
+        }
+        self.response = Some(pick);
+        matches!(pick, Pick::Primary | Pick::All)
     }
 }
 

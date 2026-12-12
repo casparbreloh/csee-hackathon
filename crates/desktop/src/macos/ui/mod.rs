@@ -12,11 +12,4 @@ pub(crate) use self::{
     preview::{anchored, anchored_at, preview, suggest},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Pick {
-    Primary,
-    All,
-    Dismissed,
-    TimedOut,
-    Interrupted,
-}
+pub(crate) use carry_desktop::marker::Pick;

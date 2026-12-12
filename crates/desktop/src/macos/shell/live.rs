@@ -10,7 +10,7 @@ use super::{
 };
 use carry_agent::{
     Adapter, Change, OfferExit, Receipt, Target,
-    live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Offered},
+    live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
     table::Sheet,
     text::{Form, Slot},
 };
@@ -20,7 +20,7 @@ use carry_desktop::{
     shell::{Wake, progress},
 };
 use carry_observation::{
-    changes::{ChangeConfig, Edit},
+    changes::{ChangeConfig, Edit, Presence},
     live_source::{LiveSource, SourceStatus},
 };
 use objc2::MainThreadMarker;
@@ -57,7 +57,8 @@ impl Native {
                         .collect(),
                 )
             }
-            _ => locate(change),
+            Target::Cells { .. } => None,
+            _ => Some(locate(change).unwrap_or_default()),
         }
     }
 }
@@ -126,6 +127,7 @@ fn listed(root: PathBuf, app: &str, folder: &str) -> Result<Vec<String>> {
 
 pub(super) struct Live {
     source: LiveSource,
+    deferred: Vec<Presence>,
     coordinator: Coordinator,
     desk: Native,
     prepared: bool,
@@ -160,6 +162,7 @@ pub(super) fn open(config: &str) -> Result<Live> {
     });
     Ok(Live {
         source: LiveSource::capture(watch, false)?,
+        deferred: Vec::new(),
         coordinator,
         desk: Native {
             root,
@@ -169,6 +172,27 @@ pub(super) fn open(config: &str) -> Result<Live> {
         },
         prepared: false,
     })
+}
+
+fn triggers(source: &LiveSource, coordinator: &mut Coordinator) {
+    while let Some(trigger) = source.try_recv() {
+        let workflow = trigger.candidate.workflow_id.clone();
+        let began = Instant::now();
+        let kept = coordinator.observe(trigger);
+        wake::took("observe", began.elapsed());
+        if kept {
+            println!("Trigger: {workflow}");
+        }
+    }
+}
+
+fn sync(source: &LiveSource, deferred: &mut Vec<Presence>, coordinator: &mut Coordinator) -> u64 {
+    triggers(source, coordinator);
+    while let Some(presence) = source.try_recv_presence() {
+        coordinator.check_presence(&presence);
+        deferred.push(presence);
+    }
+    now_ms()
 }
 
 fn kind(edit: &Edit) -> &'static str {
@@ -181,15 +205,7 @@ fn kind(edit: &Edit) -> &'static str {
 
 impl Live {
     fn drain(&mut self) {
-        while let Some(trigger) = self.source.try_recv() {
-            let workflow = trigger.candidate.workflow_id.clone();
-            let began = Instant::now();
-            let kept = self.coordinator.observe(trigger);
-            wake::took("observe", began.elapsed());
-            if kept {
-                println!("Trigger: {workflow}");
-            }
-        }
+        triggers(&self.source, &mut self.coordinator);
         while let Some(change) = self.source.try_recv_change() {
             let (app, kind) = (&change.app.name, kind(&change.change));
             match self.coordinator.notice(&change) {
@@ -203,7 +219,11 @@ impl Live {
                 Noticed::Rejected => println!("Learn: skipped a {kind} edit in {app}"),
             }
         }
-        while let Some(presence) = self.source.try_recv_presence() {
+        for presence in self
+            .deferred
+            .drain(..)
+            .chain(std::iter::from_fn(|| self.source.try_recv_presence()))
+        {
             self.desk.stage = "arrive";
             let began = Instant::now();
             let landed = self.coordinator.arrive(&presence, &mut self.desk);
@@ -224,13 +244,13 @@ fn declined(title: &str) -> Receipt {
 }
 
 impl Watch for Live {
-    type Due = Offered;
+    type Due = Staged;
 
     fn every(&self) -> Duration {
         SAFETY
     }
 
-    async fn due(&mut self) -> Result<Option<Offered>> {
+    async fn due(&mut self) -> Result<Option<Staged>> {
         if let SourceStatus::Failed(reason) = self.source.status() {
             return Err(format!("Capture stopped: {reason}").into());
         }
@@ -246,10 +266,13 @@ impl Watch for Live {
         wake::took("decide", began.elapsed());
         self.drain();
         self.desk.stage = "fresh";
-        let offered = wake::timed("settle", || {
-            self.coordinator.settle(decided, &mut self.desk, now_ms())
+        let staged = wake::timed("settle", || {
+            self.coordinator
+                .settle(decided, &mut self.desk, |coordinator| {
+                    sync(&self.source, &mut self.deferred, coordinator)
+                })
         });
-        if offered.is_none() {
+        if staged.is_none() {
             if self.coordinator.prepared() {
                 if !self.prepared {
                     wake::mark("prepared · waits for its app");
@@ -259,11 +282,12 @@ impl Watch for Live {
             }
         }
         self.prepared = self.coordinator.prepared();
-        Ok(offered)
+        Ok(staged)
     }
 
     fn rearm(&mut self) {
         self.source.resume();
+        self.deferred.clear();
         while self.source.try_recv().is_some() {}
         while self.source.try_recv_change().is_some() {}
         while self.source.try_recv_presence().is_some() {}
@@ -272,6 +296,7 @@ impl Watch for Live {
 
     fn pause(&mut self) {
         self.source.pause();
+        self.deferred.clear();
         self.coordinator.interrupt();
         self.coordinator.forget();
     }
@@ -280,15 +305,26 @@ impl Watch for Live {
         progress(&self.source.progress(), self.coordinator.waiting())
     }
 
-    async fn offer(&mut self, offered: Offered, mtm: MainThreadMarker) -> Result<Option<Settled>> {
-        let Some(app) = bundle(offered.app()) else {
+    async fn offer(&mut self, candidate: Staged, mtm: MainThreadMarker) -> Result<Option<Settled>> {
+        let first = &candidate.changes()[0];
+        let Some(app) = bundle(&first.app) else {
             println!("Carry stays quiet");
-            self.coordinator.end(offered, OfferExit::ContextChanged);
             return Ok(None);
         };
-        let first = offered.changes()[0].clone();
-        let areas = wake::timed("locate", || self.desk.locate(&first)).unwrap_or_default();
-        let mut shown = staged(&first, &areas, mtm);
+        let Some(areas) = wake::timed("locate", || self.desk.locate(first)) else {
+            println!("Carry stays quiet");
+            return Ok(None);
+        };
+        let Some(offered) = self
+            .coordinator
+            .present(candidate, &mut self.desk, |coordinator| {
+                sync(&self.source, &mut self.deferred, coordinator)
+            })
+        else {
+            return Ok(None);
+        };
+        let first = &offered.changes()[0];
+        let mut shown = staged(first, &areas, mtm);
         for row in items(offered.changes(), |_| true).unwrap_or_default() {
             println!("Offer · {row}");
         }
@@ -298,16 +334,24 @@ impl Watch for Live {
         println!("Offer shown: {} changes", offered.changes().len());
         wake::mark("offer drawn");
         let summary = format!("{} · {}", first.app, first.summary);
-        let (settled, trace) = match shown.hold(&app, false, mtm)? {
+        let pick = shown.hold_while(&app, false, mtm, || {
+            self.coordinator.retirement(&offered, |coordinator| {
+                sync(&self.source, &mut self.deferred, coordinator)
+            })
+        })?;
+        let (settled, trace) = match pick {
             Pick::Primary => {
                 self.drain();
                 self.desk.stage = "tab";
                 let built = |change: &Change| {
                     adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
                 };
-                let (result, trace) =
-                    self.coordinator
-                        .accept(offered, &mut self.desk, now_ms(), built);
+                let (result, trace) = self.coordinator.accept(
+                    offered,
+                    &mut self.desk,
+                    |coordinator| sync(&self.source, &mut self.deferred, coordinator),
+                    built,
+                );
                 let receipt = match result {
                     Ok(done) => {
                         for (change, result) in done.changes.iter().zip(&done.applied) {
@@ -341,10 +385,7 @@ impl Watch for Live {
             Pick::Interrupted | Pick::All => {
                 println!("Interrupted");
                 shown.close();
-                (
-                    None,
-                    self.coordinator.end(offered, OfferExit::ContextChanged),
-                )
+                (None, self.coordinator.end(offered, OfferExit::Superseded))
             }
         };
         if let Err(error) = trace.export_if_configured().await {

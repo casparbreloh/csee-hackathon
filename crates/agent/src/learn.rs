@@ -1,13 +1,12 @@
 use crate::{
     Cell, Field, Routine, Target,
-    live::{Desk, position},
+    live::{Desk, position, revision},
     text::same_label,
 };
 use carry_observation::changes::{ChangeEvent, Edit};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque, hash_map::DefaultHasher},
-    hash::{Hash, Hasher},
+    collections::{BTreeMap, VecDeque},
     path::Path,
 };
 
@@ -453,12 +452,6 @@ impl History {
     }
 }
 
-fn revision(bytes: &[u8]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
-}
-
 fn shared_fact(kind: &str) -> Value {
     json!({ FACT: kind })
 }
@@ -535,7 +528,7 @@ impl Learned {
     }
 
     pub fn routine<D: Desk>(&self, item: &ItemKey, session: &str, desk: &mut D) -> Option<Routine> {
-        Routine::from_json(&self.build(item.as_str(), session, desk)?.0).ok()
+        Some(self.build(item.as_str(), session, desk)?.0)
     }
 
     pub(crate) fn build<D: Desk>(
@@ -543,7 +536,7 @@ impl Learned {
         item: &str,
         session: &str,
         desk: &mut D,
-    ) -> Option<(Vec<u8>, u64)> {
+    ) -> Option<(Routine, u64)> {
         let Built {
             examples,
             values,
@@ -562,10 +555,8 @@ impl Learned {
                 "slots": [{"item": item, "handle": "slot-0", "app": self.app, "target": target}],
             },
         });
-        let bytes = serde_json::to_vec(&routine).ok()?;
-        Routine::from_json(&bytes).ok()?;
-        let revision = revision(&bytes);
-        Some((bytes, revision))
+        let revision = revision(&routine);
+        Some((serde_json::from_value(routine).ok()?, revision))
     }
 
     fn change(&self, summary: &str, target: Value) -> Value {

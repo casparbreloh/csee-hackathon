@@ -84,6 +84,7 @@ enum Step {
     },
     Decide {
         decision: DecisionStep,
+        #[serde(deserialize_with = "carry_model::json::unique_fields")]
         paths: BTreeMap<String, Path>,
     },
     MatchItemId,

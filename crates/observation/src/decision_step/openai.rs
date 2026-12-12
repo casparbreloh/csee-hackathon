@@ -1,5 +1,4 @@
-use carry_model::{OpenAI, completed_openai_text, openai};
-use rig_core::completion::CompletionRequest;
+use carry_model::{OpenAI, Output, openai, respond};
 
 use super::{DecisionProvider, DecisionRequest, ProviderReply, ProviderUnavailable};
 
@@ -25,17 +24,17 @@ impl DecisionProvider for OpenAiDecisionProvider {
     fn decide<'a>(&'a self, request: &'a DecisionRequest) -> ProviderReply<'a> {
         Box::pin(async {
             let input = serde_json::to_string(request).map_err(|_| ProviderUnavailable)?;
-            let response = self
-                .client
-                .completion(&self.model)
-                .call(
-                    CompletionRequest::new(input)
-                        .preamble(INSTRUCTIONS)
-                        .max_tokens(512),
-                )
-                .await
-                .map_err(|_| ProviderUnavailable)?;
-            completed_openai_text(&response).ok_or(ProviderUnavailable)
+            respond(
+                &self.client,
+                &self.model,
+                INSTRUCTIONS,
+                input,
+                Output::Text { max_tokens: 512 },
+            )
+            .await
+            .map_err(|_| ProviderUnavailable)?
+            .text
+            .ok_or(ProviderUnavailable)
         })
     }
 }

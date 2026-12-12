@@ -25,6 +25,12 @@ pub trait Board {
     fn window(&mut self) -> Result<Option<Rect>, Self::Error>;
 }
 
+#[derive(Debug)]
+pub enum LocateError<E> {
+    Read(E),
+    Changed,
+}
+
 #[derive(Default)]
 pub struct Locator {
     kept: Option<(String, Snapshot)>,
@@ -51,11 +57,12 @@ impl Locator {
         &mut self,
         board: &mut B,
         change: &Change,
-    ) -> Result<Vec<Option<Rect>>, B::Error> {
+    ) -> Result<Vec<Option<Rect>>, LocateError<B::Error>> {
         let Target::Cells { table, .. } = &change.target else {
             return Ok(Vec::new());
         };
-        if let Some((_, snapshot)) = self.kept.take().filter(|(read, _)| read == table)
+        let fresh = self.kept.take().filter(|(read, _)| read == table);
+        if let Some((_, snapshot)) = &fresh
             && let Some(window) = &snapshot.window
             && let Some((seen, origin)) = self
                 .origins
@@ -63,9 +70,14 @@ impl Locator {
             && seen == window
             && board.window().ok().flatten().as_ref() == Some(window)
         {
-            return Ok(cells(&snapshot, Some(*origin), change));
+            return Ok(cells(snapshot, Some(*origin), change));
         }
-        let snapshot = board.survey(table)?;
+        let snapshot = board.survey(table).map_err(LocateError::Read)?;
+        if let Some((_, prior)) = fresh
+            && (snapshot.document != prior.document || snapshot.grid != prior.grid)
+        {
+            return Err(LocateError::Changed);
+        }
         self.remember(table, &snapshot);
         Ok(cells(&snapshot, snapshot.origin, change))
     }
