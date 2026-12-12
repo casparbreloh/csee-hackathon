@@ -178,6 +178,15 @@ click_island() {
     click $((x + w / 2)) $((y + h / 2))
 }
 
+click_notch() {
+    local x y w h
+    read -r x y w h <<< "$(grep '^Island frame: ' "$LOG" | tail -1 | sed 's/^Island frame: //')"
+    click $((x + w / 2)) $((y + 10))
+}
+
+last_state() { tail -n +$((MARK + 1)) "$LOG" | grep -E '^Island: ' | tail -1; }
+stays_open() { ! tail -n +$((MARK + 1)) "$LOG" | grep -q -E '^Island: (watching|paused|hover|collapsed)$'; }
+
 say_in_chat() {
     nap 0.3
     "$E2E_INPUT" type "$1"
@@ -187,7 +196,7 @@ say_in_chat() {
 
 turns() { grep '^Chat turns: ' "$LOG" | tail -1 | sed 's/^Chat turns: //'; }
 
-# (a) the menu item opens the chat; a greeting gets a reply and writes nothing
+# (a) the menu item opens the chat; a greeting gets a reply as a chat turn and writes nothing
 WRITES=$(writes)
 select_range A1
 mark
@@ -197,28 +206,38 @@ check "menu: Chat with Carry… opens the chat" $? "$(grep -E '^(Chat|Island:)' 
 island_shot chat-empty
 mark
 say_in_chat "can you hear me"
-wait_next '^Island: reply$' 10
-check "chat: can you hear me gets a reply" $? "$(grep -E '^(Chat|Talk|Island:)' "$LOG" | tail -3 | paste -sd ';' -)"
-[ "$(turns)" = "you · reply" ]
-check "chat: the history holds a You turn and a Carry turn" $? "$(turns)"
+wait_next '^Chat turns: you$' 5
+check "chat: Enter adds the You turn at once" $? "$(turns)"
+wait_next '^Chat turns: you · reply$' 10
+check "chat: can you hear me gets a reply as a chat turn" $? "$(grep -E '^(Chat|Talk|Island:)' "$LOG" | tail -3 | paste -sd ';' -)"
+stays_open
+check "chat: the chat stays open after send" $? "$(last_state)"
 island_shot reply
 [ "$(frontmost_bundle)" = "$NUMBERS_ID" ]
-check "chat: focus is back in Numbers after Enter" $? "$(frontmost_bundle)"
+check "chat: Numbers stays the front app while the chat has focus" $? "$(frontmost_bundle)"
 
-# (b) a click on the island opens the chat; help gets a usage reply
+# (b) a click on the notch row toggles the chat; help gets a usage reply that does not collapse
+mark
+click_notch
+wait_next '^Island: (watching|paused|hover)$' 5
+check "click: a click on the open notch closes the chat" $? "$(last_state)"
 mark
 click_island
 wait_next '^Island: chat$' 5
 check "click: a click on the island opens the chat" $?
 mark
 say_in_chat "help"
-wait_next '^Island: reply$' 10
-[ "$(turns)" = "you · reply · you · reply" ]
+wait_next '^Chat turns: you · reply · you · reply$' 10
 check "chat: help adds a second reply" $? "$(turns)"
-wait_next '^Island: collapsed$' 6
-check "a reply collapses after a few seconds" $?
+nap 5
+stays_open
+check "an open chat does not auto-collapse after a reply" $? "$(last_state)"
+mark
+press esc
+wait_next '^Island: (watching|paused|hover)$' 5
+check "Esc closes the chat" $?
 
-# (c) a request in the chat: answer, Tab, done, then the whole history
+# (c) a request in the chat: answer, Tab, done, all as chat turns
 select_range D5:D7
 mark
 tap
@@ -226,45 +245,42 @@ wait_next '^Island: chat$' 5
 say_in_chat "set these to Vendor review"
 wait_next '^Offer shown: 3 changes' 15
 check "chat: the request offers three changes" $? "$(grep -E '^(Chat|Talk|Offer shown|Carry)' "$LOG" | tail -3 | paste -sd ';' -)" || finish
-wait_next '^Island: answer · Set 3 rows to Vendor review$' 5
+wait_next '^Chat turns: .*answer$' 5
 check "chat: the answer is a Carry turn" $? "$(turns)"
 island_shot answer
 mark
 press tab
 wait_next '^All 3 changes verified$' 20
 check "Tab applies all three" $? "$(grep -E 'verified|Something|Couldn' "$LOG" | tail -1)"
-wait_next '^Island: done · ✓ ' 5
-[ "$(turns)" = "reply · you · reply · you · answer · done" ]
+wait_next '^Chat turns: reply · you · reply · you · answer · done$' 5
 check "done is a Carry turn and the history keeps the last six" $? "$(turns)"
+stays_open
+check "the chat stays open after Tab" $? "$(last_state)"
 [ "$(queue 5)" = "Vendor review" ] && [ "$(queue 6)" = "Vendor review" ] && [ "$(queue 7)" = "Vendor review" ]
 check "read back: P-104 to P-106 are in Vendor review" $? "$(queue 5); $(queue 6); $(queue 7)"
 wait_count '^Back to watching$' 1 10
-mark
-click_island
-wait_next '^Island: chat$' 5
-check "the chat reopens with the history" $?
 island_shot history
 mark
 press esc
 wait_next '^Island: (watching|paused|hover)$' 5
-check "Esc closes the chat" $?
+check "Esc closes the chat after done" $?
 
-# (d) an inline question: a click on a choice continues the request
+# (d) an inline question: a typed number continues the request
 select_range B8:D9
 mark
 tap
 wait_next '^Island: chat$' 5
 say_in_chat "set these to Hold"
-wait_next '^Island: question · Which column gets Hold\? · 3 choices$' 10
+wait_next '^Chat turns: .*question$' 10
 check "question: Which column gets Hold? sits in the chat" $? "$(turns)"
 nap 0.3
 island_shot question
 mark
-press_button 'choice 3'
+say_in_chat "3"
 wait_next '^Chose: Queue$' 5
-check "question: a click on choice 3 chooses Queue" $? "$(button 'choice 3')"
+check "question: typing 3 chooses Queue" $? "$(grep -E '^(Chose|Question)' "$LOG" | tail -1)"
 wait_next '^Offer shown: 2 changes' 15
-wait_next '^Island: answer · Set 2 rows to Hold$' 5
+wait_next '^Chat turns: .*answer$' 5
 check "the choice continues: Set 2 rows to Hold" $? "$(turns)"
 mark
 press esc
@@ -272,6 +288,11 @@ wait_next '^Dismissed$' 10
 nap 0.5
 empty 8 && empty 9
 check "read back: Esc after the answer wrote nothing" $? "$(queue 8); $(queue 9)"
+if stays_open; then
+    mark
+    press esc
+    wait_next '^Island: (watching|paused|hover)$' 5
+fi
 
 # (e) misses say what went wrong
 select_range D10:D11
@@ -279,8 +300,8 @@ mark
 tap
 wait_next '^Island: chat$' 5
 say_in_chat "paint it blue"
-wait_next '^Island: missed · not understood$' 10
-check "miss: paint it blue is heard but not understood" $? "$(grep -E '^(Talk|Carry)' "$LOG" | tail -2 | paste -sd ';' -)"
+wait_next '^Chat turns: .*miss$' 10
+check "miss: paint it blue is a miss turn in the chat" $? "$(grep -E '^(Talk|Carry)' "$LOG" | tail -2 | paste -sd ';' -)"
 island_shot missed-unknown
 : > "$SPEECH"
 mark
@@ -290,6 +311,8 @@ check "miss: silence says nothing was heard" $? "$(grep -E '^(Talk|Carry)' "$LOG
 wait_next '^Island button: settings · Microphone ' 2
 check "miss: silence offers Microphone settings" $? "$(button 'settings · Microphone')"
 island_shot missed-silence
+wait_next '^Island: collapsed$' 6
+check "a spoken miss with the chat closed collapses after a few seconds" $?
 
 # (f) Clear empties the history
 mark
