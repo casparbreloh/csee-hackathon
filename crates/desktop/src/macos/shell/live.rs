@@ -184,6 +184,10 @@ impl Watch for Live {
         for row in &rows {
             println!("Offer · {row}");
         }
+        for change in offered.changes() {
+            println!("Offer change: {}", serde_json::to_string(change)?);
+        }
+        println!("Offer shown: {} changes", offered.changes().len());
         let mut card = Card::preview(title(offered.changes()), rows, "", offered.runs());
         card.badge = "Tab ⇥";
         card.tone = Tone::Offer;
