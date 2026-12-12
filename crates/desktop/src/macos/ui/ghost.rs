@@ -1,8 +1,8 @@
 use super::draw::{frame, hex, overlay, text_field, width};
 use carry_agent::{Cell, Field};
 use carry_desktop::marker::{INSET, Rect, SINGLE_LINE};
-use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSColor, NSFont, NSPanel, NSTextField};
+use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
+use objc2_app_kit::{NSColor, NSFont, NSPanel, NSTextField, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 const GHOST: u32 = 0x9aa0b2;
@@ -10,6 +10,7 @@ const ACCEPTED: u32 = 0x151823;
 const GUESS: u32 = 0xe08a00;
 const FILE_FONT: f64 = 13.;
 const BODY_FONT: f64 = 13.;
+const BACKING: f64 = 3.;
 
 #[derive(Clone)]
 pub(crate) struct Area {
@@ -80,10 +81,9 @@ pub(crate) fn cell(area: &Area, cell: &Cell, mtm: MainThreadMarker) -> Ghost {
     );
     let view = panel.contentView().unwrap();
     if filled {
-        let paper = NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 0.96);
         view.layer()
             .unwrap()
-            .setBackgroundColor(Some(&paper.CGColor()));
+            .setBackgroundColor(Some(&NSColor::whiteColor().CGColor()));
     }
     let height = (area.height - 2.).max(1.);
     let mark = if cell.guessed { size * 0.8 } else { 0. };
@@ -115,6 +115,19 @@ pub(crate) fn text(area: &Area, field: &Field, mtm: MainThreadMarker) -> Ghost {
     let view = panel.contentView().unwrap();
     let room = (area.width - 2. * INSET).max(0.);
     let (ink, end) = if area.height < SINGLE_LINE {
+        let inner = (area.height - 2. * BACKING).max(1.);
+        let backing = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(
+                NSPoint::new(BACKING, BACKING),
+                NSSize::new((area.width - 2. * BACKING).max(1.), inner),
+            ),
+        );
+        backing.setWantsLayer(true);
+        let layer = backing.layer().unwrap();
+        layer.setBackgroundColor(Some(&NSColor::whiteColor().CGColor()));
+        layer.setCornerRadius(inner / 2.);
+        view.addSubview(&backing);
         let size = (area.height * 0.55).clamp(11., 16.);
         let font = NSFont::systemFontOfSize(size);
         let shown = width(&field.value, &font, mtm).min(room);
@@ -127,7 +140,7 @@ pub(crate) fn text(area: &Area, field: &Field, mtm: MainThreadMarker) -> Ghost {
         ink.setTextColor(Some(&hex(GHOST)));
         ink.setFrame(NSRect::new(
             NSPoint::new(INSET - 2., INSET / 2.),
-            NSSize::new(room, (area.height - INSET).max(0.)),
+            NSSize::new(room, (area.height - INSET / 2.).max(0.)),
         ));
         (ink, area.x + INSET)
     };

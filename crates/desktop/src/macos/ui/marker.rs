@@ -155,7 +155,7 @@ impl Marker {
         });
         let pill_height = 1.6 * em;
         let word = NSFont::systemFontOfSize_weight(em, 0.23);
-        let glyph = NSFont::systemFontOfSize_weight(em * 1.2, 0.4);
+        let glyph = NSFont::systemFontOfSize_weight(em * 1.3, 0.4);
         let sign = match self.mark {
             Mark::Tab => None,
             Mark::Done => Some("✓"),
