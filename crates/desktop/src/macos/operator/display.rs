@@ -11,7 +11,7 @@ use objc2_app_kit::{NSScreen, NSWorkspace};
 use std::{
     fs,
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -57,7 +57,10 @@ pub(super) struct Display {
 }
 
 fn run(program: &str, args: &[&str]) -> Result<(), Failure> {
-    let status = Command::new(program).args(args).status()?;
+    let status = Command::new(program)
+        .args(args)
+        .stdout(Stdio::null())
+        .status()?;
     if !status.success() {
         return Err(format!("{program} failed with {status}").into());
     }

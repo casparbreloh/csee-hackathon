@@ -172,21 +172,19 @@ fn never() -> bool {
 }
 
 #[tokio::test]
-async fn a_scripted_run_that_reaches_done_is_verified_by_the_adapter_read_back() {
+async fn a_scripted_run_finishes_as_soon_as_the_adapter_read_back_holds() {
     let world = World::default();
-    let (report, shown) = operate(&world, Script::new(fill()), Limits::default(), &never).await;
+    let pilot = Script::new(fill());
+    let calls = pilot.calls.clone();
+    let (report, shown) = operate(&world, pilot, Limits::default(), &never).await;
     assert_eq!(report.stop, Stop::Done);
     assert_eq!(report.applied, [Applied::Outcome(Outcome::Verified)]);
     assert!(report.verified());
+    assert_eq!(calls.get(), 3);
     assert_eq!(world.borrow().performed, fill()[..3]);
     assert_eq!(
         shown,
-        [
-            "Click at 640, 300",
-            "Type “Vendor review”",
-            "Press Return",
-            "Done"
-        ]
+        ["Click at 640, 300", "Type “Vendor review”", "Press Return"]
     );
 }
 
