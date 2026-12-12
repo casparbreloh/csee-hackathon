@@ -53,6 +53,7 @@ impl Resolution {
 pub enum OfferExit {
     Dismissed,
     TimedOut,
+    Superseded,
     ContextChanged,
     RefreshError,
 }
@@ -276,6 +277,7 @@ impl Trace {
 
     pub fn superseded(&self) -> bool {
         self.decision == "superseded"
+            || matches!(self.feedback(), Feedback::Closed(OfferExit::Superseded))
     }
 
     pub async fn decide(

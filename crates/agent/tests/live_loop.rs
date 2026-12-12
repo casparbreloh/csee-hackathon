@@ -2,7 +2,7 @@ use axum::{Json, Router, http::StatusCode, routing::post};
 use carry_agent::{
     Adapter, Applied, Change, Executed, Langfuse, Matcher, OfferExit, OpenAI, Outcome, Target,
     Trace,
-    live::{Coordinator, Declined, Desk, LiveConfig, Offered, RoutineTemplate},
+    live::{Coordinator, Decided, Declined, Desk, LiveConfig, Offered, RoutineTemplate, Staged},
     table::{Edit, Sheet, Table},
     text::{Form, Slot, Text},
 };
@@ -37,6 +37,8 @@ const INTAKE: &str = "Carry Observation Intake";
 const TABLE: &str = "Purchase requests";
 const SESSION: &str = "desk-session-7";
 
+type ReadEvent = fn(&mut Office);
+
 #[derive(Default)]
 struct Office {
     front: String,
@@ -46,12 +48,27 @@ struct Office {
     log: Vec<String>,
     reads: usize,
     unreadable: bool,
+    now_ms: u64,
+    on_read: Option<(usize, ReadEvent)>,
+    queued: Option<Trigger>,
 }
 
 #[derive(Clone)]
 struct Shared(Rc<RefCell<Office>>);
 
 impl Shared {
+    fn during_read(&self, number: usize, event: ReadEvent) {
+        self.0.borrow_mut().on_read = Some((number, event));
+    }
+
+    fn sync(&self, coordinator: &mut Coordinator) -> u64 {
+        let mut office = self.0.borrow_mut();
+        if let Some(trigger) = office.queued.take() {
+            coordinator.observe(trigger);
+        }
+        office.now_ms
+    }
+
     fn front(&self, app: &str) {
         self.0.borrow_mut().front = app.into();
     }
@@ -114,6 +131,11 @@ impl Desk for Shared {
     fn table(&mut self, _app: &str, table: &str) -> Result<Vec<Vec<String>>, String> {
         let mut office = self.0.borrow_mut();
         office.reads += 1;
+        if let Some((number, event)) = office.on_read
+            && office.reads == number
+        {
+            event(&mut office);
+        }
         if office.unreadable {
             return Err("unreadable".into());
         }
@@ -384,7 +406,20 @@ async fn offered(
 ) -> Option<Offered> {
     let ready = coordinator.due(office, now_ms)?;
     let decided = Coordinator::decide(ready, None).await;
-    coordinator.settle(decided, office, now_ms)
+    settle(coordinator, decided, office, now_ms)
+}
+
+fn settle(
+    coordinator: &mut Coordinator,
+    decided: Decided,
+    office: &mut Shared,
+    now_ms: u64,
+) -> Option<Offered> {
+    office.0.borrow_mut().now_ms = now_ms;
+    let desk = office.clone();
+    let sync = |coordinator: &mut Coordinator| desk.sync(coordinator);
+    let staged = coordinator.settle(decided, office, sync)?;
+    coordinator.present(staged, office, sync)
 }
 
 fn tab(
@@ -393,7 +428,8 @@ fn tab(
     office: &mut Shared,
 ) -> (Result<Executed<String>, Declined>, Trace) {
     let made = adapters(office);
-    coordinator.accept(offer, office, made)
+    let desk = office.clone();
+    coordinator.accept(offer, office, |coordinator| desk.sync(coordinator), made)
 }
 
 fn completion(answer: Value) -> Value {
@@ -605,7 +641,7 @@ async fn switching_items_during_a_delayed_decision_offers_nothing_stale() {
     let late = Coordinator::decide(ready, None);
     coordinator.observe(second);
     let decided = late.await;
-    assert!(coordinator.settle(decided, &mut office, 2_400).is_none());
+    assert!(settle(&mut coordinator, decided, &mut office, 2_400).is_none());
     assert!(office.log().is_empty());
     assert_eq!(office.cell("P-301", "Queue"), "");
 
@@ -635,6 +671,190 @@ async fn a_switch_while_an_offer_shows_stops_tab_from_writing() {
     );
     let (done, _) = tab(&mut coordinator, offer, &mut office);
     assert_eq!(done.err(), Some(Declined::Changed));
+    assert!(office.log().is_empty());
+}
+
+fn pending_row() -> (Coordinator, Shared, Trigger) {
+    let office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    let trigger = mail_then_numbers("P-301").triggers(&ALL).remove(0);
+    coordinator.observe(trigger.clone());
+    (coordinator, office, trigger)
+}
+
+async fn stage(coordinator: &mut Coordinator, office: &mut Shared, now_ms: u64) -> Option<Staged> {
+    let ready = coordinator.due(office, now_ms)?;
+    let decided = Coordinator::decide(ready, None).await;
+    office.0.borrow_mut().now_ms = now_ms;
+    let desk = office.clone();
+    coordinator.settle(decided, office, |coordinator| desk.sync(coordinator))
+}
+
+fn switch_item(desk: &mut Office) {
+    desk.queued = Some(numbers_then_finder("P-302").triggers(&ALL).remove(0));
+    desk.now_ms = 1_600;
+}
+
+#[tokio::test]
+async fn a_trigger_queued_during_the_fresh_read_supersedes_the_first_offer() {
+    let (mut coordinator, mut office, _) = pending_row();
+    office.during_read(2, switch_item);
+    let stale = stage(&mut coordinator, &mut office, 1_500).await;
+    assert!(stale.is_none(), "a trigger arrived during the reread");
+    let next = offered(&mut coordinator, &mut office, 1_700).await.unwrap();
+    assert!(matches!(&next.changes()[0].target, Target::Cells { row, .. } if row == "P-302"));
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn expiry_during_the_fresh_read_suppresses_presentation() {
+    let (mut coordinator, mut office, trigger) = pending_row();
+    let deadline = trigger.candidate.expires_at_ms;
+    office.during_read(2, |desk| desk.now_ms += 1);
+    let stale = stage(&mut coordinator, &mut office, deadline).await;
+    assert!(stale.is_none(), "the deadline passed during the reread");
+    assert_eq!(reads(&office), 2);
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_new_item_during_layout_blocks_display_and_remains_pending() {
+    let (mut coordinator, mut office, _) = pending_row();
+    let staged = stage(&mut coordinator, &mut office, 1_500).await.unwrap();
+    let next = numbers_then_finder("P-302").triggers(&ALL).remove(0);
+    let shown = coordinator.present(staged, &mut office, |coordinator| {
+        coordinator.observe(next);
+        1_600
+    });
+    assert!(shown.is_none());
+    let next = offered(&mut coordinator, &mut office, 1_700).await.unwrap();
+    assert!(matches!(&next.changes()[0].target, Target::Cells { row, .. } if row == "P-302"));
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn an_offer_that_expires_during_layout_is_not_shown() {
+    let (mut coordinator, mut office, trigger) = pending_row();
+    let deadline = trigger.candidate.expires_at_ms;
+    let staged = stage(&mut coordinator, &mut office, deadline)
+        .await
+        .unwrap();
+    assert!(
+        coordinator
+            .present(staged, &mut office, |_| deadline + 1)
+            .is_none()
+    );
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_duplicate_during_layout_keeps_the_original_decision_and_trace() {
+    let (templates, client, http) = model_fixture();
+    let mut office = office();
+    office.front("Numbers");
+    office.set("P-303", "Category", "Brand-new supplier");
+    let mut coordinator = Coordinator::new(templates);
+    let trigger = numbers_then_finder("P-303").triggers(&ALL).remove(0);
+    coordinator.observe(trigger.clone());
+    let ready = coordinator.due(&mut office, 1_700).unwrap();
+    let decided = Coordinator::decide(ready, Some(description(&client))).await;
+    let staged = coordinator.settle(decided, &mut office, |_| 1_700).unwrap();
+    let shown = coordinator.present(staged, &mut office, |coordinator| {
+        coordinator.observe(trigger);
+        1_800
+    });
+    let trace = shown
+        .expect("same item and session")
+        .end(OfferExit::Dismissed);
+    assert!(trace.model_called());
+    assert_eq!(http.requests().len(), 1);
+    assert!(coordinator.due(&mut office, 1_900).is_none());
+    assert_eq!(reads(&office), 2);
+}
+
+#[tokio::test]
+async fn losing_focus_during_layout_does_not_consume_an_unshown_revision() {
+    let (mut coordinator, mut office, trigger) = pending_row();
+    let candidate = stage(&mut coordinator, &mut office, 1_500).await.unwrap();
+    office.front("Finder");
+    assert!(
+        coordinator
+            .present(candidate, &mut office, |_| 1_600)
+            .is_none()
+    );
+
+    office.front("Numbers");
+    coordinator.observe(trigger);
+    let retry = offered(&mut coordinator, &mut office, 1_700).await;
+    assert!(retry.is_some(), "the first offer was never drawn");
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn an_expired_tab_stops_before_reading_or_building_adapters() {
+    let (mut coordinator, mut office, trigger) = pending_row();
+    let deadline = trigger.candidate.expires_at_ms;
+    let offer = offered(&mut coordinator, &mut office, deadline)
+        .await
+        .unwrap();
+    office.0.borrow_mut().now_ms = deadline + 1;
+    let (result, trace) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(result.err(), Some(Declined::Changed));
+    assert_eq!(reads(&office), 2);
+    assert!(office.log().is_empty());
+    let body = langfuse_body(&trace).await;
+    assert_eq!(body["scores"]["accepted"], 1.);
+    assert_eq!(body["scores"]["context_changed"], 1.);
+    assert_eq!(body["scores"]["verified_completion"], 0.);
+}
+
+#[tokio::test]
+async fn expiry_during_the_tab_read_blocks_every_adapter() {
+    let (mut coordinator, mut office, trigger) = pending_row();
+    let deadline = trigger.candidate.expires_at_ms;
+    let offer = offered(&mut coordinator, &mut office, deadline)
+        .await
+        .unwrap();
+    office.during_read(3, |desk| desk.now_ms += 1);
+    let (result, _) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(result.err(), Some(Declined::Changed));
+    assert_eq!(reads(&office), 3);
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn lost_focus_during_the_tab_read_blocks_every_adapter() {
+    let (mut coordinator, mut office, _) = pending_row();
+    let offer = offered(&mut coordinator, &mut office, 1_500).await.unwrap();
+    office.during_read(3, |desk| desk.front = "Finder".into());
+    let (result, _) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(result.err(), Some(Declined::Changed));
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_new_trigger_during_the_tab_read_blocks_every_adapter() {
+    let (mut coordinator, mut office, _) = pending_row();
+    let offer = offered(&mut coordinator, &mut office, 1_500).await.unwrap();
+    office.during_read(3, switch_item);
+    let (result, _) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(result.err(), Some(Declined::Changed));
+    assert_eq!(coordinator.waiting(), Some("Numbers"));
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn interruption_without_tab_leaves_acceptance_unscored() {
+    let (mut coordinator, mut office, _) = pending_row();
+    let offer = offered(&mut coordinator, &mut office, 1_500).await.unwrap();
+    let trace = offer.end(OfferExit::Superseded);
+    assert!(trace.superseded());
+    let body = langfuse_body(&trace).await;
+    assert!(body["scores"].is_null(), "{body}");
+    let spans = body["spans"].to_string();
+    assert!(spans.contains("superseded"));
+    assert!(!spans.contains("move-and-verify"));
     assert!(office.log().is_empty());
 }
 
@@ -850,20 +1070,27 @@ fn private(trigger: &Trigger) -> Vec<String> {
     private
 }
 
-async fn langfuse_body(trace: &Trace) -> String {
-    let bodies = Arc::new(Mutex::new(String::new()));
+async fn langfuse_body(trace: &Trace) -> Value {
+    let bodies = Arc::new(Mutex::new(json!({})));
     let spans = Arc::clone(&bodies);
+    let scores = Arc::clone(&bodies);
     let router = Router::new()
         .route(
             "/api/public/otel/v1/traces",
             post(move |Json(body): Json<Value>| async move {
-                spans.lock().unwrap().push_str(&body.to_string());
+                spans.lock().unwrap()["spans"] = body;
                 Json(json!({}))
             }),
         )
         .route(
             "/api/public/scores",
-            post(|Json(_): Json<Value>| async { StatusCode::ACCEPTED }),
+            post(move |Json(batch): Json<Vec<Value>>| async move {
+                let mut output = scores.lock().unwrap();
+                for score in batch {
+                    output["scores"][score["name"].as_str().unwrap()] = score["value"].clone();
+                }
+                StatusCode::ACCEPTED
+            }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -905,7 +1132,7 @@ async fn trigger_facts_never_reach_the_model_or_langfuse() {
     local.observe(trigger.clone());
     let ready = local.due(&mut office, 1_700).unwrap();
     let decided = Coordinator::decide(ready, Some(model)).await;
-    assert!(local.settle(decided, &mut office, 1_700).is_none());
+    assert!(settle(&mut local, decided, &mut office, 1_700).is_none());
     assert!(
         http.requests().is_empty(),
         "the model is opt-in per routine"
@@ -915,14 +1142,14 @@ async fn trigger_facts_never_reach_the_model_or_langfuse() {
     coordinator.observe(trigger.clone());
     let ready = coordinator.due(&mut office, 1_700).unwrap();
     let decided = Coordinator::decide(ready, Some(model)).await;
-    let offer = coordinator.settle(decided, &mut office, 1_700).unwrap();
+    let offer = settle(&mut coordinator, decided, &mut office, 1_700).unwrap();
     let requests = http.requests();
     assert_eq!(requests.len(), 1);
     let prompt = String::from_utf8(requests[0].body.to_vec()).unwrap();
     assert!(prompt.contains("Brand-new supplier"));
     let (done, trace) = tab(&mut coordinator, offer, &mut office);
     assert!(verified(&done.unwrap().applied));
-    let exported = langfuse_body(&trace).await;
+    let exported = langfuse_body(&trace).await.to_string();
     for secret in private(&trigger) {
         assert!(!prompt.contains(&secret), "{secret} reached the model");
         assert!(!exported.contains(&secret), "{secret} reached Langfuse");
@@ -935,14 +1162,14 @@ async fn trigger_facts_never_reach_the_model_or_langfuse() {
     coordinator.observe(trigger.clone());
     let ready = coordinator.due(&mut office, 1_700).unwrap();
     let decided = Coordinator::decide(ready, Some(model)).await;
-    let offer = coordinator.settle(decided, &mut office, 1_700).unwrap();
+    let offer = settle(&mut coordinator, decided, &mut office, 1_700).unwrap();
     assert_eq!(
         http.requests().len(),
         1,
         "an exact match never asks the model"
     );
     let trace = offer.end(OfferExit::Dismissed);
-    let exported = langfuse_body(&trace).await;
+    let exported = langfuse_body(&trace).await.to_string();
     for secret in private(&trigger) {
         assert!(!exported.contains(&secret), "{secret} reached Langfuse");
     }
@@ -1051,14 +1278,14 @@ async fn changed_history_drops_the_prepared_match_and_allows_a_new_trigger_for_t
     coordinator.observe(trigger.clone());
     let ready = coordinator.due(&mut office, 1_700).unwrap();
     let decided = Coordinator::decide(ready, Some(model)).await;
-    assert!(coordinator.settle(decided, &mut office, 1_700).is_none());
+    assert!(settle(&mut coordinator, decided, &mut office, 1_700).is_none());
     assert!(coordinator.prepared());
 
     office.set("P-100", "Category", "Special vendor");
     office.front("Numbers");
     let ready = coordinator.due(&mut office, 2_000).unwrap();
     let decided = Coordinator::decide(ready, Some(model)).await;
-    assert!(coordinator.settle(decided, &mut office, 2_000).is_none());
+    assert!(settle(&mut coordinator, decided, &mut office, 2_000).is_none());
     assert!(http.requests().is_empty());
     assert_eq!(coordinator.waiting(), None);
     assert_eq!(reads(&office), 2);
@@ -1174,13 +1401,13 @@ async fn a_model_decision_is_made_ahead_and_not_repeated_on_return() {
 
     let ready = coordinator.due(&mut office, 1_700).unwrap();
     let decided = Coordinator::decide(ready, Some(model)).await;
-    assert!(coordinator.settle(decided, &mut office, 1_700).is_none());
+    assert!(settle(&mut coordinator, decided, &mut office, 1_700).is_none());
     assert_eq!(http.requests().len(), 1);
 
     office.front("Numbers");
     let ready = coordinator.due(&mut office, 2_000).unwrap();
     let decided = Coordinator::decide(ready, Some(model)).await;
-    let offer = coordinator.settle(decided, &mut office, 2_000).unwrap();
+    let offer = settle(&mut coordinator, decided, &mut office, 2_000).unwrap();
     assert_eq!(http.requests().len(), 1, "the return reuses the decision");
     assert_eq!(offer.changes().len(), 2);
     let trace = offer.end(OfferExit::Dismissed);
@@ -1203,7 +1430,7 @@ async fn losing_the_window_before_presentation_does_not_send_an_exact_match_to_t
     let ready = coordinator.due(&mut office, 1700).unwrap();
     office.0.borrow_mut().unreadable = true;
     let decided = Coordinator::decide(ready, Some(model)).await;
-    assert!(coordinator.settle(decided, &mut office, 1800).is_none());
+    assert!(settle(&mut coordinator, decided, &mut office, 1800).is_none());
     assert!(
         http.requests().is_empty(),
         "a stale exact result is never a semantic miss"

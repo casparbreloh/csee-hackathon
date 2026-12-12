@@ -16,6 +16,7 @@ use std::{
     hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
+    sync::{Arc, Weak},
 };
 
 const REMEMBERED: usize = 256;
@@ -369,7 +370,7 @@ pub struct Evidence {
     pub evidence_event_ids: [String; 2],
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Identity {
     item: String,
     session: String,
@@ -398,33 +399,50 @@ struct Context {
     deadline_ms: u64,
 }
 
+impl Context {
+    fn valid(&self, generation: u64, now_ms: u64) -> bool {
+        self.generation == generation && now_ms <= self.deadline_ms
+    }
+}
+
 enum Work {
     Build(Routine),
     Prepared(Box<(Prepared, Trace)>),
 }
 
 pub struct Ready {
-    context: Context,
+    context: Arc<Context>,
     key: Key,
     work: Work,
 }
 
 pub struct Decided {
-    context: Context,
+    context: Arc<Context>,
     key: Key,
     prepared: Option<Prepared>,
     trace: Option<Trace>,
 }
 
 struct Warm {
-    context: Context,
+    context: Arc<Context>,
     key: Key,
     prepared: Prepared,
     trace: Trace,
 }
 
+pub struct Staged {
+    key: Key,
+    offered: Offered,
+}
+
+impl Staged {
+    pub fn changes(&self) -> &[Change] {
+        self.offered.changes()
+    }
+}
+
 pub struct Offered {
-    context: Context,
+    context: Arc<Context>,
     offer: RoutineOffer,
     trace: Trace,
 }
@@ -463,7 +481,7 @@ pub struct Coordinator {
     templates: Vec<RoutineTemplate>,
     pending: Option<Pending>,
     warm: Option<Warm>,
-    in_flight: Option<Identity>,
+    in_flight: Weak<Context>,
     generation: u64,
     decided: HashSet<Key>,
     order: VecDeque<Key>,
@@ -573,12 +591,11 @@ impl Coordinator {
     }
 
     fn keeps(&self, identity: &Identity, at_ms: u64) -> bool {
-        self.in_flight.as_ref() == Some(identity)
-            || self.pending.as_ref().is_some_and(|pending| {
-                pending.identity == *identity && pending.deadline_ms >= at_ms
-            })
-            || self.warm.as_ref().is_some_and(|warm| {
-                warm.context.identity == *identity && warm.context.deadline_ms >= at_ms
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.identity == *identity && pending.deadline_ms >= at_ms)
+            || self.in_flight.upgrade().is_some_and(|context| {
+                context.identity == *identity && context.valid(self.generation, at_ms)
             })
     }
 
@@ -602,7 +619,6 @@ impl Coordinator {
     pub fn interrupt(&mut self) {
         self.pending = None;
         self.warm = None;
-        self.in_flight = None;
         self.generation += 1;
     }
 
@@ -615,7 +631,7 @@ impl Coordinator {
 
     pub fn due<D: Desk>(&mut self, desk: &mut D, now_ms: u64) -> Option<Ready> {
         if let Some(warm) = &self.warm {
-            if now_ms > warm.context.deadline_ms || warm.context.generation != self.generation {
+            if !warm.context.valid(self.generation, now_ms) {
                 self.warm = None;
             } else if !desk.frontmost(warm.context.source.anchor()) {
                 return None;
@@ -626,7 +642,6 @@ impl Coordinator {
                     prepared,
                     trace,
                 } = self.warm.take()?;
-                self.in_flight = Some(context.identity.clone());
                 return Some(Ready {
                     context,
                     key,
@@ -657,15 +672,16 @@ impl Coordinator {
         if self.decided.contains(&key) {
             return None;
         }
-        self.in_flight = Some(pending.identity.clone());
+        let context = Arc::new(Context {
+            generation: self.generation,
+            source: pending.source,
+            identity: pending.identity,
+            evidence: pending.evidence,
+            deadline_ms: pending.deadline_ms,
+        });
+        self.in_flight = Arc::downgrade(&context);
         Some(Ready {
-            context: Context {
-                generation: self.generation,
-                source: pending.source,
-                identity: pending.identity,
-                evidence: pending.evidence,
-                deadline_ms: pending.deadline_ms,
-            },
+            context,
             key,
             work: Work::Build(routine),
         })
@@ -707,17 +723,15 @@ impl Coordinator {
         &mut self,
         decided: Decided,
         desk: &mut D,
-        now_ms: u64,
-    ) -> Option<Offered> {
+        mut sync: impl FnMut(&mut Self) -> u64,
+    ) -> Option<Staged> {
         let Decided {
             context,
             key,
             prepared,
             trace,
         } = decided;
-        if self.in_flight.as_ref() == Some(&context.identity) {
-            self.in_flight = None;
-        }
+        let now_ms = sync(self);
         let mut trace = trace?;
         let Some(prepared) = prepared else {
             if context.generation == self.generation {
@@ -725,7 +739,7 @@ impl Coordinator {
             }
             return None;
         };
-        if context.generation != self.generation || now_ms > context.deadline_ms {
+        if !context.valid(self.generation, now_ms) {
             return None;
         }
         let anchor = context.source.anchor();
@@ -740,7 +754,12 @@ impl Coordinator {
         }
         let Identity { item, session, .. } = &context.identity;
         let current = context.source.fresh(item, session, desk);
-        if current.is_some() && !desk.frontmost(anchor) {
+        let lost_focus = current.is_some() && !desk.frontmost(anchor);
+        let now_ms = sync(self);
+        if !context.valid(self.generation, now_ms) {
+            return None;
+        }
+        if lost_focus {
             self.warm = Some(Warm {
                 context,
                 key,
@@ -750,23 +769,53 @@ impl Coordinator {
             return None;
         }
         let offer = trace.confirm(prepared, current)?;
+        Some(Staged {
+            key,
+            offered: Offered {
+                context,
+                offer,
+                trace,
+            },
+        })
+    }
+
+    fn current(
+        &mut self,
+        context: &Context,
+        desk: &mut impl Desk,
+        sync: impl FnOnce(&mut Self) -> u64,
+    ) -> bool {
+        let focused = desk.frontmost(context.source.anchor());
+        let now_ms = sync(self);
+        focused && context.valid(self.generation, now_ms)
+    }
+
+    pub fn present(
+        &mut self,
+        staged: Staged,
+        desk: &mut impl Desk,
+        sync: impl FnOnce(&mut Self) -> u64,
+    ) -> Option<Offered> {
+        let Staged { key, offered } = staged;
+        if !self.current(&offered.context, desk, sync) {
+            return None;
+        }
         self.remember(key);
-        self.links
-            .push_back((trace.id().to_owned(), context.evidence.clone()));
+        self.links.push_back((
+            offered.trace_id().to_owned(),
+            offered.context.evidence.clone(),
+        ));
         if self.links.len() > REMEMBERED {
             self.links.pop_front();
         }
-        Some(Offered {
-            context,
-            offer,
-            trace,
-        })
+        Some(offered)
     }
 
     pub fn accept<'s, D: Desk, E: 's>(
         &mut self,
         offered: Offered,
         desk: &mut D,
+        mut sync: impl FnMut(&mut Self) -> u64,
         adapter: impl FnMut(&Change) -> Result<Box<dyn crate::Adapter<Error = E> + 's>, E>,
     ) -> (Result<Executed<E>, Declined>, Trace) {
         let Offered {
@@ -774,12 +823,17 @@ impl Coordinator {
             offer,
             trace,
         } = offered;
-        if context.generation != self.generation {
+        if !self.current(&context, desk, &mut sync) {
             offer.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
         }
         let Identity { item, session, .. } = &context.identity;
-        let Some(current) = context.source.fresh(item, session, desk) else {
+        let current = context.source.fresh(item, session, desk);
+        if !self.current(&context, desk, sync) {
+            offer.end(OfferExit::ContextChanged);
+            return (Err(Declined::Changed), trace);
+        }
+        let Some(current) = current else {
             offer.end(OfferExit::RefreshError);
             return (Err(Declined::Unread), trace);
         };

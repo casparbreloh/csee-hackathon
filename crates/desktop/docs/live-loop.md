@@ -52,7 +52,8 @@ The repository ships templates for [Numbers → Finder](../../observation/workfl
 ## Lifecycle
 
 ```text
-observe(trigger) → due(desk, now) → decide(ready, model).await → settle(decided, desk, now) → accept(offered, desk, adapters) | end(exit)
+observe(trigger) → due(desk, now) → decide(ready, model).await → settle(decided, desk, sync)
+    → locate → present(staged, desk, sync) → accept(offered, desk, sync, adapters) | end(exit)
 ```
 
 - **Facts stay local.** `observe` checks that every text fact in the trigger names the candidate's item, then keeps only ids for a local link. Category, history and destinations come from `Desk` reads (`table`, `fields`, `folder`), never from capture. The routine's facts are history columns.
@@ -60,7 +61,9 @@ observe(trigger) → due(desk, now) → decide(ready, model).await → settle(de
 - **Prepared ahead.** When a trigger arrives while the anchor app is elsewhere, the first `due` still reads the history and builds the routine, and `decide` binds it, the model included. `settle` then keeps the prepared decision in the coordinator and shows nothing. Later `due` calls only check the front app, so waiting reads nothing. Once the anchor app is in front, the next `due` hands back the prepared decision, `decide` returns it at once, and `settle` does the mandatory fresh read before anything is shown. Each candidate gets one background attempt. A template with a `text` slot never reads ahead, because its fields need the app in front. A new item, a pause or the deadline drops the prepared decision. `prepared()` reports one.
 - **Item switches.** A trigger for another item supersedes the pending one. `settle` drops a late decision for the old item, and an offer already showing declines Tab. No adapter is built and nothing is written. A second workflow that completes for the same item keeps the first candidate.
 - **Once per revision.** The coordinator remembers an offer or a wait by item, session and row revision. Dismissing an offer and repeating the same handoff stays quiet.
-- **Fresh reads.** Before presentation, `settle` confirms the prepared decision against a fresh routine. A changed or unreadable snapshot supersedes the decision. A later trigger can retry the same revision. On Tab, `accept` rereads the routine again and declines with `Changed` or `Unread` if it differs or cannot be read.
+- **Fresh reads.** The host's `sync` callback feeds queued triggers to the coordinator and returns the current time in milliseconds. `settle` calls it before and after the fresh read. A changed or unreadable snapshot supersedes the decision. A later trigger can retry the same revision.
+- **Presentation.** `Staged` exposes the changes for layout. After locating the target and before drawing any ghost or card, call `present`. It checks the foreground app, drains triggers through `sync` and checks the generation and deadline. Only then does the coordinator remember the offer, link its evidence and return an `Offered` that Tab can accept.
+- **Tab.** `accept` repeats those checks before and after rereading the routine. A stale offer returns `Changed` and an unreadable target returns `Unread`, both before building any execution adapter. An interruption without Tab ends the offer as `Superseded` and leaves acceptance unscored.
 - **One model owner.** `decide` tries `Matcher::Identity` first. It calls the host's description matcher only when the template sets `model` and no exact match exists. A selected preview that no longer matches the fresh read is superseded and cannot trigger inference. The shell passes no model, so live runs make no model calls.
 - **Telemetry.** The `Trace` exports kinds, counts and scores only. `Coordinator::evidence(trace_id)` returns the workflow, session, cursor and evidence ids, in process.
 
@@ -69,7 +72,7 @@ observe(trigger) → due(desk, now) → decide(ready, model).await → settle(de
 The coordinator can also offer routines learned from repeated edits, with no workflow or template. See [learn from repetition](../../agent/README.md#learn-from-repetition).
 
 ```text
-record(observed_edit) … land(landing) → due(desk, now) → decide → settle → accept | end
+record(observed_edit) … land(landing) → due(desk, now) → decide → settle → present → accept | end
 ```
 
 The host maps each captured change to an `ObservedEdit` and calls `record`. When the user lands on a new item of a learned shape, the host calls `land` with the app, the place (table, form labels or folder), the item key, the session and a deadline. From there the lifecycle above applies unchanged.
@@ -83,7 +86,7 @@ The shell checks `due` only when something wakes it:
 - an offer ends;
 - the 3 s safety tick fires, for deadlines and missed events.
 
-Both wakes post an application-defined `NSEvent`, so the main pump returns at once. `Wakes` in `carry_desktop::shell` holds the wake reason until the shell may offer again, so a pause or an offer on screen blocks it. Before `settle` and before Tab the shell drains new triggers, so a switch during a decision wins.
+Both wakes post an application-defined `NSEvent`, so the main pump returns at once. `Wakes` in `carry_desktop::shell` holds the wake reason until the shell may offer again, so a pause or an offer on screen blocks it. A switch during a blocking read or layout supersedes the earlier candidate.
 
 The log has a `Timing <ms since start> ms · <step>` line for each step: `trigger queued`, `app activated`, `shell woke`, `observe`, `due`, every desk read with its stage (`due`, `fresh`, `tab`) and duration, `decide`, `settle`, `prepared`, `locate` and `offer drawn`. The lines carry no values and no ids. **Pause** calls `LiveSource::pause` and drops the pending candidate. **Resume** starts a new capture session and discards triggers from before the pause. The state line shows `Offer waits for <app>` or the most recent workflow step.
 

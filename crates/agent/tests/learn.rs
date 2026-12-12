@@ -383,7 +383,8 @@ async fn offered(
 ) -> Option<Offered> {
     let ready = coordinator.due(bench, now_ms)?;
     let decided = Coordinator::decide(ready, None).await;
-    coordinator.settle(decided, bench, now_ms)
+    let staged = coordinator.settle(decided, bench, |_| now_ms)?;
+    coordinator.present(staged, bench, |_| now_ms)
 }
 
 async fn decided_quietly(coordinator: &mut Coordinator, bench: &mut Shared, now_ms: u64) {
@@ -391,7 +392,7 @@ async fn decided_quietly(coordinator: &mut Coordinator, bench: &mut Shared, now_
         .due(bench, now_ms)
         .expect("the routine is built and decided");
     let decided = Coordinator::decide(ready, None).await;
-    assert!(coordinator.settle(decided, bench, now_ms).is_none());
+    assert!(coordinator.settle(decided, bench, |_| now_ms).is_none());
     assert!(
         coordinator.due(bench, now_ms + 100).is_none(),
         "a quiet decision is remembered"
@@ -404,7 +405,7 @@ fn tab(
     bench: &mut Shared,
 ) -> (Result<Executed<String>, Declined>, Trace) {
     let made = adapters(bench);
-    coordinator.accept(offer, bench, made)
+    coordinator.accept(offer, bench, |_| 3_200, made)
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ use super::{
 };
 use carry_agent::{
     Adapter, Change, OfferExit,
-    live::{Coordinator, Declined, Desk, LiveConfig, Offered},
+    live::{Coordinator, Declined, Desk, LiveConfig, Staged},
     table::Sheet,
     text::{Form, Slot},
 };
@@ -128,18 +128,17 @@ pub(super) fn open(config: &str) -> Result<Live> {
     })
 }
 
-impl Live {
-    fn drain(&mut self) {
-        while let Some(trigger) = self.source.try_recv() {
-            let workflow = trigger.candidate.workflow_id.clone();
-            let began = Instant::now();
-            let kept = self.coordinator.observe(trigger);
-            wake::took("observe", began.elapsed());
-            if kept {
-                println!("Trigger: {workflow}");
-            }
+fn sync(source: &LiveSource, coordinator: &mut Coordinator) -> u64 {
+    while let Some(trigger) = source.try_recv() {
+        let workflow = trigger.candidate.workflow_id.clone();
+        let began = Instant::now();
+        let kept = coordinator.observe(trigger);
+        wake::took("observe", began.elapsed());
+        if kept {
+            println!("Trigger: {workflow}");
         }
     }
+    now_ms()
 }
 
 fn title(changes: &[Change]) -> String {
@@ -151,32 +150,34 @@ fn title(changes: &[Change]) -> String {
 }
 
 impl Watch for Live {
-    type Due = Offered;
+    type Due = Staged;
 
     fn every(&self) -> Duration {
         SAFETY
     }
 
-    async fn due(&mut self) -> Result<Option<Offered>> {
+    async fn due(&mut self) -> Result<Option<Staged>> {
         if let SourceStatus::Failed(reason) = self.source.status() {
             return Err(format!("Capture stopped: {reason}").into());
         }
-        self.drain();
+        let now = sync(&self.source, &mut self.coordinator);
         self.desk.stage = "due";
         let began = Instant::now();
-        let Some(ready) = self.coordinator.due(&mut self.desk, now_ms()) else {
+        let Some(ready) = self.coordinator.due(&mut self.desk, now) else {
             return Ok(None);
         };
         wake::took("due", began.elapsed());
         let began = Instant::now();
         let decided = Coordinator::decide(ready, None).await;
         wake::took("decide", began.elapsed());
-        self.drain();
         self.desk.stage = "fresh";
-        let offered = wake::timed("settle", || {
-            self.coordinator.settle(decided, &mut self.desk, now_ms())
+        let staged = wake::timed("settle", || {
+            self.coordinator
+                .settle(decided, &mut self.desk, |coordinator| {
+                    sync(&self.source, coordinator)
+                })
         });
-        if offered.is_none() {
+        if staged.is_none() {
             if self.coordinator.prepared() {
                 if !self.prepared {
                     wake::mark("prepared · waits for its app");
@@ -186,7 +187,7 @@ impl Watch for Live {
             }
         }
         self.prepared = self.coordinator.prepared();
-        Ok(offered)
+        Ok(staged)
     }
 
     fn rearm(&mut self) {
@@ -204,27 +205,39 @@ impl Watch for Live {
         progress(&self.source.progress(), self.coordinator.waiting())
     }
 
-    async fn offer(&mut self, offered: Offered, mtm: MainThreadMarker) -> Result<Option<Settled>> {
-        let app = bundle(offered.app());
-        let rows = items(offered.changes(), |row| {
+    async fn offer(&mut self, staged: Staged, mtm: MainThreadMarker) -> Result<Option<Settled>> {
+        let first = &staged.changes()[0];
+        let app = bundle(&first.app);
+        let rows = items(staged.changes(), |row| {
             ui::fits(row, CARD_WIDTH - 56., 12., mtm)
         });
         let (Some(app), Some(rows)) = (app, rows) else {
             println!("Carry stays quiet");
-            offered.end(OfferExit::ContextChanged);
             return Ok(None);
         };
-        let first = offered.changes()[0].clone();
-        let mut panels = Vec::new();
         let mut anchor = ui::preview_anchor(mtm);
-        if first.target.in_place()
-            && let Ok(mut kind) = adapter(&first)
-            && let Ok(areas) = wake::timed("locate", || kind.locate(&first))
+        let areas = if first.target.in_place()
+            && let Ok(mut kind) = adapter(first)
         {
+            wake::timed("locate", || kind.locate(first)).ok()
+        } else {
+            None
+        };
+        let Some(offered) = self
+            .coordinator
+            .present(staged, &mut self.desk, |coordinator| {
+                sync(&self.source, coordinator)
+            })
+        else {
+            return Ok(None);
+        };
+        let first = &offered.changes()[0];
+        let mut panels = Vec::new();
+        if let Some(areas) = areas {
             if let Some(area) = areas.iter().flatten().next() {
                 anchor = NSPoint::new(area.x + area.width / 2., area.y + area.height + 8.);
             }
-            panels.extend(preview(&first, &areas, mtm));
+            panels.extend(preview(first, &areas, mtm));
         }
         for row in &rows {
             println!("Offer · {row}");
@@ -242,12 +255,16 @@ impl Watch for Live {
         let summary = format!("{} · {}", first.app, first.summary);
         let (settled, trace) = match ui::hold_keys(&app, panels, false, false)? {
             Pick::Primary => {
-                self.drain();
                 self.desk.stage = "tab";
                 let built = |change: &Change| {
                     adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
                 };
-                let (result, trace) = self.coordinator.accept(offered, &mut self.desk, built);
+                let (result, trace) = self.coordinator.accept(
+                    offered,
+                    &mut self.desk,
+                    |coordinator| sync(&self.source, coordinator),
+                    built,
+                );
                 let receipt = match result {
                     Ok(done) => {
                         for (change, result) in done.changes.iter().zip(&done.applied) {
@@ -278,7 +295,7 @@ impl Watch for Live {
             }
             Pick::Interrupted | Pick::Alternative | Pick::All => {
                 println!("Interrupted");
-                (None, offered.end(OfferExit::ContextChanged))
+                (None, offered.end(OfferExit::Superseded))
             }
         };
         if let Err(error) = trace.export_if_configured().await {

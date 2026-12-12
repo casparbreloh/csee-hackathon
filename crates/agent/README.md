@@ -138,7 +138,7 @@ Use the one-based `ordinal` to locate a fixture. The input’s supported targets
   - When several rules fit but predict different values for the new item, the snapshot is marked incomplete, so the decision is Wait.
   - A new item that already holds the values stays quiet, because nothing would change.
   - Forms and files learn constants only. Their examples cannot be reread.
-- **Offer:** `Coordinator::record(edit)` stores an edit. `Coordinator::land(landing)` starts the same pending decision as a workflow trigger: `due`, `decide`, `settle` and `accept` run unchanged. That keeps the fresh reads before display and on Tab, the generation checks, the deadline and (item, session, revision) dedup, where the revision is a hash of the built routine. Learned routines never call a model. `Coordinator::evidence(trace_id)` names the last two example items, in process. `Coordinator::forget()` clears the history, for example when a new capture session starts.
+- **Offers.** `Coordinator::record(edit)` stores an edit. `Coordinator::land(landing)` follows the same [live lifecycle](../desktop/docs/live-loop.md#lifecycle) as workflow triggers. Call `present` after layout to check the foreground app, generation and deadline before display. Tab repeats these checks around a fresh read. Deduplication uses the item, session and a hash of the built routine. Learned routines never call a model. `Coordinator::evidence(trace_id)` names the last two example items in process. `Coordinator::forget()` clears the history, for example when a new capture session starts.
 - **Privacy:** the edit values stay in process. The trace exports the same kinds, counts and scores as any routine offer.
 
 ## Langfuse

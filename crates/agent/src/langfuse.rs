@@ -161,7 +161,7 @@ fn score_batch(
         ));
     };
     match feedback {
-        Feedback::None | Feedback::Closed(OfferExit::TimedOut) => (),
+        Feedback::None | Feedback::Closed(OfferExit::TimedOut | OfferExit::Superseded) => (),
         Feedback::Closed(OfferExit::Dismissed) => scores.push(("accepted", 0.)),
         Feedback::Closed(OfferExit::ContextChanged) => accepted(Some(Outcome::ContextChanged)),
         Feedback::Closed(OfferExit::RefreshError) => accepted(None),
@@ -278,6 +278,7 @@ fn spans(trace: &Trace, feedback: &Feedback, case: Option<&str>, environment: &s
         Feedback::None => (),
         Feedback::Closed(OfferExit::Dismissed) => output["dismissed"] = json!(true),
         Feedback::Closed(OfferExit::TimedOut) => output["timed_out"] = json!(true),
+        Feedback::Closed(OfferExit::Superseded) => output["outcome"] = json!("superseded"),
         Feedback::Closed(OfferExit::ContextChanged) => {
             output["outcome"] = json!(Outcome::ContextChanged)
         }
