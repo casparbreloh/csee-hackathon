@@ -24,7 +24,7 @@ cargo run --quiet --locked --offline -p carry-observation --example purchase_tri
 ## Editable workflow replay
 
 - Pass `--workflow <path.json>` to load a workflow at startup, before reading stdin. Without the flag, the built-in 30-second rule is unchanged.
-- The [sample workflow](../workflows/numbers-finder.json) declares `signal_order` (`numbers_request` then `finder_selection`), `request_id_comparison` (`equal`), and `window_ms` (a positive integer; the upper bound is inclusive). Only this order and comparison are supported. Invalid files fail with the path and an error; no observations are replayed.
+- The [sample workflow](../workflows/numbers-finder.json) uses the [versioned step format](event-workflows.md#config-v1), binding `numbers.request_id` and matching `finder.request_id`. Set the positive `window_ms` on its `expire` step; the deadline is inclusive. The raw-observation adapter requires those two signals in that order. Invalid files fail with the path and an error before replay.
 - [Request profiles](request-profiles.md) still extract the IDs. The workflow file does not change window selectors, the Finder baseline check, or how evidence IDs are reported.
 
 From the repository root, build once and prepare a copy of the replay fixture with the last selection delayed, leaving its evidence IDs intact:
