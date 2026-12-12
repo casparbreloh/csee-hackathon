@@ -1,3 +1,4 @@
+pub mod actuate;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod background;
 pub mod draw;
@@ -9,4 +10,6 @@ pub mod marker;
 pub mod preview;
 pub mod sample;
 pub mod shell;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod speech;
 pub mod talk;

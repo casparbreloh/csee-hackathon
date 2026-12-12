@@ -45,6 +45,26 @@ e2e/stock.sh tab|esc|stale        # Numbers: three cells in SKU-0417 of "Stock c
 
 Each run writes `target/e2e/<scenario>-<mode>-<timestamp>/` with `results.txt`, `carry.log`, `recording.mov`, and screenshots (`ghost`, `result`, `after`, `failure`, each with a `-window` crop). The script exits with a non-zero status if any check fails. Every wait has a time limit.
 
+## Measure native Rust coverage
+
+On a dedicated Mac or VM, install `cargo-llvm-cov` (the [CI workflow](../.github/workflows/ci.yml) pins the version) and `llvm-tools-preview`. From the repository root with the default Cargo target directory:
+
+```sh
+(
+    set -e
+    cargo llvm-cov --locked --workspace --lcov --output-path target/workspace.lcov
+    export CARGO_TARGET_DIR="$PWD/target/llvm-cov-target"
+    coverage_env=$(cargo llvm-cov show-env --sh)
+    eval "$coverage_env"
+    export E2E_BIN="$CARGO_TARGET_DIR/debug/carry-desktop"
+    e2e/island.sh
+    e2e/live-loop.sh
+    cargo llvm-cov report --lcov --output-path target/workspace-and-live.lcov
+)
+```
+
+Compare the `crates/desktop/src/macos/` records in the two reports. Both scenarios must pass and quit cleanly to contribute complete profiles. The combined report is local and covers Rust only; it is not the [Sonar CI artifact](../.github/sonar.md).
+
 ## What `p104` proves
 
 `PASS`/`FAIL` lines are checks. `INFO` lines report latency and do not count as checks.
