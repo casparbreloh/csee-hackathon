@@ -50,6 +50,29 @@ PAGE = b"""<!doctype html><meta charset="utf-8"><title>Print proofs</title>
 
 
 class Fixture(BaseHTTPRequestHandler):
+    holding_score = threading.Event()
+    release_score = threading.Event()
+    resumed = threading.Event()
+    traces = set()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/public/otel/v1/traces":
+            spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            self.traces.add(spans[0]["traceId"])
+            if self.release_score.is_set():
+                self.resumed.set()
+        elif self.path == "/api/public/scores":
+            assert all(score["traceId"] in self.traces for score in body)
+            scores = {score["name"]: score["value"] for score in body}
+            if scores.get("accepted") == 0:
+                self.holding_score.set()
+                self.release_score.wait(5)
+        else:
+            return self.send_error(404)
+        self.send_response(202)
+        self.end_headers()
+
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -163,8 +186,9 @@ def exercise(home, url):
         run("open", url)
         listener = session+"-carry"
         run("connect",run("get","cdp-url")["cdpUrl"],name=listener)
-        live = subprocess.Popen([BINARY.parents[1] / "carry", "--browser", listener, "--trace", "--memory", "examples"],
-                                cwd=home, env=env, stdout=subprocess.PIPE, text=True)
+        live = subprocess.Popen([BINARY.parents[1] / "carry", "--browser", listener, "--trace", "--memory", "examples", "--langfuse"],
+                                cwd=home, env=dict(env, LANGFUSE_BASE_URL=url.removesuffix("/ticket"), LANGFUSE_PUBLIC_KEY="demo",
+                                                   LANGFUSE_SECRET_KEY="fixture"), stdout=subprocess.PIPE, text=True)
         for job in ("L-1", "L-2"):
             evaluate(f'job.textContent="{job}";reply.value="";reply.focus()')
             assert select.select([live.stdout],[],[],10)[0]
@@ -192,6 +216,19 @@ def exercise(home, url):
         result = json.loads(live.stdout.readline())
         assert result["outcome"] == "verified" and result["write"]["calls"] == 1
         print("PASS  real app observed two edits, rendered an inline hint and handled Tab")
+
+        evaluate("""window.addEventListener("keydown", () => reply.style.transform = "translateY(8px)",
+                    {capture:true, once:true});
+            job.textContent="L-3b";reply.value="";window.inputs=0;reply.focus()""")
+        wait_until(hint, True)
+        run("press", "Tab")
+        wait_until(hint, False)
+        observed = evaluate("[document.activeElement.ariaLabel, reply.value, inputs, submits]")
+        assert observed == ["Subject", "", 0, 0], observed
+        assert select.select([live.stdout], [], [], 4)[0]
+        assert json.loads(live.stdout.readline())["write"]["calls"] == 0
+        print("PASS  a field moving during keydown leaves Tab to the browser")
+
         for number, action in [(4, "Escape"), (5, "T")]:
             evaluate(f'job.textContent="L-{number}";reply.value="";window.inputs=0;reply.focus()')
             wait_until(hint, True)
@@ -202,7 +239,19 @@ def exercise(home, url):
             assert result["write"]["calls"] == 0
             assert result["outcome"] == ("dismissed" if number == 4 else "superseded")
             assert evaluate("reply.value").lower() == ("" if number == 4 else "t")
+            if number == 4:
+                assert Fixture.holding_score.wait(3)
         print("PASS  Escape and typing clear the inline value without accepting")
+        run("focus", "[aria-label=Subject]")
+        evaluate('job.textContent="L-6";reply.value="";reply.focus()')
+        assert select.select([live.stdout], [], [], 3)[0]
+        assert json.loads(live.stdout.readline())["outcome"] == "quiet"
+        correction = json.loads((Path(home) / "examples").read_text())[-1]
+        assert correction["item"] == "L-5"
+        assert correction["changes"][0]["value"].lower() == "t"
+        Fixture.release_score.set()
+        assert Fixture.resumed.wait(3)
+        print("PASS  a manual correction survives a pending score and export resumes")
 
         evaluate("""document.body.innerHTML='<table><thead><tr><th>Ticket<th>Kind<th>Queue</thead><tbody>'+
         ['F-1','F-2','F-3','F-4'].map(id=>'<tr><td>'+id+'<td>Loan<td><input id="'+id+'">').join('')+'</tbody></table>'""")
@@ -240,21 +289,23 @@ def exercise(home, url):
 
         evaluate("openPass(3)")
         wait_until(hint, True)
-        run("press", "Tab")
         assert evaluate("[zone.value,badge.value,written]") == ["", "", []]
         run("press", "Escape")
         wait_until(hint, False)
         assert evaluate("[zone.value,badge.value,written]") == ["", "", []]
-        print("PASS  focus on Zone before Badge, partial review and Escape leave both empty")
+        print("PASS  one Escape dismisses both values without an edit")
 
         evaluate("openPass(4)")
         wait_until(hint, True)
         run("press", "Tab")
-        run("press", "Tab")
         wait_until("written.length", 2)
         assert evaluate("[zone.value,badge.value,written]") == ["East", "Guest", ["zone", "badge"]]
-        print("PASS  consecutive Tabs write both fields once in preview order")
+        assert evaluate("[document.activeElement.id,zone.selectionStart,zone.selectionEnd]") == ["zone", 4, 4]
+        run("press", "Tab")
+        assert evaluate("[document.activeElement.id,written]") == ["badge", ["zone", "badge"]]
+        print("PASS  one Tab fills both fields, the next moves focus normally")
     finally:
+        Fixture.release_score.set()
         if live:
             live.terminate()
             live.wait(timeout=4)

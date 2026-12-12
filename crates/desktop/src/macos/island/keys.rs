@@ -1,25 +1,18 @@
+use carry_desktop::island::QuestionKeys;
 use core_foundation::runloop::{CFRunLoop, CFRunLoopSource, kCFRunLoopCommonModes};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField,
 };
+use objc2_app_kit::NSWorkspace;
 use std::{
     cell::RefCell,
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicU8, Ordering},
-    },
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 const DIGITS: [i64; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
 const ESCAPE: i64 = 53;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode {
-    Off,
-    Question,
-    Draw,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pressed {
@@ -27,7 +20,6 @@ pub(crate) enum Pressed {
     Escape,
 }
 
-static MODE: AtomicU8 = AtomicU8::new(0);
 static QUEUE: Mutex<Vec<Pressed>> = Mutex::new(Vec::new());
 static WAKE: OnceLock<fn()> = OnceLock::new();
 
@@ -35,35 +27,21 @@ thread_local! {
     static TAP: RefCell<Option<(CGEventTap<'static>, CFRunLoopSource)>> = const { RefCell::new(None) };
 }
 
-fn current() -> Mode {
-    match MODE.load(Ordering::SeqCst) {
-        1 => Mode::Question,
-        2 => Mode::Draw,
-        _ => Mode::Off,
-    }
-}
-
 pub(crate) fn watch(wake: fn()) {
     WAKE.get_or_init(|| wake);
 }
 
-pub(crate) fn mode(mode: Mode) {
-    let code = match mode {
-        Mode::Off => 0,
-        Mode::Question => 1,
-        Mode::Draw => 2,
-    };
-    MODE.store(code, Ordering::SeqCst);
+pub(crate) fn listen(choices: usize) {
     TAP.with(|held| {
         let mut held = held.borrow_mut();
-        match (mode, held.is_some()) {
-            (Mode::Off, true) => {
+        match (choices != 0, held.is_some()) {
+            (false, true) => {
                 if let Some((_, source)) = held.take() {
                     CFRunLoop::get_current()
                         .remove_source(&source, unsafe { kCFRunLoopCommonModes });
                 }
             }
-            (Mode::Question | Mode::Draw, false) => match tap() {
+            (true, false) => match tap(choices) {
                 Ok(installed) => *held = Some(installed),
                 Err(error) => eprintln!("{error}"),
             },
@@ -79,31 +57,61 @@ pub(crate) fn pressed() -> Vec<Pressed> {
         .unwrap_or_default()
 }
 
-fn tap() -> Result<(CGEventTap<'static>, CFRunLoopSource), String> {
+fn foreground() -> Option<i32> {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .map(|app| app.processIdentifier())
+}
+
+fn tap(choices: usize) -> Result<(CGEventTap<'static>, CFRunLoopSource), String> {
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
-        | CGEventFlags::CGEventFlagAlternate;
+        | CGEventFlags::CGEventFlagAlternate
+        | CGEventFlags::CGEventFlagSecondaryFn
+        | CGEventFlags::CGEventFlagShift;
+    let keys = std::cell::Cell::new(Some(QuestionKeys::new(foreground(), choices)));
+    let start = Instant::now();
     let tap = CGEventTap::new(
         CGEventTapLocation::Session,
         CGEventTapPlacement::HeadInsertEventTap,
         CGEventTapOptions::Default,
-        vec![CGEventType::KeyDown],
-        move |_, _, event| {
-            let mode = current();
-            if mode == Mode::Off || !(event.get_flags() & modifiers).is_empty() {
+        vec![
+            CGEventType::KeyDown,
+            CGEventType::LeftMouseDown,
+            CGEventType::RightMouseDown,
+            CGEventType::OtherMouseDown,
+            CGEventType::ScrollWheel,
+        ],
+        move |_, kind, event| {
+            let Some(mut pending) = keys.take() else {
+                return CallbackResult::Keep;
+            };
+            if !matches!(kind, CGEventType::KeyDown) || start.elapsed() >= Duration::from_secs(15) {
                 return CallbackResult::Keep;
             }
+            let plain = (event.get_flags() & modifiers).is_empty()
+                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0;
             let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
-            let pressed = match (mode, code) {
-                (_, ESCAPE) => Pressed::Escape,
-                (Mode::Question, code) => match DIGITS.iter().position(|digit| *digit == code) {
-                    Some(at) => Pressed::Digit(char::from(b'1' + at as u8)),
-                    None => return CallbackResult::Keep,
-                },
-                _ => return CallbackResult::Keep,
+            let key = if code == ESCAPE {
+                Some('\u{1b}')
+            } else {
+                DIGITS
+                    .iter()
+                    .position(|digit| *digit == code)
+                    .map(|at| char::from(b'1' + at as u8))
+            };
+            let Some(key) = pending.press(foreground(), key, plain) else {
+                return CallbackResult::Keep;
+            };
+            let pressed = if key == '\u{1b}' {
+                Pressed::Escape
+            } else {
+                Pressed::Digit(key)
             };
             if let Ok(mut queue) = QUEUE.lock() {
                 queue.push(pressed);
+            } else {
+                return CallbackResult::Keep;
             }
             if let Some(wake) = WAKE.get() {
                 wake();

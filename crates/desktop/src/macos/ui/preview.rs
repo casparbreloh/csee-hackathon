@@ -1,8 +1,8 @@
-use super::{Offer, Pick, Stop, draw::screen, ghost};
+use super::{Offer, Pick, draw::screen, ghost};
 use crate::macos::offer::{adapter, bundle, retained, staged};
 use carry_agent::{OfferExit, Proposal};
 use carry_desktop::{
-    marker::{CURSOR, Placed, Rect, Spot, place},
+    marker::{CURSOR, Placed, Rect},
     preview::{self, Suggestion, Targets, ghost_cell, items},
 };
 use objc2::MainThreadMarker;
@@ -42,7 +42,7 @@ pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::
     for item in &items {
         println!("Offer · {item}");
     }
-    let mut shown = staged(&first, &areas, mtm);
+    let mut shown = staged(&first, &areas, mtm).ok_or("Could not show the entire change")?;
     match shown.hold(&app, false, mtm)? {
         Pick::Primary => {
             let verified = match preview::accept_file(offer, path, retained(targets)).await {
@@ -59,7 +59,7 @@ pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::
                     false
                 }
             };
-            shown.settle(verified, mtm);
+            shown.settle(verified, super::AfterTab::Follow, mtm);
         }
         Pick::Dismissed => {
             println!("Dismissed");
@@ -102,9 +102,10 @@ pub(crate) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
                 width: MOCK.width,
                 height: MOCK.height,
             };
-            let shown = ghost::cell(&area, value, mtm);
-            let at = place(Spot::Cell, area.rect(), shown.end, screen(mtm));
-            if let Some(offer) = Offer::new(vec![shown], vec![Stop { at, ghost: Some(0) }], mtm) {
+            let Some(shown) = ghost::cell(&area, value, mtm) else {
+                return;
+            };
+            if let Some(offer) = Offer::new(vec![shown], 0, mtm) {
                 offer.linger(6.);
             }
         }

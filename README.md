@@ -22,7 +22,7 @@ cargo run --locked -p carry -- --browser work --item Ticket --match Kind --trace
 cargo run --locked -p carry -- --app 'Print Desk' --item Ticket --match Kind --trace
 ```
 
-Choose one command and substitute your own session, app and labels. Run one watcher per app so two listeners cannot compete for Tab. For browser discovery, omit both labels if just one context value contains digits. Enter the same kind of change on two different records, then focus a matching empty field. The browser shows the proposed values together. Tab advances the marker. The final Tab applies the preview and reads it back. Escape or typing cancels. A failed readback stops the remaining writes. Earlier writes may remain.
+Choose one command and substitute your own session, app and labels. Run one watcher per app so two listeners cannot compete for Tab. For browser discovery, omit both labels if just one context value contains digits. Enter the same kind of change on two different records, then focus a matching empty field. The browser shows the proposed values together. One Tab applies all visible suggestions and reads each one back. Escape or typing cancels. A failed readback stops the remaining writes. Earlier writes may remain.
 
 The [inline agent](crates/carry/src/agent/) learns settled [activity](crates/carry/src/agent/activity.rs) and binds each [review](crates/carry/src/agent/review.rs) to its original target. [Agent Browser](crates/carry/src/adapters/browser/) handles pages. [Agent Desktop](crates/carry/src/adapters/desktop.rs) reads native controls and [Rune](crates/carry/src/bin/carry/overlay.rs) draws one field hint at a time. On macOS grant Accessibility and keyboard access. Windows and Linux support clicking the marker where placement is available. Native runs have been verified on macOS only.
 
@@ -43,7 +43,7 @@ python3 -B e2e/browser.py
 
 `lint/approval` checks the headless build and compiles examples of invalid approvals to confirm Rust rejects them. Browser checks use a temporary profile with fictional data, `agent-browser` on PATH and `AGENT_BROWSER_EXECUTABLE_PATH` pointing to Chromium.
 
-[Focus cases](evals/focus.jsonl) evaluate one decision. [Activity flows](evals/activity.jsonl) replay settled observations in order, with fresh memory per line. The agent sees only the current event and prior examples. `--trace` emits counts, timings and outcomes without field contents. Decision timing excludes rendering. For opt-in Langfuse export pass `--langfuse` with `LANGFUSE_BASE_URL`, `LANGFUSE_SECRET_KEY` and either `LANGFUSE_PUBLIC_KEY` or `LANGFUSE_PROJECT_ID`.
+[Focus cases](evals/focus.jsonl) evaluate one decision. [Activity flows](evals/activity.jsonl) replay settled observations in order, with fresh memory per line. The agent sees only the current event and prior examples. `--trace` emits counts, timings and outcomes without field contents. Decision timing excludes rendering. For opt-in Langfuse export pass `--langfuse` with `LANGFUSE_BASE_URL`, `LANGFUSE_SECRET_KEY` and either `LANGFUSE_PUBLIC_KEY` or `LANGFUSE_PROJECT_ID`. The inline watcher sends traces in order on a separate thread. It drops a new trace with a warning if 32 are already queued. Stopping the app can leave pending exports unsent. The evaluator waits for each response and fails on a rejected export.
 
 ## Shared model settings
 
@@ -69,7 +69,7 @@ Use a dedicated Mac desktop session for interactive tests. Grant Accessibility t
 CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
 ```
 
-With [learning enabled](crates/desktop/docs/live-loop.md#learned-routines), repeat the same edit on two different rows, forms or files. Move to a third matching item. Carry can show a [Tab marker](crates/desktop/docs/marker.md) without a written workflow. **Tab** rechecks the item and applies the change. **Esc** dismisses it. Carry ignores matching echoes of its own writes for 60 seconds. Pausing clears the examples.
+With [learning enabled](crates/desktop/docs/live-loop.md#learned-routines), repeat the same edit on two different rows, forms or files. Move to a third matching item. Carry can show a [Tab marker](crates/desktop/docs/marker.md) without a written workflow. Press **Tab** once to recheck the item and apply the visible changes together. **Esc** dismisses the suggestion. Carry ignores matching echoes of its own writes for 60 seconds. Pausing clears the examples.
 
 Carry also keeps a small [memory](crates/agent/README.md#memory) of rules in `~/Library/Application Support/Carry/memory.json` (set `CARRY_MEMORY` to move it). A correction you accept, "remember: new vendors go to Vendor review" typed in the [island](crates/desktop/docs/island.md) or said, and a learned offer you accept become rules that survive a restart. **Carry remembers** in the menu lists them, with ✕ to forget one.
 

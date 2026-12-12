@@ -497,6 +497,95 @@ async fn unclear_speech_stays_quiet() {
 }
 
 #[tokio::test]
+async fn spoken_cancellation_retires_the_suggestion_before_another_tab() {
+    for transcript in [
+        "No, cancel that.",
+        "Nein, abbrechen!",
+        "Stop.",
+        "Stopp, vergiss das bitte.",
+    ] {
+        let mut office = office();
+        let mut coordinator = Coordinator::default();
+        let suggestion = said(
+            &mut coordinator,
+            &mut office,
+            "set these to Vendor review",
+            selected(),
+            1_000,
+        )
+        .await
+        .unwrap();
+        let focus = Focus::Suggestion {
+            changes: suggestion.changes().to_vec(),
+        };
+        coordinator.request(request(transcript, focus, 2_000));
+        assert!(
+            matches!(
+                coordinator.retirement(&suggestion, |_| 2_001),
+                Some(OfferExit::Superseded)
+            ),
+            "{transcript}"
+        );
+        assert!(coordinator.due(&mut office, 2_002).is_none());
+        let (applied, _) = tab(&mut coordinator, suggestion, &mut office);
+        assert_eq!(applied.unwrap_err(), Declined::Changed);
+        assert!(office.log().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn cancellation_drops_queued_and_in_flight_requests() {
+    let mut office = office();
+    let mut coordinator = Coordinator::default();
+    assert!(coordinator.request(request("set these to Amber", selected(), 1)));
+    let ready = coordinator.due(&mut office, 2).unwrap();
+    coordinator.request(request("Cancel that.", selected(), 3));
+    assert!(coordinator.waiting().is_none());
+    let decided = Coordinator::decide(ready, None).await;
+    assert!(coordinator.settle(decided, &mut office, |_| 4).is_none());
+}
+
+#[tokio::test]
+async fn cancellation_cannot_be_interpreted_as_a_replacement() {
+    let mut office = office();
+    let mut coordinator = Coordinator::default();
+    let offered = said(
+        &mut coordinator,
+        &mut office,
+        "set these to Vendor review",
+        selected(),
+        1_000,
+    )
+    .await
+    .unwrap();
+    let focus = Focus::Suggestion {
+        changes: offered.changes().to_vec(),
+    };
+    let reads = Reads::take(&focus, &mut office).unwrap();
+    let (http, client) = model(json!({"kind":"correct","value":"cancel that"}));
+    for text in [
+        "No, cancel that.",
+        "Nein, abbrechen.",
+        "Stop. Forget what I just said.",
+    ] {
+        let req = request(text, focus.clone(), 2_000);
+        for matcher in [Some(described(&client)), None] {
+            let (intent, trace) = hear(&req, &reads, matcher).await;
+            assert_eq!(intent, Intent::Unclear, "{text}");
+            assert!(!trace.model_called());
+        }
+        assert_eq!(parse(text), Said::Unclear);
+    }
+    assert!(http.requests().is_empty());
+    assert_eq!(
+        parse("No, Stop payment."),
+        Said::No {
+            value: "Stop payment".into()
+        }
+    );
+}
+
+#[tokio::test]
 async fn correct_replaces_the_ghost_value_and_tab_applies_it() {
     let mut office = office();
     let mut coordinator = Coordinator::default();
