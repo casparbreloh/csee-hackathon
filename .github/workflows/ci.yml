@@ -53,6 +53,58 @@ jobs:
       - name: Watcher scenarios
         run: python3 -B .github/digest/test_digest.py
 
+  sonar:
+    name: SonarQube Cloud
+    needs: [ci, macos]
+    if: >-
+      vars.SONAR_ORGANIZATION != '' &&
+      vars.SONAR_PROJECT_KEY != '' &&
+      ((github.event_name == 'pull_request' &&
+        github.base_ref == 'main' &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check Sonar credentials
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::error::Add the SONAR_TOKEN repository secret before enabling Sonar analysis."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust coverage component
+        run: rustup component add llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@eaa34fc5f75c79d98059fe0ff7f05daa4b8d9b3c
+        with:
+          tool: cargo-llvm-cov@0.9.4
+          fallback: none
+
+      - name: Generate Rust coverage
+        run: |
+          cargo llvm-cov --locked --workspace --lcov --output-path target/sonar.lcov
+          test -s target/sonar.lcov
+
+      - name: Scan and wait for quality gate
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >-
+            -Dsonar.organization=${{ vars.SONAR_ORGANIZATION }}
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
+
   macos:
     name: macOS
     runs-on: macos-latest
