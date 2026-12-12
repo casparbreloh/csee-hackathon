@@ -1,6 +1,4 @@
-use crate::Context;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "branch", rename_all = "snake_case")]
@@ -76,20 +74,5 @@ impl Plan {
             .map(|(_, change)| change)
             .collect();
         Some((&self.changes[ghost], also))
-    }
-}
-
-impl Context {
-    pub fn runs_to(&self, destination: &str) -> usize {
-        let destination = destination.trim().to_lowercase();
-        if destination.is_empty() {
-            return 0;
-        }
-        self.demonstrations
-            .iter()
-            .filter(|example| example.result.queue.trim().to_lowercase() == destination)
-            .map(|example| example.result.id.as_str())
-            .collect::<HashSet<_>>()
-            .len()
     }
 }

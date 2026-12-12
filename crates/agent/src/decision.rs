@@ -57,7 +57,7 @@ impl Context {
                 || !valid_events(events)
                 || events.iter().any(|event| event.item != result.id)
                 || result.queue.trim().is_empty()
-                || selected.in_queue(result.queue.trim())
+                || selected.in_queue(&result.queue)
             {
                 return None;
             }

@@ -108,3 +108,28 @@ fn matching_is_canonical_but_preserves_case_units_and_punctuation() {
         ));
     }
 }
+
+#[test]
+fn the_current_queue_cannot_be_a_completion_under_another_spelling() {
+    let request = |id: &str, queue: &str| Request {
+        id: id.into(),
+        queue: queue.into(),
+    };
+    for (current, recorded, destination) in [
+        ("Café", "Cafe\u{301}", "Red"),
+        ("Intake", "IntaKe", "Red"),
+        ("Intake", "Blue", "IntaKe"),
+    ] {
+        let history = [
+            ("Other", request("A", recorded)),
+            ("K", request("B", destination)),
+        ];
+        let (decision, trace) =
+            Trace::route_exact(&request("C", current), "K", &history, &[destination]);
+        assert!(
+            matches!(decision, Decision::Wait),
+            "{current} {recorded} {destination}"
+        );
+        assert!(!trace.model_called());
+    }
+}
