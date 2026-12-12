@@ -203,13 +203,13 @@ nap 0.5
 [ -z "$(document_text)" ]
 check "read back: document still empty after Esc" $?
 
-menu_open && menu_click 'Pause Carry'
+menu_open && menu_click 'Carry active'
 wait_count '^Status: paused$' 1 5
 [ "$(item_state)" = "Carry: paused" ]
-check "Pause Carry pauses" $? "$(item_state)" || finish
+check "Carry active off pauses" $? "$(item_state)" || finish
 menu_open
-menu_names | grep -q 'Resume'
-check "menu offers Resume while paused" $? "$(menu_names)"
+[ -z "$(menu_names | grep 'Pause for 1 hour')" ] && menu_names | grep -q 'Carry active'
+check "menu offers Carry active, not Pause for 1 hour, while paused" $? "$(menu_names)"
 shot_menu paused
 menu_close
 GHOSTS=$(count_of "$TEXT_GHOST")
@@ -221,9 +221,9 @@ textedit 'activate' > /dev/null
 nap 6
 [ "$(count_of "$TEXT_GHOST")" = "$GHOSTS" ] && [ "$(count_of '^Status: offer showing$')" = "$OFFERS" ]
 check "paused: no offer after a fresh trigger" $? "$(count_of "$TEXT_GHOST") ghost lines"
-menu_open && menu_click 'Resume'
+menu_open && menu_click 'Carry active'
 wait_count '^Status: (watching|offer showing)$' $((AWAKE + 1)) 5
-check "Resume resumes" $?
+check "Carry active on resumes" $?
 wait_count "$TEXT_GHOST" $((GHOSTS + 1)) 30
 check "offer returns after Resume" $?
 nap 1
@@ -256,7 +256,7 @@ NAMES=$(menu_names)
 [ "$(item_state)" = "Carry: paused" ] && echo "$NAMES" | grep -q 'Paused · resumes in 60 min'
 check "Pause for 1 hour shows when it resumes" $? "$NAMES"
 shot_menu paused-hour
-menu_click 'Resume'
+menu_click 'Carry active'
 wait_count "$TABLE_GHOST" 3 30
 check "Resume looks again: the dismissed table offer returns" $? "$(item_state)"
 nap 1

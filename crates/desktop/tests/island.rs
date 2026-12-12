@@ -263,6 +263,10 @@ fn inactive_carry_offers_nothing_but_the_island_still_opens() {
     wakes.wake(Wake::Trigger);
     assert!(!shell.active(now));
     assert_eq!(wakes.due(&shell, now), None);
+    assert!(shell.may_ask());
+    shell.offering(true);
+    assert!(!shell.may_ask());
+    shell.offering(false);
     let mut island = Island::new(shell.active(now));
     island.tap();
     assert!(island.chatting());

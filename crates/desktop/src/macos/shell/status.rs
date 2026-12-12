@@ -24,6 +24,7 @@ struct View {
     status: Status,
     headline: String,
     paused: bool,
+    drawing: bool,
     recent: Vec<(String, String, Vec<String>)>,
     colour: Colour,
 }
@@ -94,6 +95,7 @@ impl Bar {
     pub(super) fn render(
         &mut self,
         shell: &Shell,
+        drawing: bool,
         now: Instant,
         mtm: MainThreadMarker,
     ) -> Option<Status> {
@@ -101,6 +103,7 @@ impl Bar {
             status: shell.status(now),
             headline: shell.headline(now),
             paused: shell.paused(now),
+            drawing,
             recent: shell
                 .recent()
                 .map(|entry| {
@@ -199,12 +202,13 @@ impl Bar {
         self.menu.removeAllItems();
         self.add(&format!("Carry · {}", view.headline), None, mtm);
         self.separator(mtm);
-        if view.paused {
-            self.add("Resume", Some(Action::Resume), mtm);
-        } else {
-            self.add("Pause Carry", Some(Action::Pause), mtm);
+        let active = self.add("Carry active", Some(Action::Active), mtm);
+        active.setState(isize::from(!view.paused));
+        if !view.paused {
             self.add("Pause for 1 hour", Some(Action::PauseHour), mtm);
         }
+        let draw = self.add("Draw mode", Some(Action::Draw), mtm);
+        draw.setState(isize::from(view.drawing));
         self.separator(mtm);
         self.add("Recent", None, mtm);
         if view.recent.is_empty() {

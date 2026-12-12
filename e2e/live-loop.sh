@@ -169,10 +169,10 @@ nap 0.5
 [ "$(queue 6)" = "missing value" ] && in_intake P-105.txt && [ "$(queue 5)" = "Vendor review" ]
 check "read back: Esc wrote nothing" $? "$(queue 6)"
 
-menu_open && menu_click 'Pause Carry'
+menu_open && menu_click 'Carry active'
 wait_count '^Status: paused$' 1 5
 [ "$(item_state)" = "Carry: paused" ]
-check "Pause Carry pauses" $? "$(item_state)" || finish
+check "Carry active off pauses" $? "$(item_state)" || finish
 TRIGGERS=$(count_of '^Trigger: ')
 OFFERS=$(count_of '^Offer shown')
 select_file P-106.txt
@@ -182,9 +182,9 @@ check "paused: no trigger and no offer" $? "$(grep -E '^(Trigger|Offer)' "$LOG" 
 [ "$(queue 7)" = "missing value" ]
 check "paused: nothing written" $?
 
-menu_open && menu_click 'Resume'
+menu_open && menu_click 'Carry active'
 wait_count '^Status: watching$' 2 5
-check "Resume resumes" $? "$(grep "^Status" "$LOG" | tail -1)"
+check "Carry active on resumes" $? "$(grep "^Status" "$LOG" | tail -1)"
 nap 2
 select_file P-105.txt
 select_file P-106.txt

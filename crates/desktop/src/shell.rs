@@ -110,6 +110,10 @@ impl Shell {
         self.permitted && !self.offering && !self.paused(now)
     }
 
+    pub fn may_ask(&self) -> bool {
+        self.permitted && !self.offering
+    }
+
     pub fn offering(&mut self, offering: bool) {
         self.offering = offering;
     }
@@ -217,6 +221,7 @@ pub enum Wake {
     Settled,
     Tick,
     Talk,
+    Island,
 }
 
 #[derive(Debug)]

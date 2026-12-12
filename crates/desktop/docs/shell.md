@@ -20,9 +20,13 @@ A template SF Symbol shows the state at a glance. Its accessibility description 
 | needs permission | `lock.trianglebadge.exclamationmark` | Accessibility is missing, so nothing is offered |
 | error | `exclamationmark.triangle` | The last poll or offer failed. The next healthy poll clears it. |
 
-The menu shows the state line, **Pause Carry** / **Pause for 1 hour** (or **Resume**), **Recent** (the last 5 receipts, newest first, each with the receipt title, the app's change summary and a relative time; its submenu lists every receipt line, or the title when there are none), **Cursor colour** (six presets with a colour dot and a check mark on the active one; see [the marker](marker.md)), **Permissions…** and **Quit Carry** (⌘Q).
+The menu shows the state line, **Carry active** (a check mark when on; off pauses everything), **Pause for 1 hour** (only while active), **Draw mode** (see [the island](island.md)), **Recent** (the last 5 receipts, newest first, each with the receipt title, the app's change summary and a relative time; its submenu lists every receipt line, or the title when there are none), **Cursor colour** (six presets with a colour dot and a check mark on the active one; see [the marker](marker.md)), **Permissions…** and **Quit Carry** (⌘Q).
 
-**Resume looks again.** Resuming, by hand or when the hour runs out, re-arms the watch source, so an offer that is still due shows again, even one dismissed before the pause. While paused, the source isn't polled at all.
+**Turning Carry active on looks again.** Turning it on, by hand or when the hour runs out, re-arms the watch source, so an offer that is still due shows again, even one dismissed before the pause. While paused, the source isn't polled at all.
+
+## Island
+
+The shell also runs the [Carry island](island.md) under the notch: tap right ⌥ to open the chat, hold it to talk. While Carry is inactive, explicit requests still go through; workflows and learned routines don't.
 
 ## Permissions
 

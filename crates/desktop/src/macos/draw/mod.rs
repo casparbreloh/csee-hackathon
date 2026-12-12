@@ -5,7 +5,7 @@ use super::{
     ui::{colour, cursor_colour},
 };
 use carry_desktop::{
-    draw::{Drawing, Point, Spot},
+    draw::{Drawing, Element, Point, Spot},
     locate::layout,
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
@@ -82,7 +82,7 @@ fn survey() -> Result<Option<(Surface, Vec<Spot>)>> {
     let labels = spots
         .iter()
         .filter_map(|spot| match &spot.element {
-            carry_desktop::draw::Element::Field { label } => Some(label.clone()),
+            Element::Field { label } => Some(label.clone()),
             _ => None,
         })
         .collect();
@@ -204,13 +204,34 @@ impl Overlay {
         }
     }
 
-    fn finish(&mut self, stroke: &[Point]) -> usize {
-        if self.read.is_none() {
-            match survey() {
-                Ok(read) => self.read = read,
-                Err(error) => println!("Draw: {error}"),
-            }
+    pub(crate) fn prepare(&mut self) {
+        if self.read.is_some() {
+            return;
         }
+        match survey() {
+            Ok(read) => self.read = read,
+            Err(error) => println!("Draw: {error}"),
+        }
+        let Some((_, spots)) = &self.read else {
+            println!("Draw: nothing to mark here");
+            return;
+        };
+        println!("Draw: {} elements under the overlay", spots.len());
+        for spot in spots {
+            let name = match &spot.element {
+                Element::Cell { row, column } => format!("{row} · {column}"),
+                Element::Field { label } => label.clone(),
+                Element::File { name } => name.clone(),
+            };
+            println!(
+                "Draw: {name} at {:.0} {:.0} {:.0} {:.0}",
+                spot.rect.x, spot.rect.y, spot.rect.width, spot.rect.height
+            );
+        }
+    }
+
+    fn finish(&mut self, stroke: &[Point]) -> usize {
+        self.prepare();
         let Some((_, spots)) = &self.read else {
             return 0;
         };

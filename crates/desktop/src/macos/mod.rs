@@ -247,10 +247,7 @@ fn present<E: Eq, D: Demo<E>>(
         Decision::Wait => return Ok(()),
         Decision::Ask(question) => {
             if refresh()?.is_some() {
-                println!("{}", question.question);
-                for (i, option) in question.options.iter().enumerate() {
-                    println!("  {}. {option}", i + 1);
-                }
+                island::question(&question, mtm);
             }
             return Ok(());
         }

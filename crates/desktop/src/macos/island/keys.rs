@@ -4,7 +4,7 @@ use core_graphics::event::{
     CGEventType, CallbackResult, EventField,
 };
 use std::sync::{
-    Mutex,
+    Mutex, OnceLock,
     atomic::{AtomicU8, Ordering},
 };
 
@@ -26,6 +26,7 @@ pub(crate) enum Pressed {
 
 static MODE: AtomicU8 = AtomicU8::new(0);
 static QUEUE: Mutex<Vec<Pressed>> = Mutex::new(Vec::new());
+static WATCHED: OnceLock<Result<(), String>> = OnceLock::new();
 
 fn current() -> Mode {
     match MODE.load(Ordering::SeqCst) {
@@ -52,6 +53,10 @@ pub(crate) fn pressed() -> Vec<Pressed> {
 }
 
 pub(crate) fn watch(wake: fn()) -> Result<(), String> {
+    WATCHED.get_or_init(|| tap(wake)).clone()
+}
+
+fn tap(wake: fn()) -> Result<(), String> {
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate;

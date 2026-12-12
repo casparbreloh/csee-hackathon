@@ -2,7 +2,11 @@ mod keys;
 
 pub(crate) use self::keys::{Mode, Pressed, mode, pressed, watch};
 
-use super::ui::{colour, cursor_colour};
+use super::{
+    draw::Overlay,
+    ui::{colour, cursor_colour},
+};
+use carry_agent::Question;
 use carry_desktop::{
     island::{BACKGROUND, Display, Island, RADIUS, SECONDARY, View, place},
     marker::{Colour, Rect},
@@ -12,13 +16,21 @@ use objc2::{
     rc::Retained,
     runtime::{Bool, NSObjectProtocol},
 };
+use objc2_app_kit::{NSApplication, NSEventMask};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSEvent, NSEventType, NSFont, NSPanel, NSResponder,
     NSRunningApplication, NSScreen, NSStatusBar, NSStatusWindowLevel, NSTextField, NSView,
     NSWindow, NSWindowStyleMask, NSWorkspace,
 };
+use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use std::time::Instant;
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+const WAIT: Duration = Duration::from_secs(20);
 
 const PAD: f64 = 14.;
 const ROW: f64 = 24.;
@@ -86,7 +98,7 @@ pub(crate) fn display(mtm: MainThreadMarker) -> Display {
         let left = screen.auxiliaryTopLeftArea();
         let right = screen.auxiliaryTopRightArea();
         let notch = (inset > 0. && left.size.width > 0. && right.size.width > 0.)
-            .then(|| (left.origin.x + left.size.width, right.origin.x));
+            .then_some((left.origin.x + left.size.width, right.origin.x));
         (inset, notch)
     } else {
         (0., None)
@@ -121,7 +133,7 @@ fn size(shown: &Shown) -> (f64, f64) {
         _ if shown.chat => (WIDE, 86.),
         View::Compact => (196., COMPACT_HEIGHT),
         View::Listening { .. } | View::Thinking { .. } => (340., 58.),
-        View::Answer { lines } => (WIDE, 44. + 18. * lines.len().max(1) as f64),
+        View::Answer { lines } => (WIDE, 26. + 19. * lines.len().max(1) as f64),
         View::Question { options, .. } => (WIDE, 62. + ROW * options.len() as f64),
         View::Unclear => (300., 58.),
         View::Done { .. } => (340., 40.),
@@ -133,9 +145,7 @@ fn text(
     words: &str,
     at: (f64, f64),
     width: f64,
-    size: f64,
-    weight: f64,
-    ink: &NSColor,
+    (size, weight, ink): (f64, f64, &NSColor),
     mtm: MainThreadMarker,
 ) {
     let label = NSTextField::labelWithString(&NSString::from_str(words), mtm);
@@ -274,6 +284,10 @@ impl Panel {
         } else if !shown.chat && was_chat {
             self.release();
         }
+        println!(
+            "Island frame: {:.0} {:.0} {:.0} {:.0}",
+            at.x, at.y, at.width, at.height
+        );
         println!("Island: {}", word(&shown));
         self.shown = Some(shown);
         true
@@ -292,9 +306,7 @@ impl Panel {
                 shown.caption,
                 (PAD + 13., 10.),
                 180.,
-                11.5,
-                0.3,
-                &muted,
+                (11.5, 0.3, &muted),
                 mtm,
             );
             let x = right(view, "✎ Draw", 10., 11.5, &ink, mtm);
@@ -310,9 +322,7 @@ impl Panel {
                 "↵ send · esc close · hold right ⌥ to talk",
                 (PAD, 64.),
                 inner,
-                10.5,
-                0.,
-                &muted,
+                (10.5, 0., &muted),
                 mtm,
             );
             return;
@@ -325,9 +335,7 @@ impl Panel {
                     shown.caption,
                     (PAD + 13., 7.),
                     inner - 13.,
-                    12.,
-                    0.3,
-                    &white,
+                    (12., 0.3, &white),
                     mtm,
                 );
             }
@@ -359,9 +367,7 @@ impl Panel {
                     line,
                     (left, 10.),
                     width - left - PAD,
-                    13.,
-                    0.3,
-                    &white,
+                    (13., 0.3, &white),
                     mtm,
                 );
                 text(
@@ -369,9 +375,7 @@ impl Panel {
                     "release to send",
                     (left, 31.),
                     width - left - PAD,
-                    11.,
-                    0.,
-                    &muted,
+                    (11., 0., &muted),
                     mtm,
                 );
             }
@@ -382,9 +386,7 @@ impl Panel {
                     "Thinking…",
                     (PAD + 13., 10.),
                     inner - 13.,
-                    13.,
-                    0.3,
-                    &white,
+                    (13., 0.3, &white),
                     mtm,
                 );
                 text(
@@ -392,9 +394,7 @@ impl Panel {
                     &format!("“{asked}”"),
                     (PAD + 13., 31.),
                     inner - 13.,
-                    11.,
-                    0.,
-                    &muted,
+                    (11., 0., &muted),
                     mtm,
                 );
             }
@@ -406,9 +406,7 @@ impl Panel {
                     first,
                     (PAD, 10.),
                     hint - PAD - 8.,
-                    13.5,
-                    0.4,
-                    &white,
+                    (13.5, 0.4, &white),
                     mtm,
                 );
                 for (at, line) in lines.iter().enumerate().skip(1) {
@@ -417,15 +415,13 @@ impl Panel {
                         line,
                         (PAD, 12. + 19. * at as f64),
                         inner,
-                        11.5,
-                        0.,
-                        &muted,
+                        (11.5, 0., &muted),
                         mtm,
                     );
                 }
             }
             View::Question { question, options } => {
-                text(view, question, (PAD, 10.), inner, 13.5, 0.4, &white, mtm);
+                text(view, question, (PAD, 10.), inner, (13.5, 0.4, &white), mtm);
                 let height = view.frame().size.height;
                 for (at, option) in options.iter().enumerate() {
                     let top = 34. + ROW * at as f64;
@@ -436,9 +432,7 @@ impl Panel {
                         &number,
                         (PAD + 4.5, top + 2.),
                         12.,
-                        11.,
-                        0.5,
-                        &ink,
+                        (11., 0.5, &ink),
                         mtm,
                     );
                     text(
@@ -446,9 +440,7 @@ impl Panel {
                         option,
                         (PAD + 26., top),
                         inner - 26.,
-                        13.,
-                        0.2,
-                        &white,
+                        (13., 0.2, &white),
                         mtm,
                     );
                     self.rows.push((
@@ -465,9 +457,7 @@ impl Panel {
                     &keys,
                     (PAD, 38. + ROW * options.len() as f64),
                     inner,
-                    10.5,
-                    0.,
-                    &muted,
+                    (10.5, 0., &muted),
                     mtm,
                 );
             }
@@ -478,9 +468,7 @@ impl Panel {
                     "Didn’t catch that",
                     (PAD + 13., 10.),
                     inner - 13.,
-                    13.5,
-                    0.4,
-                    &white,
+                    (13.5, 0.4, &white),
                     mtm,
                 );
                 text(
@@ -488,9 +476,7 @@ impl Panel {
                     "Try “set these to …”",
                     (PAD + 13., 31.),
                     inner - 13.,
-                    11.,
-                    0.,
-                    &muted,
+                    (11., 0., &muted),
                     mtm,
                 );
             }
@@ -500,15 +486,13 @@ impl Panel {
                 } else {
                     ("×", colour(0xe08a00))
                 };
-                text(view, sign, (PAD, 10.), 16., 14., 0.6, &tint, mtm);
+                text(view, sign, (PAD, 10.), 16., (14., 0.6, &tint), mtm);
                 text(
                     view,
                     line,
                     (PAD + 20., 11.),
                     inner - 20.,
-                    13.,
-                    0.3,
-                    &white,
+                    (13., 0.3, &white),
                     mtm,
                 );
             }
@@ -557,16 +541,6 @@ impl Panel {
         }
     }
 
-    pub(crate) fn mine(&self, event: &NSEvent) -> bool {
-        event.windowNumber() == self.window_number()
-            && matches!(
-                event.r#type(),
-                NSEventType::LeftMouseDown
-                    | NSEventType::LeftMouseUp
-                    | NSEventType::LeftMouseDragged
-            )
-    }
-
     fn focus_chat(&mut self) {
         self.front = NSWorkspace::sharedWorkspace().frontmostApplication();
         self.field.setStringValue(&NSString::new());
@@ -581,13 +555,8 @@ impl Panel {
         self.panel.orderOut(None);
         self.panel.orderFrontRegardless();
         if let Some(front) = self.front.take() {
-            #[allow(deprecated)]
             front.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
         }
-    }
-
-    pub(crate) fn frame(&self) -> NSRect {
-        self.panel.frame()
     }
 
     pub(crate) fn close(&self) {
@@ -612,4 +581,109 @@ fn word(shown: &Shown) -> String {
             format!("done · {} {line}", if *verified { "✓" } else { "×" })
         }
     }
+}
+
+pub(crate) struct Front {
+    pub(crate) island: Island,
+    pub(crate) panel: Panel,
+    pub(crate) overlay: Option<Overlay>,
+}
+
+pub(crate) type Shared = Rc<RefCell<Front>>;
+
+impl Front {
+    pub(crate) fn shared(active: bool, mtm: MainThreadMarker) -> Shared {
+        Rc::new(RefCell::new(Self {
+            island: Island::new(active),
+            panel: Panel::new(mtm),
+            overlay: None,
+        }))
+    }
+
+    pub(crate) fn show(&mut self, mtm: MainThreadMarker) {
+        self.panel.render(&self.island, mtm);
+        mode(match self.island.view() {
+            View::Question { .. } => Mode::Question,
+            View::Compact | View::Unclear | View::Done { .. } if self.overlay.is_some() => {
+                Mode::Draw
+            }
+            _ => Mode::Off,
+        });
+    }
+
+    pub(crate) fn draw(&mut self, on: bool, mtm: MainThreadMarker) {
+        match (on, self.overlay.take()) {
+            (true, None) => {
+                println!("Draw: on");
+                let mut overlay = Overlay::open(mtm);
+                overlay.prepare();
+                self.overlay = Some(overlay);
+            }
+            (true, Some(overlay)) => self.overlay = Some(overlay),
+            (false, Some(overlay)) => {
+                overlay.close();
+                println!("Draw: off");
+            }
+            (false, None) => {}
+        }
+        self.island.draw(self.overlay.is_some());
+        if on && self.island.chatting() {
+            self.island.escape();
+        }
+        self.show(mtm);
+    }
+}
+
+pub(crate) fn question(asked: &Question, mtm: MainThreadMarker) -> Option<String> {
+    println!(
+        "Question: {} · {}",
+        asked.question,
+        asked.options.join(" | ")
+    );
+    if let Err(error) = watch(|| {}) {
+        eprintln!("{error}");
+    }
+    let mut front = Front {
+        island: Island::new(true),
+        panel: Panel::new(mtm),
+        overlay: None,
+    };
+    front.island.ask(&asked.question, asked.options.clone());
+    front.show(mtm);
+    let app = NSApplication::sharedApplication(mtm);
+    let began = Instant::now();
+    let chosen = 'wait: loop {
+        if began.elapsed() >= WAIT {
+            break None;
+        }
+        let until = NSDate::dateWithTimeIntervalSinceNow(0.05);
+        while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+            NSEventMask::Any,
+            Some(&until),
+            unsafe { NSDefaultRunLoopMode },
+            true,
+        ) {
+            if let Some(Input::Choose(index)) = front.panel.click(&event) {
+                break 'wait front.island.choose(index);
+            }
+            app.sendEvent(&event);
+        }
+        for key in pressed() {
+            match key {
+                Pressed::Escape => break 'wait None,
+                Pressed::Digit(digit) => {
+                    if let Some(option) = front.island.key(digit) {
+                        break 'wait Some(option);
+                    }
+                }
+            }
+        }
+    };
+    mode(Mode::Off);
+    match &chosen {
+        Some(option) => println!("Chose: {option}"),
+        None => println!("Question dismissed"),
+    }
+    front.panel.close();
+    chosen
 }
