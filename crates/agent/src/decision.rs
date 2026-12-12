@@ -2,7 +2,10 @@ use std::collections::HashSet;
 
 use carry_observation::Activity;
 use icu_normalizer::ComposingNormalizerBorrowed;
-use icu_properties::{CodePointSetData, props::DefaultIgnorableCodePoint};
+use icu_properties::{
+    CodePointMapData, CodePointSetData,
+    props::{DefaultIgnorableCodePoint, GeneralCategory, JoinControl, VariationSelector},
+};
 use rig_core::{
     completion::{CompletionRequest, message::StopReason},
     providers::openai::OpenAI,
@@ -88,10 +91,22 @@ enum Choice {
 
 pub(crate) const NFC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfc();
 
-pub(crate) fn visible_char(c: char) -> bool {
+fn visible_char(c: char) -> bool {
     !CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+        && CodePointMapData::<GeneralCategory>::new().get(c) != GeneralCategory::Format
         && c != '\u{2800}'
         && (!c.is_control() || c.is_whitespace())
+}
+
+pub(crate) fn safe_text(text: &str) -> bool {
+    text.chars().all(|c| {
+        if c.is_control() {
+            return matches!(c, '\r' | '\n' | '\t');
+        }
+        visible_char(c)
+            || CodePointSetData::new::<JoinControl>().contains(c)
+            || CodePointSetData::new::<VariationSelector>().contains(c)
+    })
 }
 
 pub(crate) fn visible_chars(text: &str) -> impl Iterator<Item = char> {
@@ -106,16 +121,21 @@ pub(crate) fn visible_key(text: &str) -> String {
         .join(" ")
 }
 
+pub(crate) fn visible(text: &str) -> bool {
+    safe_text(text) && !visible_key(text).is_empty()
+}
+
 pub(crate) fn unique(values: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     let mut seen = HashSet::new();
     values.into_iter().all(|value| {
-        let key = visible_key(value.as_ref());
-        !key.is_empty() && seen.insert(key)
+        let text = value.as_ref();
+        let key = visible_key(text);
+        !key.is_empty() && safe_text(text) && seen.insert(key)
     })
 }
 
 fn valid_question(question: &str, options: &[String]) -> bool {
-    (2..=3).contains(&options.len()) && !visible_key(question).is_empty() && unique(options)
+    (2..=3).contains(&options.len()) && visible(question) && unique(options)
 }
 
 #[derive(Debug, thiserror::Error)]

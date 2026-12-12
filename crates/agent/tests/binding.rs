@@ -546,3 +546,87 @@ fn each_demonstration_and_each_supported_edit_has_content() {
         );
     }
 }
+
+#[tokio::test]
+async fn formatting_controls_cannot_hide_a_local_key_in_a_description() {
+    for mark in ['\u{fff9}', '\u{fffa}', '\u{fffb}'] {
+        let mut input = draft();
+        for pointer in ["/current/facts", "/examples/0/facts"] {
+            let facts = input.pointer_mut(pointer).unwrap();
+            facts["Code"] = json!("local");
+            facts[format!("Code{mark}")] = json!("private");
+        }
+        let (source, http) = describe_groups(input, &["Code"], 1).await;
+        assert!(http.requests().is_empty());
+        assert_eq!(source, None);
+    }
+}
+
+#[tokio::test]
+async fn invisible_annotations_cannot_create_support_or_justify_a_guess() {
+    let mut input = draft();
+    input["current"]["values"]["Seat\u{fff9}"] = json!("Garden");
+    assert!(preview(input).await.is_none());
+    let mut input = draft();
+    input["examples"][0]["values"]["Guest"] = json!("\u{fffa}");
+    input["examples"][0]["changes"][0]["target"]["fields"][0]["value"] = json!("\u{fffa}");
+    assert!(preview(input).await.is_none());
+    let mut input = draft();
+    let mut duplicate = input["examples"][0].clone();
+    duplicate["item"] = json!("R1\u{fffb}");
+    input["examples"].as_array_mut().unwrap().push(duplicate);
+    assert!(preview(input).await.is_none());
+}
+
+#[tokio::test]
+async fn canonical_equivalence_does_not_count_as_work_or_as_a_demonstration() {
+    let mut input = draft();
+    input["examples"][0]["values"]["Guest"] = json!("Café");
+    let edit = &mut input["examples"][0]["changes"][0]["target"]["fields"][0];
+    edit["value"] = json!("Café");
+    edit["before"] = json!("Cafe\u{301}");
+    assert!(preview(input).await.is_none());
+    let mut input = draft();
+    input["current"]["values"]["Guest"] = json!("Café\r\nHall");
+    let field = &mut input["current"]["slots"][0]["target"]["fields"][0];
+    field["observed"] = json!("Cafe\u{301}\nHall");
+    field["replace"] = field["observed"].clone();
+    assert!(preview(input).await.is_none());
+    let mut input = linked();
+    input["examples"][0]["changes"][0]["target"]["values"][0]["value"] = json!("Café");
+    let column = &mut input["current"]["slots"][0]["target"]["columns"][0];
+    column["rule"]["fixed"] = json!(["Café"]);
+    column["observed"] = json!("Cafe\u{301}");
+    column["replace"] = column["observed"].clone();
+    assert!(preview(input).await.is_none());
+}
+
+#[tokio::test]
+async fn control_bearing_identifiers_are_unusable_even_without_a_duplicate() {
+    let mut input = draft();
+    input["current"]["values"] = json!({"Guest":"Remy", "Seat\u{fff9}":""});
+    input["current"]["slots"][0]["target"]["fields"][1]["rule"]["fallback"]["fact"] =
+        json!("Seat\u{fff9}");
+    assert!(preview(input).await.is_none());
+    let mut input = draft();
+    input["current"]["focused"] = json!("draft\u{fffb}");
+    input["current"]["slots"][0]["handle"] = json!("draft\u{fffb}");
+    assert!(preview(input).await.is_none());
+}
+
+#[tokio::test]
+async fn normalization_never_expands_permission_or_rewrites_an_edit() {
+    let mut input = draft();
+    input["current"]["values"]["Guest"] = json!("The\u{301}");
+    let target = &mut input["current"]["slots"][0]["target"]["fields"][0];
+    target["observed"] = json!("Cafe\u{301}");
+    target["replace"] = json!("Café");
+    assert!(preview(input.clone()).await.is_none());
+    input["current"]["slots"][0]["target"]["fields"][0]["replace"] = json!("Cafe\u{301}");
+    let edits = preview(input).await.unwrap();
+    let Target::Text { fields } = &edits[0].target else {
+        panic!()
+    };
+    assert_eq!(fields[0].before.as_deref(), Some("Cafe\u{301}"));
+    assert_eq!(fields[0].value, "The\u{301}");
+}

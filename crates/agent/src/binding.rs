@@ -1,12 +1,8 @@
 use crate::{
     Cell, Change, DecisionError, ExampleFacts, Facts, Field, MatchContext, Matcher, Target,
-    decision::{unique, visible_char, visible_key},
+    decision::{NFC, safe_text, unique, visible, visible_key},
     matching::{comparable, read_facts},
     plan::{edits, object, objects},
-};
-use icu_properties::{
-    CodePointSetData,
-    props::{JoinControl, VariationSelector},
 };
 use serde::Deserialize;
 use std::{
@@ -116,31 +112,22 @@ pub struct Preview<'a> {
     changes: Vec<Change>,
 }
 
-fn safe(text: &str) -> bool {
-    text.chars().all(|c| {
-        if c.is_control() {
-            return matches!(c, '\r' | '\n' | '\t');
-        }
-        visible_char(c)
-            || CodePointSetData::new::<JoinControl>().contains(c)
-            || CodePointSetData::new::<VariationSelector>().contains(c)
-    })
-}
-
-fn visible(text: &str) -> bool {
-    safe(text) && !visible_key(text).is_empty()
-}
-
 fn allowed(choices: &[String], value: &str) -> bool {
     unique(choices) && choices.iter().any(|c| c == value)
 }
 
 fn changed(before: &str, after: &str) -> bool {
     let lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
-    safe(before)
-        && visible(after)
-        && before != after
-        && (!(before.contains('\r') || after.contains('\r')) || lines(before) != lines(after))
+    if !safe_text(before) || !visible(after) || before == after {
+        return false;
+    }
+    let before = NFC.normalize(before);
+    let after = NFC.normalize(after);
+    if before.contains('\r') || after.contains('\r') {
+        lines(&before) != lines(&after)
+    } else {
+        before != after
+    }
 }
 
 impl Preview<'_> {
@@ -176,7 +163,7 @@ impl Example {
         let mut summary = String::from("Fill");
         for (slot, (label, old, before, guessed)) in slots.iter().zip(prior) {
             if &slot.label != label
-                || !safe(label)
+                || !safe_text(label)
                 || slot.observed != slot.replace
                 || before.as_deref().is_some_and(|prior| !changed(prior, old))
             {
@@ -213,7 +200,7 @@ impl Example {
     }
 
     fn change(&self, snapshot: &Snapshot, slot: &Slot, prior: &Change) -> Option<Change> {
-        if slot.app != prior.app || !safe(&slot.app) || slot.item != snapshot.item {
+        if slot.app != prior.app || slot.item != snapshot.item {
             return None;
         }
         let (target, summary) = match (&slot.target, &prior.target) {
@@ -281,7 +268,6 @@ impl Example {
                 && Path::new(old).extension() == Path::new(name).extension()
                 && visible(from)
                 && from == origin
-                && safe(to)
                 && visible_key(from) != visible_key(to)
                 && allowed(available, to) =>
             {
@@ -325,7 +311,9 @@ impl Example {
 
 fn identifies(name: &str, item: &str) -> bool {
     let path = Path::new(name);
-    safe(name) && path.file_name() == Some(name.as_ref()) && path.file_stem() == Some(item.as_ref())
+    safe_text(name)
+        && path.file_name() == Some(name.as_ref())
+        && path.file_stem() == Some(item.as_ref())
 }
 
 impl Routine {
@@ -345,8 +333,6 @@ impl Routine {
         if !snapshot.complete
             || !unique(snapshot.values.keys())
             || !visible(&snapshot.session)
-            || !safe(&snapshot.item)
-            || examples.iter().any(|e| !safe(&e.item))
             || slots.first().is_none_or(|s| s.handle != snapshot.focused)
             || !unique(slots.iter().map(|s| &s.handle))
             || !unique(slots.iter().map(|s| &s.app))
