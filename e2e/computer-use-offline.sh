@@ -26,13 +26,13 @@ if [ "$1" = --ask ]; then
     if [[ "$2" == *Send ]]; then
         read -r gate
         if [ "$gate" = n ]; then
-            echo "Waiting for you: Send? ⇥ / Esc [y/N] Gate: stop"
+            echo "Waiting for you: Send? [y/N] Gate: stop"
             echo '{"error":"Stopped. Nothing claimed.","operated":{"finished":false}}' > "$job/result.json"
             echo "Result: 0 changes, verified false, guest 1 ms"
             if [ "$CASE" = changed ]; then echo '{}' > "$3/requests-form/R-301.json"; fi
             exit 0
         fi
-        if [ "$CASE" != bypass ]; then echo "Waiting for you: Send? ⇥ / Esc [y/N] Gate: continue"; fi
+        if [ "$CASE" != bypass ]; then echo "Waiting for you: Send? [y/N] Gate: continue"; fi
         touch "$job/send"
     fi
     if [ "$CASE" = disconnected ]; then echo "guest wrote no result"; exit 1; fi

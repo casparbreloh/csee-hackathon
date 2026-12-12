@@ -92,7 +92,7 @@ cp "$job/progress.ndjson" "$RUN/progress.ndjson" 2>/dev/null || true
 refused=false
 if [ "$SCENARIO" = send ] && [ "$GATE" = n ]; then refused=true; fi
 approved() {
-    [ "$SCENARIO" != send ] || grep -Fq 'Send? ⇥ / Esc [y/N] Gate: continue' "$RUN/ask.log"
+    [ "$SCENARIO" != send ] || grep -Fq 'Send? [y/N] Gate: continue' "$RUN/ask.log"
 }
 if ! "$refused" && approved && [ "$ask_status" = 0 ] && [ -s "$RUN/result.json" ] &&
     jq -e '.operated.finished == true and .error == null and (.diff | length > 0)' "$RUN/result.json" >/dev/null &&
@@ -114,7 +114,7 @@ after=$(cd "$WORK" && find . -type f -not -path './Requests Form.app/*' | sort)
 [ "$ask_status" = 0 ] || die "ask failed with status $ask_status"
 [ -s "$RUN/result.json" ] || die "missing job result"
 if "$refused"; then
-    grep -Fq 'Send? ⇥ / Esc [y/N] Gate: stop' "$RUN/ask.log" || die "missing Send refusal"
+    grep -Fq 'Send? [y/N] Gate: stop' "$RUN/ask.log" || die "missing Send refusal"
     grep -q '^Result: 0 changes, verified false' "$RUN/ask.log" || die "expected no changes"
     jq -e '.operated.finished == false and .error == "Stopped. Nothing claimed." and (.diff | length == 0)' "$RUN/result.json" >/dev/null || die "job did not stop"
 else

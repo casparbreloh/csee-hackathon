@@ -173,6 +173,73 @@ fn only_an_explicit_prefix_routes_to_the_operator_without_a_model() {
     assert_eq!(parse(&long), Said::Unclear, "a goal is at most 500 chars");
 }
 
+const NOT_GOALS: [&str; 24] = [
+    "Carry, do you hear me?",
+    "Carry, do not archive the March scans",
+    "Carry, mach das nicht",
+    "do you know what this is?",
+    "Carry, do I need to save first?",
+    "Carry, do we have invoices from Heron Paper?",
+    "Carry, do you want to file these?",
+    "Carry, mach du das?",
+    "Carry, do the scans go to Invoices?",
+    "do: not now",
+    "Carry, don't do that",
+    "Carry, do not send it",
+    "do: don't send the email",
+    "Carry, mach das nie wieder",
+    "Carry, mach keine Änderungen",
+    "do: never mind",
+    "do nothing",
+    "Carry, mach nichts",
+    "Carry, do stop",
+    "do: cancel",
+    "Carry, do cancel the job",
+    "Carry, do abort",
+    "Carry, mach stopp",
+    "Carry, mach halt",
+];
+
+#[test]
+fn questions_negations_stops_and_corrections_never_become_operator_goals() {
+    for said in NOT_GOALS
+        .iter()
+        .chain(&["no, do Vendor review instead", "nein, mach das in Invoices"])
+    {
+        assert!(
+            !matches!(parse(said), Said::Operate { .. }),
+            "{said:?} must not start a job"
+        );
+    }
+    for question in NOT_GOALS.iter().filter(|said| said.ends_with('?')) {
+        assert!(
+            matches!(parse(question), Said::Reply { .. } | Said::Unclear),
+            "{question:?} is a question"
+        );
+    }
+    assert!(matches!(
+        parse("Carry, do you hear me?"),
+        Said::Reply { .. }
+    ));
+}
+
+#[tokio::test]
+async fn the_model_cannot_turn_a_question_or_negation_into_a_job() {
+    let mut studio = studio();
+    let reads = Reads::take(&selected(), &mut studio).unwrap();
+    for said in [
+        "Carry, do not archive the March scans",
+        "can you file these?",
+        "please never rename my scans",
+    ] {
+        let (_, client) = model(json!({"kind": "operate", "goal": "Archive the March scans"}));
+        let heard = hear(&request(said, 1), &reads, Some(described(&client)))
+            .await
+            .0;
+        assert!(!matches!(heard, Intent::Operate { .. }), "{said:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_prefixed_request_hands_its_goal_to_the_operator_and_offers_nothing() {
     let mut studio = studio();

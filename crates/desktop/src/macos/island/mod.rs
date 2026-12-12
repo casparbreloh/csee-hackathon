@@ -3,7 +3,7 @@ mod paint;
 mod preview;
 
 pub(crate) use self::{
-    keys::{Mode, Pressed, mode, pressed, watch},
+    keys::{mode, pressed, watch},
     preview::preview,
 };
 
@@ -14,7 +14,9 @@ use super::{
 };
 use carry_agent::Question;
 use carry_desktop::{
-    island::{Display, Island, Pane, Turn, View, waiting_line, working_line},
+    island::{
+        Caught, Display, Island, Listen, Pane, Turn, View, listen, waiting_line, working_line,
+    },
     marker::Rect,
     notch::{self, Cutout, Face, MUTED, TEXT},
 };
@@ -442,17 +444,11 @@ impl Front {
         self.island.hover(self.panel.under_mouse());
         self.panel.render(&self.island, mtm);
         self.panel.pulse();
-        mode(match self.island.view() {
-            View::Question { .. } if !self.island.chatting() => Mode::Question,
-            View::Working { .. } if !self.island.chatting() => Mode::Stop,
-            View::Waiting { .. } if !self.island.chatting() => Mode::Gate,
-            View::Compact | View::Missed(_) | View::Replied(_) | View::Done { .. }
-                if self.overlay.is_some() =>
-            {
-                Mode::Draw
-            }
-            _ => Mode::Off,
-        });
+        mode(listen(
+            self.island.view(),
+            self.island.chatting(),
+            self.overlay.is_some(),
+        ));
     }
 
     pub(crate) fn draw(&mut self, on: bool, mtm: MainThreadMarker) {
@@ -515,9 +511,8 @@ pub(crate) fn question(asked: &Question, mtm: MainThreadMarker) -> Option<String
         }
         for key in pressed() {
             match key {
-                Pressed::Escape => break 'wait None,
-                Pressed::Tab => {}
-                Pressed::Digit(digit) => {
+                Caught::Escape => break 'wait None,
+                Caught::Digit(digit) => {
                     if let Some(option) = front.island.key(digit) {
                         break 'wait Some(option);
                     }
@@ -525,7 +520,7 @@ pub(crate) fn question(asked: &Question, mtm: MainThreadMarker) -> Option<String
             }
         }
     };
-    mode(Mode::Off);
+    mode(Listen::Off);
     match &chosen {
         Some(option) => println!("Chose: {option}"),
         None => println!("Question dismissed"),

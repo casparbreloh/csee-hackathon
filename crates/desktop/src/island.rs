@@ -224,13 +224,85 @@ pub enum View {
 
 pub fn working_line(step: usize, action: &str) -> String {
     match step {
-        0 => format!("{} · Esc stops", action.trim()),
-        step => format!("Step {step} · {} · Esc stops", action.trim()),
+        0 => action.trim().to_owned(),
+        step => format!("Step {step} · {}", action.trim()),
     }
 }
 
 pub fn waiting_line(question: &str) -> String {
-    format!("Waiting for you: {} ⇥ / Esc", question.trim())
+    format!("Waiting for you: {}", question.trim())
+}
+
+pub const APPROVE: &str = "Approve";
+pub const STOP: &str = "Stop";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobAnswer {
+    Approve,
+    Stop,
+}
+
+pub fn job_options(view: &View) -> Vec<String> {
+    match view {
+        View::Waiting { .. } => vec![APPROVE.into(), STOP.into()],
+        View::Working { .. } => vec![STOP.into()],
+        _ => Vec::new(),
+    }
+}
+
+pub fn job_choice(view: &View, choice: usize) -> Option<JobAnswer> {
+    match job_options(view).get(choice).map(String::as_str) {
+        Some(APPROVE) => Some(JobAnswer::Approve),
+        Some(STOP) => Some(JobAnswer::Stop),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listen {
+    Off,
+    Digits,
+    Escape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keystroke {
+    pub code: i64,
+    pub modified: bool,
+    pub repeat: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caught {
+    Digit(char),
+    Escape,
+}
+
+const ESCAPE_KEY: i64 = 53;
+const DIGIT_KEYS: [i64; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
+
+pub fn listen(view: &View, chatting: bool, drawing: bool) -> Listen {
+    match view {
+        View::Question { .. } if !chatting => Listen::Digits,
+        View::Compact | View::Missed(_) | View::Replied(_) | View::Done { .. } if drawing => {
+            Listen::Escape
+        }
+        _ => Listen::Off,
+    }
+}
+
+pub fn caught(listen: Listen, key: Keystroke) -> Option<Caught> {
+    if listen == Listen::Off || key.modified || key.repeat {
+        return None;
+    }
+    match (listen, key.code) {
+        (_, ESCAPE_KEY) => Some(Caught::Escape),
+        (Listen::Digits, code) => DIGIT_KEYS
+            .iter()
+            .position(|digit| *digit == code)
+            .map(|at| Caught::Digit(char::from(b'1' + at as u8))),
+        _ => None,
+    }
 }
 
 #[derive(Debug)]

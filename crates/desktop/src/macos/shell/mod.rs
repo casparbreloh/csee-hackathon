@@ -10,11 +10,11 @@ mod wake;
 
 use super::{
     Result, Settled,
-    island::{self, Front, Input, Pressed, Shared, open_pane},
+    island::{self, Front, Input, Shared, open_pane},
     ui,
 };
 use carry_desktop::{
-    island::{Entry, Pane, View},
+    island::{Caught, Entry, JobAnswer, Pane, View, job_choice},
     marker::Colour,
     shell::{Background, Recent, Shell, Status, Wake, Wakes},
 };
@@ -240,23 +240,35 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             wakes.wake(woke);
         }
         let keys = island::pressed();
-        let escape = keys.contains(&Pressed::Escape)
+        let mut escape = keys.contains(&Caught::Escape)
             || inputs.iter().any(|input| matches!(input, Input::Escape));
+        let mut answered = None;
+        inputs.retain(|input| match input {
+            Input::Choose(at) => match job_choice(front.borrow().island.view(), *at) {
+                Some(answer) => {
+                    answered = Some(answer);
+                    false
+                }
+                None => true,
+            },
+            _ => true,
+        });
+        match answered {
+            Some(JobAnswer::Approve) if !escape => {
+                let mut shown = front.borrow_mut();
+                if jobs.answer(true) {
+                    println!("Gate: continue");
+                    shown.island.working(0, "Continuing");
+                    shown.show(mtm);
+                }
+            }
+            Some(JobAnswer::Stop) => escape = true,
+            _ => {}
+        }
         for pressed in keys {
             match pressed {
-                Pressed::Escape => inputs.push(Input::Escape),
-                Pressed::Tab => {
-                    let mut shown = front.borrow_mut();
-                    if !escape
-                        && matches!(shown.island.view(), View::Waiting { .. })
-                        && jobs.answer(true)
-                    {
-                        println!("Gate: continue");
-                        shown.island.working(0, "Continuing");
-                        shown.show(mtm);
-                    }
-                }
-                Pressed::Digit(digit) => {
+                Caught::Escape => inputs.push(Input::Escape),
+                Caught::Digit(digit) => {
                     let mut shown = front.borrow_mut();
                     let View::Question { options, .. } = shown.island.view() else {
                         continue;

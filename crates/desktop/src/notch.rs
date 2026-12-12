@@ -1,5 +1,5 @@
 use crate::{
-    island::{Display, Hint, Island, Pane, Turn, View, waiting_line, working_line},
+    island::{Display, Hint, Island, Pane, Turn, View, job_options, waiting_line, working_line},
     marker::{Colour, Rect},
 };
 
@@ -232,14 +232,14 @@ pub fn face(island: &Island, listened_ms: u64) -> Face {
                 format!("Step {step}")
             })),
             right: Some(progress(*step, island.progress().map_or(0, |(_, of)| of))),
-            below: Below::Line {
-                words: working_line(0, action),
-                live: true,
+            below: Below::Question {
+                question: working_line(0, action),
+                options: job_options(island.view()),
             },
         },
-        View::Waiting { question } => dropped(Below::Line {
-            words: waiting_line(question),
-            live: true,
+        View::Waiting { question } => dropped(Below::Question {
+            question: waiting_line(question),
+            options: job_options(island.view()),
         }),
         View::Answer { lines } => {
             let detail = lines.iter().skip(1).cloned().collect::<Vec<_>>();

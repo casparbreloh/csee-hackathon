@@ -432,16 +432,16 @@ fn the_operator_keeps_the_step_and_progress_clear_of_the_camera() {
     );
     assert_eq!(
         face.below,
-        Below::Line {
-            words: "Press Save · Esc stops".into(),
-            live: true
+        Below::Question {
+            question: "Press Save".into(),
+            options: vec!["Stop".into()]
         }
     );
     clear_of_the_camera(&at, Cutout::of(&notched()));
 }
 
 #[test]
-fn a_gate_replaces_job_progress_with_the_question_and_both_keys() {
+fn a_gate_replaces_job_progress_with_the_question_and_approve_and_stop() {
     let mut island = Island::new(true);
     island.background(Some((4, 0)));
     island.working(4, "Press Send");
@@ -449,9 +449,9 @@ fn a_gate_replaces_job_progress_with_the_question_and_both_keys() {
     let (face, at) = shape(&island, &notched());
     assert_eq!(
         face.below,
-        Below::Line {
-            words: "Waiting for you: Send? ⇥ / Esc".into(),
-            live: true
+        Below::Question {
+            question: "Waiting for you: Send?".into(),
+            options: vec!["Approve".into(), "Stop".into()]
         }
     );
     clear_of_the_camera(&at, Cutout::of(&notched()));

@@ -564,14 +564,11 @@ async fn tab_writes_an_edited_form_back_and_a_stale_original_writes_nothing() ->
 
 #[test]
 fn the_island_shows_steps_the_gate_and_the_result() {
-    assert_eq!(
-        working_line(4, "press Save"),
-        "Step 4 · press Save · Esc stops"
-    );
-    assert_eq!(working_line(0, "Starting"), "Starting · Esc stops");
+    assert_eq!(working_line(4, "press Save"), "Step 4 · press Save");
+    assert_eq!(working_line(0, "Starting"), "Starting");
     assert_eq!(
         waiting_line("Send this email?"),
-        "Waiting for you: Send this email? ⇥ / Esc"
+        "Waiting for you: Send this email?"
     );
     let mut island = Island::new(true);
     island.working(1, "rename Scan-01.pdf");
@@ -590,12 +587,12 @@ fn the_island_shows_steps_the_gate_and_the_result() {
             question: "Send this email?".into()
         }
     );
-    assert!(!island.tick(u64::MAX), "the gate waits for Tab or Esc");
+    assert!(!island.tick(u64::MAX), "the gate waits for Approve or Stop");
     island.waiting("Send this email?");
     assert_eq!(
         island.history().turns().cloned().collect::<Vec<_>>(),
         [Turn::Question {
-            question: "Waiting for you: Send this email? ⇥ / Esc".into(),
+            question: "Waiting for you: Send this email?".into(),
             options: Vec::new()
         }],
         "the gate question lands in the chat once; steps do not"

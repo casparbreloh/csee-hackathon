@@ -49,8 +49,8 @@ Pure black `#000`, text `#F2F2F4`, secondary `#9A9CA4` and `#B9BBC2`, inner pill
 | reply, miss | cursor glyph | — | the answer layout without the pill; a miss splits its line at ` — ` into bold and secondary and adds `Open Settings →` when a pane helps | collapse after 4 s |
 | done | short count (`3 changes`, from the first number in the receipt) | ✓ (× if unverified) | — | back to watching after `DONE_MS` (1 s) |
 | background job | `VM` | progress ring and `4/12` | — | the job finishes |
-| operator running | `Step 4` or `VM` at startup | progress ring and count, or `…` without a total | `Press Save · Esc stops` | Esc stops the job. A verified result opens an answer for approval. |
-| operator waiting | cursor glyph | — | `Waiting for you: Send? ⇥ / Esc` | Tab continues. Esc stops the job and takes priority if both keys arrive together. |
+| operator running | `Step 4` or `VM` at startup | progress ring and count, or `…` without a total | `Press Save` with a **Stop** pill | Clicking Stop stops the job. A verified result opens an answer for approval. |
+| operator waiting | cursor glyph | — | `Waiting for you: Send?` with **Approve** and **Stop** pills | Only a click on Approve continues and a click on Stop stops. While a job works or waits Carry listens to no global key, so Tab, Shift+Tab, a held Tab and Esc typed in another app reach that app and never answer the gate ([scenarios](../tests/job_keys.rs)). A Stop in the same batch takes priority. |
 | chat | cursor glyph | — | 460 × 300: the last turns (your bubbles right, Carry left), `clear`, `✎ draw` with `CarryDraw`, and `Ask Carry…  hold ⌥ to talk` | Enter sends and returns focus to the app; Esc or a tap closes |
 
 There is no `Carry · watching` label anymore. The log still names every state (`Island: watching`, `Island: hover`, `Island: answer · …`), and clickable parts log `Island button: <what> x y w h` for the live checks.

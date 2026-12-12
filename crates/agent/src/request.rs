@@ -39,6 +39,20 @@ const HELPING: [&str; 3] = ["help", "what can you do", "hilfe"];
 const LONGEST_GOAL: usize = 500;
 const CALL: [&str; 2] = ["carry,", "carry"];
 const DO: [&str; 2] = ["do", "mach"];
+const NEGATION: [&str; 11] = [
+    "not", "don't", "dont", "never", "nothing", "nicht", "nichts", "nie", "kein", "keine", "keinen",
+];
+const ASKING: [&str; 9] = ["you", "u", "i", "we", "they", "du", "ihr", "ich", "wir"];
+const HALTING: [&str; 8] = [
+    "stop",
+    "cancel",
+    "abort",
+    "halt",
+    "stopp",
+    "abbrechen",
+    "undo",
+    "mind",
+];
 const DEICTIC: [&str; 14] = [
     "these",
     "this",
@@ -335,7 +349,34 @@ fn goal(text: &str) -> Option<String> {
     (visible(&goal) && goal.chars().count() <= LONGEST_GOAL).then_some(goal)
 }
 
+fn declined(text: &str) -> bool {
+    let lower = text.trim().to_lowercase().replace('’', "'");
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let spoken: Vec<&str> = words
+        .iter()
+        .copied()
+        .skip_while(|word| *word == "carry")
+        .collect();
+    let goal: Vec<&str> = spoken
+        .iter()
+        .copied()
+        .skip_while(|word| DO.contains(word))
+        .collect();
+    lower.ends_with('?')
+        || words.iter().any(|word| NEGATION.contains(word))
+        || spoken.first().is_some_and(|word| NO.contains(word))
+        || goal
+            .first()
+            .is_some_and(|word| ASKING.contains(word) || HALTING.contains(word))
+}
+
 fn operated(text: &str) -> Option<String> {
+    if declined(text) {
+        return None;
+    }
     let lower = text.to_lowercase();
     let (called, rest) = CALL
         .iter()
@@ -938,9 +979,10 @@ pub async fn hear(request: &Request, reads: &Reads, model: Option<Matcher<'_>>) 
                 Answer::Reply { text } => {
                     short(&text).map_or(Said::Unclear, |text| Said::Reply { text })
                 }
-                Answer::Operate { goal: text } => {
+                Answer::Operate { goal: text } if !declined(&request.transcript) => {
                     goal(&text).map_or(Said::Unclear, |goal| Said::Operate { goal })
                 }
+                Answer::Operate { .. } => Said::Unclear,
                 Answer::Unclear {} => Said::Unclear,
             })
         }
