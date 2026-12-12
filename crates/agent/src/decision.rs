@@ -114,6 +114,9 @@ pub(crate) fn visible_chars(text: &str) -> impl Iterator<Item = char> {
 }
 
 pub(crate) fn visible_key(text: &str) -> String {
+    if text.bytes().all(|b| b.is_ascii_graphic()) {
+        return text.to_owned();
+    }
     NFC.normalize_iter(visible_chars(text))
         .collect::<String>()
         .split_whitespace()
