@@ -52,7 +52,7 @@ function StreamStatus({ connection, paused, failed }: { connection: 'live' | 'co
   const [label, dot] = connection === 'disconnected' ? ['Disconnected', 'bg-red-600']
     : failed ? ['Capture stopped', 'bg-red-600'] : connection === 'connecting' ? ['Connecting…', 'bg-slate-400']
     : paused ? ['Paused', 'bg-amber-600'] : ['Live stream', 'bg-emerald-600'];
-  return <div className="flex items-center gap-2 text-xs text-muted" role="status"><span className={`size-2 rounded-full ${dot}`}/><span>{label}</span><span className="ml-1 border-l border-line pl-3 font-mono text-[11px]">loopback</span></div>;
+  return <div className="flex items-center gap-2 text-xs text-muted" role="status"><span className={`size-2 rounded-full ${dot}`}/><span>{label}</span></div>;
 }
 
 const theme = createTheme({ primaryColor: 'blue', defaultRadius: 'md', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif', fontSizes: { sm: '13px' } });
