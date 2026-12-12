@@ -10,6 +10,35 @@ pub const DONE_MS: u64 = 1_000;
 pub const SAID_MS: u64 = 4_000;
 pub const CHOICES: usize = 9;
 
+#[derive(Default)]
+pub struct ChatFocus {
+    owner: Option<i32>,
+    draft: String,
+}
+
+impl ChatFocus {
+    pub fn open(&mut self, owner: Option<i32>) -> String {
+        self.owner = owner;
+        std::mem::take(&mut self.draft)
+    }
+
+    pub fn left(
+        &mut self,
+        current: Option<i32>,
+        key: bool,
+        outside_click: bool,
+        draft: impl FnOnce() -> String,
+    ) -> bool {
+        self.owner = self.owner.or(current);
+        let switched = current.is_some() && self.owner != current;
+        if key && !outside_click && !switched {
+            return false;
+        }
+        self.draft = draft();
+        true
+    }
+}
+
 pub struct QuestionKeys {
     owner: Option<i32>,
     choices: usize,

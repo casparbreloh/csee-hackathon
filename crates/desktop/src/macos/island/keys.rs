@@ -57,7 +57,7 @@ pub(crate) fn pressed() -> Vec<Pressed> {
         .unwrap_or_default()
 }
 
-fn foreground() -> Option<i32> {
+pub(super) fn foreground() -> Option<i32> {
     NSWorkspace::sharedWorkspace()
         .frontmostApplication()
         .map(|app| app.processIdentifier())

@@ -11,7 +11,7 @@ use self::paint::{NotchView, Scene, Spot, field_frame, measure, spots};
 use super::ui::cursor_colour;
 use carry_agent::Question;
 use carry_desktop::{
-    island::{Display, Island, Pane, Turn, View, listened, waiting_line, working_line},
+    island::{ChatFocus, Display, Island, Pane, Turn, View, listened, waiting_line, working_line},
     marker::Rect,
     notch::{self, Cutout, Face, MUTED, TEXT},
 };
@@ -22,9 +22,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSFont,
-    NSForegroundColorAttributeName, NSPanel, NSResponder, NSRunningApplication, NSScreen,
-    NSStatusBar, NSStatusWindowLevel, NSTextField, NSWindow, NSWindowCollectionBehavior,
-    NSWindowStyleMask, NSWorkspace,
+    NSForegroundColorAttributeName, NSPanel, NSResponder, NSScreen, NSStatusBar,
+    NSStatusWindowLevel, NSTextField, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSWorkspace,
 };
 use objc2_foundation::{
     NSAttributedString, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRange, NSRect,
@@ -99,7 +99,7 @@ pub(crate) struct Panel {
     spots: Vec<Spot>,
     docked: bool,
     timer: Option<Retained<NSTimer>>,
-    front: Option<Retained<NSRunningApplication>>,
+    focus: ChatFocus,
     began: Instant,
     listening: Option<Instant>,
 }
@@ -221,7 +221,7 @@ impl Panel {
             spots: Vec::new(),
             docked: false,
             timer: None,
-            front: None,
+            focus: ChatFocus::default(),
             began: Instant::now(),
             listening: None,
         }
@@ -297,9 +297,7 @@ impl Panel {
         self.panel.orderFrontRegardless();
         if shown.chat && !was_chat {
             self.focus_chat();
-        } else if shown.chat {
-            self.refocus();
-        } else if was_chat {
+        } else if was_chat && !shown.chat {
             self.release();
         }
         println!(
@@ -363,15 +361,27 @@ impl Panel {
         }
     }
 
-    fn focus_chat(&mut self) {
-        self.front = NSWorkspace::sharedWorkspace().frontmostApplication();
-        self.field.setStringValue(&NSString::new());
-        self.panel.ivars().set(true);
-        self.panel.makeKeyAndOrderFront(None);
-        self.refocus();
+    fn left_chat(&mut self) -> bool {
+        let outside = NSEvent::pressedMouseButtons() != 0 && !self.under_mouse();
+        let field = &self.field;
+        self.focus.left(
+            keys::foreground(),
+            self.panel.isKeyWindow(),
+            outside,
+            || {
+                field.currentEditor().map_or_else(
+                    || field.stringValue().to_string(),
+                    |editor| editor.string().to_string(),
+                )
+            },
+        )
     }
 
-    fn refocus(&self) {
+    fn focus_chat(&mut self) {
+        let draft = self.focus.open(keys::foreground());
+        self.field.setStringValue(&NSString::from_str(&draft));
+        self.panel.ivars().set(true);
+        self.panel.makeKeyAndOrderFront(None);
         self.panel.makeKeyWindow();
         let field: &NSResponder = &self.field;
         self.panel.makeFirstResponder(Some(field));
@@ -387,9 +397,6 @@ impl Panel {
         self.panel.makeFirstResponder(None);
         self.panel.orderOut(None);
         self.panel.orderFrontRegardless();
-        if let Some(front) = self.front.take() {
-            front.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
-        }
     }
 
     pub(crate) fn close(&self) {
@@ -440,6 +447,9 @@ impl Front {
     }
 
     pub(crate) fn show(&mut self, mtm: MainThreadMarker) {
+        if self.island.chatting() && self.panel.docked && self.panel.left_chat() {
+            self.island.escape();
+        }
         self.island.hover(self.panel.under_mouse());
         self.panel.render(&self.island, mtm);
         self.panel.pulse();

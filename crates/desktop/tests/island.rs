@@ -1,6 +1,6 @@
 use carry_agent::{Cell, Change, Field, Target};
 use carry_desktop::{
-    island::{DONE_MS, Island, Miss, SAID_MS, View, answer},
+    island::{ChatFocus, DONE_MS, Island, Miss, SAID_MS, View, answer},
     shell::{Shell, Wake, Wakes},
 };
 use std::time::{Duration, Instant};
@@ -23,6 +23,41 @@ fn a_tap_opens_the_chat_and_a_second_tap_closes_it() {
     island.tap();
     assert!(!island.chatting() && !island.expanded());
     assert_eq!(island.view(), &View::Compact);
+}
+
+#[test]
+fn changing_apps_closes_even_a_still_key_panel_and_restores_the_draft_once() {
+    let mut focus = ChatFocus::default();
+    assert_eq!(focus.open(Some(10)), "");
+    assert!(focus.left(Some(20), true, false, || "  Check July 表 ".into()));
+    assert_eq!(focus.open(Some(20)), "  Check July 表 ");
+    assert_eq!(focus.open(Some(20)), "");
+}
+
+#[test]
+fn leaving_the_panel_in_the_same_app_closes_the_chat() {
+    for (key, outside) in [(false, false), (true, true)] {
+        let mut focus = ChatFocus::default();
+        focus.open(Some(10));
+        assert!(focus.left(Some(10), key, outside, String::new));
+    }
+}
+
+#[test]
+fn editing_inside_the_chat_never_reads_or_resets_the_draft() {
+    let mut focus = ChatFocus::default();
+    focus.open(Some(10));
+    for app in [Some(10), None, Some(10)] {
+        assert!(!focus.left(app, true, false, || panic!("still editing")));
+    }
+}
+
+#[test]
+fn opening_during_an_app_transition_tracks_the_first_known_owner() {
+    let mut focus = ChatFocus::default();
+    focus.open(None);
+    assert!(!focus.left(Some(10), true, false, String::new));
+    assert!(focus.left(Some(20), true, false, String::new));
 }
 
 #[test]
