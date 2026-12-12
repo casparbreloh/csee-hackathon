@@ -2,12 +2,14 @@ mod credentials;
 mod decision;
 mod execute;
 mod langfuse;
+mod matching;
 mod plan;
 mod trace;
 
 pub use credentials::{openai_client, project_openai_config};
 pub use execute::Applied;
 pub use langfuse::{ExportError, Langfuse};
+pub use matching::{ExampleFacts, Facts, MatchContext, match_example};
 pub use plan::{Action, Change, Plan, Proposal, Question};
 pub use trace::Trace;
 use trace::Usage;

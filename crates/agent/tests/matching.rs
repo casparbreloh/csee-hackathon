@@ -1,0 +1,129 @@
+pub mod support;
+
+use carry_agent::{DecisionError, ExampleFacts, Facts, MatchContext, match_example};
+use rig_core::providers::openai::OpenAIConfig;
+use rig_http::test_utils::RecordingHttpClient;
+use serde_json::{Value, json};
+
+fn drink(value: &str) -> Facts {
+    Facts::from([("drink".into(), value.into())])
+}
+
+fn context(current: Facts, examples: Vec<Facts>) -> MatchContext {
+    MatchContext {
+        current,
+        examples: examples
+            .into_iter()
+            .map(|facts| ExampleFacts { facts })
+            .collect(),
+    }
+}
+
+fn paraphrase() -> MatchContext {
+    context(drink("thé"), vec![drink("coffee"), drink("tea")])
+}
+
+#[tokio::test]
+async fn only_a_unique_exact_match_selects_locally() {
+    let http = RecordingHttpClient::new("");
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let tea = || drink("tea");
+    let coffee = || drink("coffee");
+    let blank_key = || Facts::from([(" ".into(), "tea".into())]);
+    let exact = context(tea(), vec![coffee(), tea()]);
+    assert_eq!(
+        match_example(&client, "test", &exact).await.unwrap(),
+        Some(1)
+    );
+    for input in [
+        context(tea(), vec![]),
+        context(Facts::new(), vec![Facts::new()]),
+        context(tea(), vec![tea(), coffee(), coffee()]),
+        context(tea(), vec![tea(), drink("tea\u{200b}")]),
+        context(tea(), vec![tea(), drink(" tea ")]),
+        context(tea(), vec![Facts::from([("meal".into(), "tea".into())])]),
+        context(tea(), vec![tea(), Facts::new()]),
+        context(drink(" "), vec![tea()]),
+        context(drink("\u{200b}"), vec![tea()]),
+        context(tea(), vec![drink(""), tea()]),
+        context(blank_key(), vec![blank_key()]),
+    ] {
+        assert_eq!(
+            match_example(&client, "test", &input).await.unwrap(),
+            None,
+            "{input:?}"
+        );
+    }
+    assert!(http.requests().is_empty());
+}
+
+#[test]
+fn rejects_metadata_alongside_facts() {
+    for path in ["", "/examples/0"] {
+        let mut input = serde_json::to_value(paraphrase()).unwrap();
+        input.pointer_mut(path).unwrap()["action"] = json!("move");
+        assert!(serde_json::from_value::<MatchContext>(input).is_err());
+    }
+}
+
+#[tokio::test]
+async fn paraphrases_send_only_facts_once_and_select_by_position() {
+    let input = paraphrase();
+    for (selection, expected) in [(2, Some(1)), (0, None), (3, None)] {
+        let http = RecordingHttpClient::new(
+            support::completion(json!({"selection":selection})).to_string(),
+        );
+        let client = OpenAIConfig::new("test").connect(http.clone());
+        assert_eq!(
+            match_example(&client, "test", &input).await.unwrap(),
+            expected
+        );
+        let requests = http.requests();
+        assert_eq!(requests.len(), 1);
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(body.get("tools").is_none_or(|tools| tools == &json!([])));
+        assert_eq!(
+            body["input"][0]["content"][0]["text"],
+            serde_json::to_string(&input).unwrap()
+        );
+        let format = &body["text"]["format"];
+        assert_eq!(format["strict"], true);
+        assert_eq!(format["schema"]["required"], json!(["selection"]));
+        assert_eq!(format["schema"]["additionalProperties"], false);
+    }
+}
+
+#[tokio::test]
+async fn malformed_and_incomplete_selections_are_errors() {
+    let mut incomplete = support::completion(json!({"selection":1}));
+    incomplete["status"] = json!("incomplete");
+    incomplete["incomplete_details"] = json!({"reason":"max_output_tokens"});
+    for reply in [
+        support::completion(json!({"selection":1,"action":"move"})),
+        support::completion(json!({"selection":"1"})),
+        support::completion(json!([1])),
+        incomplete,
+    ] {
+        let http = RecordingHttpClient::new(reply.to_string());
+        let client = OpenAIConfig::new("test").connect(http.clone());
+        let error = match_example(&client, "test", &paraphrase())
+            .await
+            .unwrap_err();
+        if reply["status"] == "incomplete" {
+            assert!(matches!(error, DecisionError::Incomplete));
+        } else {
+            assert!(matches!(error, DecisionError::Json(_)));
+        }
+        assert_eq!(http.requests().len(), 1);
+    }
+}
+
+#[test]
+fn conflicting_fact_keys_cannot_silently_replace_a_value() {
+    for input in [
+        r#"{"current":{"drink":"coffee","drink":"tea"},"examples":[{"facts":{"drink":"tea"}}]}"#,
+        r#"{"current":{"drink":"tea"},"examples":[{"facts":{"drink":"coffee","drink":"tea"}}]}"#,
+    ] {
+        assert!(serde_json::from_str::<MatchContext>(input).is_err());
+    }
+}
