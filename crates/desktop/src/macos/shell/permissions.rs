@@ -337,7 +337,7 @@ impl Window {
             ));
             view.addSubview(&button);
         }
-        let engine = talk::engine();
+        let engine = talk::ENGINE;
         println!("Speech engine: {engine}");
         label(
             view,

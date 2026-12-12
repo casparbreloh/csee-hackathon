@@ -10,6 +10,5 @@ pub mod marks;
 pub mod preview;
 pub mod sample;
 pub mod shell;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod speech;
 pub mod talk;

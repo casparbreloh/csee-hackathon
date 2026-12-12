@@ -3,18 +3,13 @@ use super::{
     focus,
 };
 use block2::RcBlock;
-use carry_desktop::{
-    speech::{By, Choice, ENGINE_SETTING, Hex, choose, recognize, status},
-    talk::Speech,
-};
+use carry_desktop::talk::Speech;
 use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
 use objc2_avf_audio::{
     AVAudioApplication, AVAudioApplicationRecordPermission, AVAudioRecorder, AVFormatIDKey,
     AVNumberOfChannelsKey, AVSampleRateKey,
 };
-use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSLocale, NSNumber, NSString, NSURL, NSUserDefaults,
-};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSLocale, NSNumber, NSString, NSURL};
 use objc2_speech::{
     SFSpeechRecognitionResult, SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus,
     SFSpeechURLRecognitionRequest,
@@ -70,17 +65,7 @@ pub(in crate::macos) fn microphone() -> Grant {
     }
 }
 
-fn choice() -> Choice {
-    let stored = NSUserDefaults::standardUserDefaults()
-        .stringForKey(&NSString::from_str(ENGINE_SETTING))
-        .map(|value| value.to_string());
-    Choice::setting(stored.as_deref())
-}
-
-pub(in crate::macos) fn engine() -> String {
-    let choice = choice();
-    status(choice, choose(choice, Hex::locate).as_ref())
-}
+pub(in crate::macos) const ENGINE: &str = "Apple on-device";
 
 pub(in crate::macos) fn hear(file: &Path) -> Result<()> {
     let mut apple = Apple::new();
@@ -140,8 +125,6 @@ impl Speech for Engine {
 }
 
 pub(in crate::macos) struct Apple {
-    choice: Choice,
-    hex: Option<Hex>,
     hints: Vec<String>,
     locale: String,
     file: Option<PathBuf>,
@@ -155,10 +138,7 @@ impl Apple {
             .ok()
             .filter(|locale| !locale.trim().is_empty())
             .unwrap_or_else(|| "en-US".into());
-        let choice = choice();
         Self {
-            choice,
-            hex: choose(choice, Hex::locate),
             hints: Vec::new(),
             locale,
             file: env::var_os("CARRY_SPEECH_FILE").map(PathBuf::from),
@@ -172,11 +152,7 @@ impl Apple {
             Some(_) => "file",
             None => "microphone",
         };
-        format!(
-            "{} · {} · {source}",
-            status(self.choice, self.hex.as_ref()),
-            self.locale
-        )
+        format!("{ENGINE} · {} · {source}", self.locale)
     }
 
     fn record(&mut self) -> Result<()> {
@@ -316,23 +292,7 @@ impl Speech for Apple {
                 self.recording.clone()
             }
         };
-        let heard = recognize(
-            self.hex.as_ref(),
-            &path,
-            || tick(0.01),
-            |path, miss| {
-                if let Some(miss) = miss {
-                    println!("Talk: {miss} · Apple on-device answers");
-                }
-                self.recognize(path)
-            },
-        )
-        .map(|heard| {
-            if heard.by == By::Hex {
-                println!("Talk: heard by Hex");
-            }
-            heard.text
-        });
+        let heard = self.recognize(&path);
         if self.file.is_none() {
             let _ = std::fs::remove_file(&self.recording);
         }
