@@ -38,9 +38,9 @@ function EventDetails({ event, inputs, onEvidence, onGraph }: EventDetailsProps)
 
 function EventButton({ event, selected, onSelect }: { event: TraceEvent; selected: boolean; onSelect(): void }) {
   return <button className="carry-event" data-gap={event.fact.kind === 'gap'} type="button" aria-pressed={selected} onClick={onSelect}>
-    <span className="font-mono text-xs text-muted">{elapsed(event.elapsed_us)}</span>
+    <span className="font-mono text-[11px] text-muted">{elapsed(event.elapsed_us)}</span>
     <span className="min-w-0 wrap-anywhere">{eventLabel(event)}</span>
-    <span className="text-right text-xs text-muted">{words(event.emitter)}</span>
+    <span className="text-right text-[11px] text-muted">{words(event.emitter)}</span>
   </button>;
 }
 

@@ -36,7 +36,7 @@ export function AttemptGraph({ attempt, inputs, onEvidence, onEvent }: {
   });
   return <aside className="carry-details carry-graph" aria-label={`Graph for attempt ${attempt.id}`}>
     <p className="mb-1 text-xs text-muted">Attempt {attempt.id}</p>
-    <h2 className="mb-3 text-sm font-semibold">{origin}</h2>
+    <h2 className="mb-3 text-[13px] font-semibold">{origin}</h2>
     {evidence.length ? <>
       <div className="carry-inputs" aria-label="Detection evidence">
         {evidence.map((input, index) => <InputNode key={index} input={input} inputs={inputs} onEvidence={onEvidence}/>)}
@@ -85,7 +85,7 @@ export function activeWatches(events: TraceEvent[]) {
 export function DetectionGraph({ watch, inputs, onEvidence }: { watch: Watch; inputs?: TraceInputs; onEvidence(id: string): void }) {
   return <aside className="carry-details carry-graph" aria-label={`Detection graph for ${watch.title}`}>
     <p className="mb-1 text-xs text-muted">{watch.source === 'workflow' ? 'Configured workflow' : 'Learning'}</p>
-    <h2 className="mb-3 text-sm font-semibold">{watch.title}</h2>
+    <h2 className="mb-3 text-[13px] font-semibold">{watch.title}</h2>
     <div className="carry-inputs" aria-label="Detector inputs">
       {watch.inputs.map((input, index) => <InputNode key={index} input={input} inputs={inputs} onEvidence={onEvidence}/>)}
     </div>
