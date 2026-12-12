@@ -21,6 +21,16 @@ Every runner must hold the one lock in the **main checkout**, `<repo>/target/vm.
 
 ## Run
 
+### Computer use in the VM
+
+`e2e/computer-use.sh form|send [y|n]|scans` builds a fictional workspace under `target/e2e/computer-use/<scenario>-<time>/Paperwork` and runs `carry-desktop --ask "do: …" <workspace>`. The job runs in `carry-play` under the shared lock. The script answers gate questions with the second argument, then applies with `--background-apply` when the result verified, and writes `ask.log`, `apply.log`, `result.json`, `progress.ndjson`, `readback.txt` and the guest's final screenshot as `screen.jpg`, cropped to drop the desktop widgets on the left.
+
+- `form`: the fictional [`mailform.swift`](mailform.swift), bundled as `Requests Form.app`, shows `requests-form/R-301.json` with Supplier, Category and Owner fields and Save and Send buttons. The goal fills the fields from `R-301.txt` and saves.
+- `send`: the same goal, then Send. The gate asks `Press …?`/`Send?`; `y` continues, `n` stops with nothing offered.
+- `scans`: three fictional invoice PDFs from [`scan.swift`](scan.swift) in `Inbox`, renamed and moved to `Invoices`.
+
+Set `CARRY_OPERATOR_STEPS`, `CARRY_OPERATOR_SECONDS` and `CARRY_OPERATOR_SETTLE` on the host. They are forwarded to the guest along with the key, over ssh stdin.
+
 ```sh
 e2e/p104.sh tab   # accept: D6 and Finder both change
 e2e/p104.sh esc   # dismiss: nothing changes

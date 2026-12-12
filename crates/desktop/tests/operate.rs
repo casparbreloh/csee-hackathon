@@ -3,8 +3,8 @@
 use carry_agent::{Adapter, Change};
 use carry_desktop::{
     background::{
-        Applied, Bench, Delta, JobDir, Layout, Operated, Progress, Ready, Task, apply, diff,
-        digest, run,
+        Applied, Bench, Controls, Delta, JobDir, Layout, Operated, Progress, Ready, Task, apply,
+        diff, digest, run,
     },
     island::{Island, View, waiting_line, working_line},
     shell::Background,
@@ -45,6 +45,7 @@ enum Script {
     Form,
     Sheet,
     UntilStopped,
+    Gate,
 }
 
 struct Guest {
@@ -112,9 +113,13 @@ impl Bench for Guest {
         &mut self,
         goal: &str,
         places: &[PathBuf],
-        seen: &mut dyn FnMut(&str),
-        stop: &dyn Fn() -> bool,
+        controls: Controls<'_>,
     ) -> Result<Operated> {
+        let Controls {
+            seen,
+            stop,
+            mut ask,
+        } = controls;
         self.goals.push(goal.to_owned());
         self.places = places.to_vec();
         let place = &places[0];
@@ -162,6 +167,22 @@ impl Bench for Guest {
                 });
             }
             Script::Nothing => step("look"),
+            Script::Gate => {
+                let form = place.join("requests-form/R-301.json");
+                if !ask("Send this email?") {
+                    step("stopped at the gate");
+                    return Ok(Operated {
+                        finished: false,
+                        stop: "Stopped. Nothing claimed.".into(),
+                        steps: steps.get(),
+                        screenshot: None,
+                    });
+                }
+                let text =
+                    fs::read_to_string(&form)?.replace("\"Owner\": \"\"", "\"Owner\": \"Sent\"");
+                fs::write(form, text)?;
+                step("press Send");
+            }
             Script::UntilStopped => {
                 while !stop() {
                     if steps.get() > 3 {
@@ -595,4 +616,51 @@ fn the_island_shows_steps_the_gate_and_the_result() {
         Background::Running { step: 4, of: 12 }.line(),
         "Background · step 4/12"
     );
+}
+
+async fn gated(answer: bool) -> Result<(JobDir, String, Office)> {
+    let office = office()?;
+    let task = Task::operate(GOAL, &office.folder)?;
+    let job = Layout::new(&office.root).create(&task, "job-gate")?;
+    let host = job.clone();
+    let answering = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(5) {
+            if let Some(question) = host.asked() {
+                host.answer(answer).map_err(|error| error.to_string())?;
+                return Ok(question);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err("the guest never asked".to_owned())
+    });
+    let local = tempfile::tempdir()?;
+    run(&job, &mut Guest::new(Script::Gate), local.path(), |_| {}).await?;
+    let question = answering.join().map_err(|_| "the host panicked")??;
+    assert!(
+        job.asked().is_none(),
+        "the question is cleared after the answer"
+    );
+    Ok((job, question, office))
+}
+
+#[tokio::test]
+async fn the_gate_asks_the_host_through_the_job_folder_and_tab_continues() -> Result {
+    let (job, question, _office) = gated(true).await?;
+    assert_eq!(question, "Send this email?");
+    let ready = Ready::load(job)?.ok_or("the run went on after Tab")?;
+    assert_eq!(lines(&ready), ["Edit requests-form/R-301.json · 1 line"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn esc_at_the_gate_stops_the_guest_and_nothing_is_offered() -> Result {
+    let (job, _, _office) = gated(false).await?;
+    assert!(job.stopping(), "Esc also requests the stop");
+    assert!(Ready::load(job.clone())?.is_none());
+    assert_eq!(
+        job.report()?.ok_or("a report")?.error.as_deref(),
+        Some("Stopped. Nothing claimed.")
+    );
+    Ok(())
 }

@@ -496,4 +496,26 @@ impl Desk for MacDesk {
             y: location.y,
         })
     }
+
+    fn label(&mut self, element: &Ax) -> String {
+        ["AXTitle", "AXDescription", "AXHelp"]
+            .iter()
+            .filter_map(|name| element.text(name))
+            .find(|text| !text.trim().is_empty())
+            .unwrap_or_default()
+    }
+
+    fn secure(&mut self, element: &Ax) -> bool {
+        ["AXRole", "AXSubrole"]
+            .iter()
+            .filter_map(|name| element.text(name))
+            .any(|role| role == "AXSecureTextField")
+    }
+
+    fn app(&mut self, pid: i32) -> String {
+        objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .and_then(|app| app.localizedName())
+            .map(|name| name.to_string())
+            .unwrap_or_default()
+    }
 }

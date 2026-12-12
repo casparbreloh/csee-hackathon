@@ -13,10 +13,21 @@ use carry_agent::{
     operator::{Actuator, Limits, ModelPilot, Operator, Screen, Stop, Task, Turn},
     receipt,
 };
-use carry_desktop::{actuate::Actuators, background::Operated};
+use carry_desktop::{
+    actuate::{Actuators, Guard},
+    background::{Controls, Operated},
+};
 use objc2::MainThreadMarker;
 use serde_json::json;
-use std::{env, error::Error, fs, path::PathBuf, sync::atomic::Ordering, thread, time::Duration};
+use std::{
+    env,
+    error::Error,
+    fs,
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering},
+    thread,
+    time::Duration,
+};
 
 type Surface = Box<dyn Adapter<Error = Box<dyn Error>>>;
 
@@ -173,22 +184,84 @@ fn brief(goal: &str, places: &[PathBuf]) -> String {
     )
 }
 
+const OPENED: [&str; 6] = ["app", "txt", "pdf", "rtf", "md", "png"];
+const MOST_OPENED: usize = 6;
+
+fn tidy(places: &[PathBuf]) {
+    for place in places {
+        let mut prefixes = vec![place.display().to_string()];
+        if let Ok(real) = fs::canonicalize(place) {
+            prefixes.push(real.display().to_string());
+        }
+        for prefix in prefixes {
+            let prefix = prefix.replace('"', "");
+            let script = [
+                "tell application \"Finder\"".to_owned(),
+                "repeat with w in (get every Finder window)".to_owned(),
+                "try".to_owned(),
+                format!("if (POSIX path of (target of w as alias)) starts with \"{prefix}\" then close w"),
+                "end try".to_owned(),
+                "end repeat".to_owned(),
+                "end tell".to_owned(),
+                format!("if application \"TextEdit\" is running then tell application \"TextEdit\" to close (every document whose path starts with \"{prefix}\") saving no"),
+                format!("if application \"Preview\" is running then tell application \"Preview\" to close (every document whose path starts with \"{prefix}\") saving no"),
+            ];
+            let mut osascript = std::process::Command::new("osascript");
+            for line in script {
+                osascript.arg("-e").arg(line);
+            }
+            let _ = osascript.output();
+        }
+    }
+}
+
+fn is_app(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "app")
+}
+
+fn opened(places: &[PathBuf]) -> Vec<PathBuf> {
+    let mut opened = places.to_vec();
+    for place in places {
+        let Ok(entries) = fs::read_dir(place) else {
+            continue;
+        };
+        let mut found = entries
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| OPENED.contains(&ext.to_lowercase().as_str()))
+            })
+            .collect::<Vec<_>>();
+        found.sort();
+        opened.extend(found.into_iter().take(MOST_OPENED));
+    }
+    opened
+}
+
 pub(super) async fn goal(
     goal: &str,
     places: &[PathBuf],
-    seen: &mut dyn FnMut(&str),
-    stop: &dyn Fn() -> bool,
+    controls: Controls<'_>,
 ) -> Result<Operated> {
+    let Controls { seen, stop, ask } = controls;
     let mtm = MainThreadMarker::new().ok_or("The operator runs on the main thread")?;
     appkit(mtm)?;
     let (client, model) = carry_agent::openai()?;
-    for place in places {
-        std::process::Command::new("open").arg(place).status()?;
+    let opened = opened(places);
+    for place in &opened {
+        let mut open = std::process::Command::new("open");
+        if is_app(place) {
+            open.arg("-n");
+        }
+        open.arg(place).status()?;
     }
     thread::sleep(Duration::from_secs(setting("CARRY_OPERATOR_SETTLE", 2)));
     let geometry = Geometry::main(mtm);
     let model = env::var("CARRY_OPERATOR_MODEL").unwrap_or(model);
     let effort = Some(setting("CARRY_OPERATOR_EFFORT", "low".to_owned())).filter(|e| !e.is_empty());
+    let halted = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut operator = Operator {
         pilot: ModelPilot::new(client, &model, effort),
         screen: Display {
@@ -202,7 +275,12 @@ pub(super) async fn goal(
             AgentCursor::new(mtm),
             geometry.points,
             false,
-        ),
+        )
+        .guarded(Guard {
+            allowed: None,
+            asker: Box::new(ask),
+            halted: halted.clone(),
+        }),
         limits: Limits {
             steps: setting("CARRY_OPERATOR_STEPS", Limits::default().steps),
             budget: Duration::from_secs(setting("CARRY_OPERATOR_SECONDS", 120)),
@@ -218,12 +296,19 @@ pub(super) async fn goal(
         .run(
             &task,
             &mut none,
-            &|| escape.load(Ordering::Relaxed) || stop(),
+            &|| escape.load(Ordering::Relaxed) || stop() || halted.load(Ordering::Relaxed),
             &mut |turn: &Turn| seen(&turn.to_string()),
         )
         .await;
     escape.store(true, Ordering::Relaxed);
     let screenshot = operator.screen.observe().ok().map(|frame| frame.image);
+    tidy(places);
+    for app in opened.iter().filter(|place| is_app(place)) {
+        let _ = std::process::Command::new("pkill")
+            .arg("-f")
+            .arg(app.join("Contents/MacOS"))
+            .status();
+    }
     operator.hands.pointer.settle(report.stop == Stop::Done);
     Ok(Operated {
         finished: report.stop == Stop::Done,

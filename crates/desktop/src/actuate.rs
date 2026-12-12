@@ -1,5 +1,14 @@
-use carry_agent::operator::{Act, Actuator, Failure, Handled, Hands, Key, Observation};
-use std::fmt;
+use carry_agent::{
+    gate::{self, Run, Verdict},
+    operator::{Act, Actuator, Failure, Handled, Hands, Key, Observation},
+};
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
@@ -89,6 +98,60 @@ pub trait Desk {
     fn cursor(&mut self) -> Option<Point> {
         None
     }
+
+    fn label(&mut self, _element: &Self::Handle) -> String {
+        String::new()
+    }
+
+    fn secure(&mut self, _element: &Self::Handle) -> bool {
+        false
+    }
+
+    fn app(&mut self, _pid: i32) -> String {
+        String::new()
+    }
+}
+
+pub trait Asker {
+    fn ask(&mut self, question: &str) -> bool;
+}
+
+impl<F: FnMut(&str) -> bool> Asker for F {
+    fn ask(&mut self, question: &str) -> bool {
+        self(question)
+    }
+}
+
+pub struct Guard {
+    pub allowed: Option<Vec<String>>,
+    pub asker: Box<dyn Asker>,
+    pub halted: Arc<AtomicBool>,
+}
+
+const HALTED: &str = "the user stopped the run at the safety gate";
+
+impl Guard {
+    fn admit(&mut self, app: &str, act: &gate::Act<'_>) -> Result<(), String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(HALTED.to_owned());
+        }
+        let run = match &self.allowed {
+            Some(allowed) => Run::Foreground { allowed },
+            None => Run::Background,
+        };
+        match gate::check(app, act, &run) {
+            Verdict::Allow => Ok(()),
+            Verdict::Refuse { reason } => Err(reason),
+            Verdict::Ask { question } => {
+                if self.asker.ask(&question) {
+                    Ok(())
+                } else {
+                    self.halted.store(true, Ordering::SeqCst);
+                    Err(HALTED.to_owned())
+                }
+            }
+        }
+    }
 }
 
 pub trait Pointer {
@@ -165,6 +228,7 @@ pub struct Actuators<D, P> {
     pub screen: (f64, f64),
     pub real_mouse: bool,
     pub steps: Vec<Record>,
+    pub guard: Option<Guard>,
 }
 
 impl<D: Desk, P: Pointer> Actuators<D, P> {
@@ -175,7 +239,49 @@ impl<D: Desk, P: Pointer> Actuators<D, P> {
             screen,
             real_mouse,
             steps: Vec::new(),
+            guard: None,
         }
+    }
+
+    pub fn guarded(mut self, guard: Guard) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
+    fn admit(&mut self, act: &Act, spot: Option<&Spot<D::Handle>>) -> Result<(), String> {
+        let Some(guard) = self.guard.as_mut() else {
+            return Ok(());
+        };
+        let Some(spot) = spot else {
+            return Ok(());
+        };
+        let app = self.desk.app(spot.pid);
+        let (role, label, secure) = match &spot.element {
+            Some(element) => (
+                element.role.clone(),
+                self.desk.label(&element.handle),
+                self.desk.secure(&element.handle),
+            ),
+            None => (String::new(), String::new(), false),
+        };
+        let name = match act {
+            Act::Key { name } => format!("{name:?}").to_lowercase(),
+            _ => String::new(),
+        };
+        let checked = match act {
+            Act::Click { .. } => gate::Act::Press {
+                role: &role,
+                label: &label,
+            },
+            Act::Type { .. } => gate::Act::Type {
+                role: &role,
+                label: &label,
+                secure,
+            },
+            Act::Key { .. } => gate::Act::Keys { combo: &name },
+            Act::Done => return Ok(()),
+        };
+        guard.admit(&app, &checked)
     }
 
     pub fn point(&self, x: i64, y: i64, frame: &Observation) -> Point {
@@ -220,6 +326,15 @@ impl<D: Desk, P: Pointer> Hands for Actuators<D, P> {
             (Act::Type { .. } | Act::Key { .. }, _) => self.desk.focused(),
             _ => None,
         };
+        if let Err(reason) = self.admit(act, spot.as_ref()) {
+            self.steps.push(Record {
+                act: act.to_string(),
+                means: None,
+                tried: vec![reason.clone()],
+                cursor_moved: None,
+            });
+            return Ok(Handled::Refused(reason));
+        }
         let means = ladder(act, point, spot.as_ref(), self.real_mouse);
         match (act, point) {
             (Act::Click { .. }, Some(point)) => self.pointer.glide(point),

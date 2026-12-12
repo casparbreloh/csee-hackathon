@@ -67,6 +67,16 @@ Each action climbs one ladder and stops at the first rung that works. The choice
   - `AXPress` on a system dialog button (the Contacts prompt) works without moving the cursor.
 - An `AXPress` that returns `kAXErrorCannotComplete` counts as performed. Apps that open a modal from the press return it after the press has already happened, and retrying through pid would press twice.
 
+## Safety gate
+
+The gate sits at the **action boundary**, in `Hands::perform` of `carry_desktop::actuate::Actuators`, after the hit test and before the first rung. `Actuators::guarded(Guard { allowed, asker, halted })` turns it on.
+
+1. The target is read: the app name of the element's process (`Desk::app`), its role, its label (`Desk::label`: AXTitle, else AXDescription, else AXHelp) and whether it is secure (`Desk::secure`: role or subrole `AXSecureTextField`).
+2. `carry_agent::gate::check` gets `Press` for a click, `Type` for typing and `Keys` for a key.
+3. Allow performs the step. Refuse returns `Handled::Refused(reason)`, so the model sees why and can try another way. Ask calls `asker.ask(question)`. Continue performs the step. Stop performs nothing, sets `halted` and refuses every later step, and the run's abort check ends it as "Stopped. Nothing claimed."
+
+`allowed: None` is a VM run. `Some(apps)` is a foreground run and refuses other apps. Operator v2's element-id actions call the same `gate::check` with the mark's role and label in their `perform`. See the [gate table](../../agent/README.md#safety-gate) and the [VM ask channel](background.md#operator-goals).
+
 ## Agent cursor
 
 Operator mode uses the same cursor as an offer, without the key, moving. `ui/pointer.rs` drives one #89 `Marker` (`ui/marker.rs`): the rounded kite in the user's `marker::Colour` (`CursorColour`, Slate by default), drawn by the marker's own code, with no ⇥ tab pill (`Mark::Bare`). The panel floats at status-bar level, joins all spaces, ignores the mouse and never activates Carry.

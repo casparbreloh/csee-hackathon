@@ -214,6 +214,14 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
         for pressed in island::pressed() {
             match pressed {
                 Pressed::Escape => inputs.push(Input::Escape),
+                Pressed::Tab => {
+                    let mut shown = front.borrow_mut();
+                    if matches!(shown.island.view(), View::Waiting { .. }) && jobs.answer(true) {
+                        println!("Gate: continue");
+                        shown.island.working(0, "Continuing");
+                        shown.show(mtm);
+                    }
+                }
                 Pressed::Digit(digit) => {
                     let mut shown = front.borrow_mut();
                     let View::Question { options, .. } = shown.island.view() else {
@@ -252,7 +260,17 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             }
             shown.show(mtm);
         }
-        if let Some(progress) = jobs.operating()
+        if let Some(question) = jobs.question() {
+            let mut shown = front.borrow_mut();
+            let waiting = View::Waiting {
+                question: question.trim().to_owned(),
+            };
+            if *shown.island.view() != waiting {
+                println!("Gate: waiting · {question}");
+                shown.island.waiting(&question);
+                shown.show(mtm);
+            }
+        } else if let Some(progress) = jobs.operating()
             && progress.step > 0
         {
             let mut shown = front.borrow_mut();

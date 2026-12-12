@@ -6,10 +6,11 @@ use carry_agent::{
 };
 use carry_desktop::{
     background::{
-        self, Applied, Bench, JobDir, Layout, Operated, Progress, Ready, Task, Work, apply,
-        describe, remove_tree,
+        self, Applied, Bench, Controls, JobDir, Layout, Operated, Progress, Ready, Task, Work,
+        apply, describe, remove_tree,
         vm::{Lock, System, Vm},
     },
+    island::waiting_line,
     shell::Recent,
 };
 use objc2::MainThreadMarker;
@@ -78,10 +79,9 @@ impl Bench for Copy {
         &mut self,
         goal: &str,
         places: &[PathBuf],
-        seen: &mut dyn FnMut(&str),
-        stop: &dyn Fn() -> bool,
+        controls: Controls<'_>,
     ) -> Result<Operated> {
-        operator::goal(goal, places, seen, stop).await
+        operator::goal(goal, places, controls).await
     }
 }
 
@@ -158,7 +158,11 @@ pub(super) struct Timing {
     pub(super) job: Duration,
 }
 
-pub(super) fn execute(job: &JobDir, mut seen: impl FnMut(&Progress)) -> Result<Timing> {
+pub(super) fn execute(
+    job: &JobDir,
+    mut seen: impl FnMut(&Progress),
+    mut ask: impl FnMut(&str) -> Option<bool>,
+) -> Result<Timing> {
     let layout = Layout::home()?;
     let mut vm = Vm::new(System, layout.root().to_owned(), lock_path());
     let warm = vm.ensure("carry-desktop --background", LOCK_WAIT)?;
@@ -184,8 +188,19 @@ pub(super) fn execute(job: &JobDir, mut seen: impl FnMut(&Progress)) -> Result<T
         vm.guest_with(&ip, &args, &env)
     });
     let mut last = None;
+    let mut asked = None;
     loop {
         let finished = running.is_finished();
+        match job.asked() {
+            Some(question) if asked.as_ref() != Some(&question) => {
+                if let Some(go_on) = ask(&question) {
+                    job.answer(go_on)?;
+                }
+                asked = Some(question);
+            }
+            Some(_) => {}
+            None => asked = None,
+        }
         if let Some(progress) = job.latest()
             && last.as_ref() != Some(&progress)
         {
@@ -280,9 +295,21 @@ fn run_job(task: &str) -> Result<JobDir> {
 fn run_created(job: JobDir) -> Result<JobDir> {
     let started = Instant::now();
     println!("Job {}", job.path().display());
-    let timing = execute(&job, |progress| {
-        println!("{} · {}", progress.status().line(), progress.note);
-    })?;
+    let timing = execute(
+        &job,
+        |progress| {
+            println!("{} · {}", progress.status().line(), progress.note);
+        },
+        |question| {
+            print!("{} [y/N] ", waiting_line(question));
+            let _ = io::stdout().flush();
+            let mut answer = String::new();
+            let go_on = io::stdin().lock().read_line(&mut answer).is_ok()
+                && answer.trim().eq_ignore_ascii_case("y");
+            println!("Gate: {}", if go_on { "continue" } else { "stop" });
+            Some(go_on)
+        },
+    )?;
     println!(
         "Timing · VM {} {} ms · job {} ms · total {} ms",
         if timing.restarted {

@@ -47,6 +47,7 @@ pub fn forwarded() -> Vec<(&'static str, String)> {
             "CARRY_OPERATOR_EFFORT",
             "CARRY_OPERATOR_STEPS",
             "CARRY_OPERATOR_SECONDS",
+            "CARRY_OPERATOR_SETTLE",
         ]
         .into_iter()
         .filter_map(|name| Some((name, env::var(name).ok()?))),

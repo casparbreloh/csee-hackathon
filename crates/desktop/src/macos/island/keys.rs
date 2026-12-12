@@ -13,18 +13,22 @@ use std::{
 
 const DIGITS: [i64; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
 const ESCAPE: i64 = 53;
+const TAB: i64 = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Off,
     Question,
     Draw,
+    Stop,
+    Gate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pressed {
     Digit(char),
     Escape,
+    Tab,
 }
 
 static MODE: AtomicU8 = AtomicU8::new(0);
@@ -39,6 +43,8 @@ fn current() -> Mode {
     match MODE.load(Ordering::SeqCst) {
         1 => Mode::Question,
         2 => Mode::Draw,
+        3 => Mode::Stop,
+        4 => Mode::Gate,
         _ => Mode::Off,
     }
 }
@@ -52,6 +58,8 @@ pub(crate) fn mode(mode: Mode) {
         Mode::Off => 0,
         Mode::Question => 1,
         Mode::Draw => 2,
+        Mode::Stop => 3,
+        Mode::Gate => 4,
     };
     MODE.store(code, Ordering::SeqCst);
     TAP.with(|held| {
@@ -63,7 +71,7 @@ pub(crate) fn mode(mode: Mode) {
                         .remove_source(&source, unsafe { kCFRunLoopCommonModes });
                 }
             }
-            (Mode::Question | Mode::Draw, false) => match tap() {
+            (Mode::Question | Mode::Draw | Mode::Stop | Mode::Gate, false) => match tap() {
                 Ok(installed) => *held = Some(installed),
                 Err(error) => eprintln!("{error}"),
             },
@@ -96,6 +104,7 @@ fn tap() -> Result<(CGEventTap<'static>, CFRunLoopSource), String> {
             let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
             let pressed = match (mode, code) {
                 (_, ESCAPE) => Pressed::Escape,
+                (Mode::Gate, TAB) => Pressed::Tab,
                 (Mode::Question, code) => match DIGITS.iter().position(|digit| *digit == code) {
                     Some(at) => Pressed::Digit(char::from(b'1' + at as u8)),
                     None => return CallbackResult::Keep,

@@ -645,7 +645,9 @@ impl Front {
     pub(crate) fn show(&mut self, mtm: MainThreadMarker) {
         self.panel.render(&self.island, mtm);
         mode(match self.island.view() {
-            View::Question { .. } | View::Working { .. } | View::Waiting { .. } => Mode::Question,
+            View::Question { .. } => Mode::Question,
+            View::Working { .. } => Mode::Stop,
+            View::Waiting { .. } => Mode::Gate,
             View::Compact | View::Unclear | View::Done { .. } if self.overlay.is_some() => {
                 Mode::Draw
             }
@@ -710,6 +712,7 @@ pub(crate) fn question(asked: &Question, mtm: MainThreadMarker) -> Option<String
         for key in pressed() {
             match key {
                 Pressed::Escape => break 'wait None,
+                Pressed::Tab => {}
                 Pressed::Digit(digit) => {
                     if let Some(option) = front.island.key(digit) {
                         break 'wait Some(option);

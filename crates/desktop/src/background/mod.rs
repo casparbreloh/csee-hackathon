@@ -22,7 +22,8 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
 
 pub const SHARE: &str = "carry";
@@ -31,6 +32,8 @@ const KEPT_BUILDS: usize = 2;
 const LONGEST_GOAL: usize = 500;
 const MOST_FILES: usize = 2_000;
 const MOST_BYTES: u64 = 512 * 1024 * 1024;
+const ANSWER_WAIT: Duration = Duration::from_secs(600);
+const ANSWER_POLL: Duration = Duration::from_millis(100);
 
 type Failure = Box<dyn Error>;
 
@@ -564,6 +567,56 @@ impl JobDir {
         self.path.join("stop").exists()
     }
 
+    fn question(&self) -> PathBuf {
+        self.path.join("ask.json")
+    }
+
+    fn reply(&self) -> PathBuf {
+        self.path.join("answer")
+    }
+
+    pub fn asked(&self) -> Option<String> {
+        if self.reply().exists() {
+            return None;
+        }
+        let asked: Asked = read_json(&self.question()).ok()?;
+        Some(asked.question)
+    }
+
+    pub fn answer(&self, go_on: bool) -> io::Result<()> {
+        if !go_on {
+            self.stop()?;
+        }
+        fs::write(self.reply(), if go_on { "continue" } else { "stop" })
+    }
+
+    pub fn wait(&self, question: &str, patience: Duration) -> bool {
+        let _ = fs::remove_file(self.reply());
+        let asked = Asked {
+            question: question.to_owned(),
+        };
+        if write_json(&self.question(), &asked).is_err() {
+            return false;
+        }
+        let started = Instant::now();
+        let answer = loop {
+            if let Ok(text) = fs::read_to_string(self.reply()) {
+                break text.trim() == "continue";
+            }
+            if self.stopping() {
+                break false;
+            }
+            if started.elapsed() >= patience {
+                let _ = self.stop();
+                break false;
+            }
+            thread::sleep(ANSWER_POLL);
+        };
+        let _ = fs::remove_file(self.question());
+        let _ = fs::remove_file(self.reply());
+        answer
+    }
+
     pub fn read(&self) -> io::Result<Job> {
         read_json(&self.task())
     }
@@ -583,6 +636,11 @@ impl JobDir {
     pub fn discard(&self) -> io::Result<()> {
         remove_tree(&self.path)
     }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Asked {
+    question: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -673,6 +731,12 @@ impl Report {
     }
 }
 
+pub struct Controls<'a> {
+    pub seen: &'a mut dyn FnMut(&str),
+    pub stop: &'a dyn Fn() -> bool,
+    pub ask: Box<dyn FnMut(&str) -> bool>,
+}
+
 pub trait Bench: Adapter<Error = Failure> {
     fn open(&mut self, document: &Path) -> Result<(), Failure>;
     fn table(&mut self, table: &str) -> Result<Vec<Vec<String>>, Failure>;
@@ -686,8 +750,7 @@ pub trait Bench: Adapter<Error = Failure> {
         &mut self,
         _goal: &str,
         _places: &[PathBuf],
-        _seen: &mut dyn FnMut(&str),
-        _stop: &dyn Fn() -> bool,
+        _controls: Controls<'_>,
     ) -> impl Future<Output = Result<Operated, Failure>> {
         async { Err("this bench has no operator".into()) }
     }
@@ -955,11 +1018,15 @@ async fn operate<B: Bench, F: FnMut(&Progress)>(
     stage(job, task, local, [document, folder])?;
     log.note("Operator starting");
     let places = copies.iter().flatten().cloned().collect::<Vec<_>>();
-    let operated = bench
-        .operate(goal, &places, &mut |note| log.turn(note), &|| {
-            job.stopping()
-        })
-        .await?;
+    let controls = Controls {
+        seen: &mut |note| log.turn(note),
+        stop: &|| job.stopping(),
+        ask: {
+            let asking = job.clone();
+            Box::new(move |question| asking.wait(question, ANSWER_WAIT))
+        },
+    };
+    let operated = bench.operate(goal, &places, controls).await?;
     if let Some(image) = &operated.screenshot {
         fs::write(job.screen(), image)?;
     }

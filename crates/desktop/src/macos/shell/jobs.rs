@@ -64,6 +64,16 @@ impl Jobs {
         operator.then(|| job.latest()).flatten()
     }
 
+    pub(super) fn question(&self) -> Option<String> {
+        self.running.as_ref().and_then(|(job, _)| job.asked())
+    }
+
+    pub(super) fn answer(&self, go_on: bool) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|(job, _)| job.answer(go_on).is_ok())
+    }
+
     pub(super) fn stop(&self) -> bool {
         self.running
             .as_ref()
@@ -74,9 +84,13 @@ impl Jobs {
         println!("Background job {}", job.path().display());
         let worker = job.clone();
         let handle = std::thread::spawn(move || {
-            background::execute(&worker, |progress| {
-                println!("{} · {}", progress.status().line(), progress.note);
-            })
+            background::execute(
+                &worker,
+                |progress| {
+                    println!("{} · {}", progress.status().line(), progress.note);
+                },
+                |_| None,
+            )
             .map(drop)
             .map_err(|error| error.to_string())
         });
