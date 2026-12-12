@@ -2,6 +2,7 @@ mod finder;
 mod numbers;
 mod offer;
 mod shell;
+mod talk;
 mod text;
 mod ui;
 
@@ -288,7 +289,7 @@ fn present<E: Eq, D: Demo<E>>(
         },
         Pick::Dismissed => Some((OfferExit::Dismissed, Ok(()))),
         Pick::TimedOut => Some((OfferExit::TimedOut, Ok(()))),
-        Pick::Interrupted | Pick::All => {
+        Pick::Interrupted | Pick::All | Pick::Talk => {
             shown.close();
             return Ok(());
         }

@@ -115,6 +115,19 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | `cells-stale`, `text-stale` | The routine file changes after the marker appears. Tab reports `Something changed. Nothing was done.` The app is unchanged and no step ran |
 | `cells-edited` | O-311's Status changes in Numbers after the marker appears, while the routine stays the same. The adapter's precheck reports `ContextChanged`, and the user's value remains |
 
+## What `talk` proves
+
+`e2e/talk.sh grammar|model` starts the live shell and drives [Talk to Carry](../crates/desktop/docs/talk.md) with real key events: `input hold ropt|tab SECONDS`. Speech comes from `say -o` through `CARRY_SPEECH_FILE`. With `E2E_SPEECH=transcript`, a text file goes through `CARRY_SPEECH_TRANSCRIPT` and skips the recognizer. `model` sets `CARRY_TALK_MODEL=1`.
+
+| Step | Proves |
+| --- | --- |
+| Do | Hold right ⌥ with P-107 to P-109's Queue cells selected and say "Set these to vendor review": three ghosts appear and nothing is written. Tab verifies all three, and the read-back shows `Vendor review`. |
+| Esc | The same for two rows, then Esc writes nothing |
+| Unclear | A sentence that isn't a request: no offer and nothing written |
+| Correct | The Numbers → Finder workflow suggests `Vendor review` and a file move for P-106. Hold Tab and say "No, purchasing": both ghosts change to `Purchasing`. Tab verifies both, and the read-back shows the cell and the file in Purchasing. |
+
+Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`, `correct-after`. The log reports `talk · release → ghost` latency.
+
 ## Add a scenario
 
 1. Create `e2e/<name>.sh`, source `lib.sh`, and call `e2e_start "<name>-<mode>"`.

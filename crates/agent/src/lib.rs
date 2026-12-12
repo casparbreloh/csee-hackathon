@@ -7,6 +7,7 @@ pub mod live;
 mod matching;
 mod plan;
 mod receipt;
+pub mod request;
 mod routine_case;
 mod routine_offer;
 pub mod table;

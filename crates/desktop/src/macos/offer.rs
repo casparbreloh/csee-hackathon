@@ -298,7 +298,7 @@ impl Staged {
                 offer.close();
                 approval.end(OfferExit::TimedOut);
             }
-            Pick::Interrupted => {
+            Pick::Interrupted | Pick::Talk => {
                 println!("Interrupted");
                 offer.close();
             }

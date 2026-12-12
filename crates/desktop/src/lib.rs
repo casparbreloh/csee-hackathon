@@ -5,3 +5,4 @@ pub mod marker;
 pub mod preview;
 pub mod sample;
 pub mod shell;
+pub mod talk;

@@ -55,19 +55,49 @@ impl Locator {
         let Target::Cells { table, .. } = &change.target else {
             return Ok(Vec::new());
         };
+        Ok(cells(&self.view(board, table)?, change))
+    }
+
+    pub fn locate_all<B: Board>(
+        &mut self,
+        board: &mut B,
+        changes: &[Change],
+    ) -> Vec<Result<Vec<Option<Rect>>, B::Error>> {
+        let mut seen: Option<(String, Snapshot)> = None;
+        changes
+            .iter()
+            .map(|change| {
+                let Target::Cells { table, .. } = &change.target else {
+                    return Ok(Vec::new());
+                };
+                if let Some((read, snapshot)) = &seen
+                    && read == table
+                {
+                    return Ok(cells(snapshot, change));
+                }
+                let snapshot = self.view(board, table)?;
+                let placed = cells(&snapshot, change);
+                seen = Some((table.clone(), snapshot));
+                Ok(placed)
+            })
+            .collect()
+    }
+
+    fn view<B: Board>(&mut self, board: &mut B, table: &str) -> Result<Snapshot, B::Error> {
         if let Some((_, snapshot)) = self.kept.take().filter(|(read, _)| read == table)
             && let Some(window) = &snapshot.window
             && let Some((seen, origin)) = self
                 .origins
-                .get(&(snapshot.document.clone(), table.clone()))
+                .get(&(snapshot.document.clone(), table.to_owned()))
             && seen == window
             && board.window().ok().flatten().as_ref() == Some(window)
         {
-            return Ok(cells(&snapshot, Some(*origin), change));
+            let origin = Some(*origin);
+            return Ok(Snapshot { origin, ..snapshot });
         }
         let snapshot = board.survey(table)?;
         self.remember(table, &snapshot);
-        Ok(cells(&snapshot, snapshot.origin, change))
+        Ok(snapshot)
     }
 
     fn remember(&mut self, table: &str, snapshot: &Snapshot) {
@@ -83,13 +113,13 @@ impl Locator {
     }
 }
 
-fn cells(snapshot: &Snapshot, origin: Option<(f64, f64)>, change: &Change) -> Vec<Option<Rect>> {
+fn cells(snapshot: &Snapshot, change: &Change) -> Vec<Option<Rect>> {
     let Target::Cells { values, .. } = &change.target else {
         return Vec::new();
     };
     let (Some(window), Some((left, top)), Ok(places)) = (
         &snapshot.window,
-        origin,
+        snapshot.origin,
         place::<()>(&snapshot.grid, change),
     ) else {
         return vec![None; values.len()];

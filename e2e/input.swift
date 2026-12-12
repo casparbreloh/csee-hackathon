@@ -19,6 +19,27 @@ func key(_ code: CGKeyCode) {
     CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)?.post(tap: .cghidEventTap)
 }
 
+func hold(_ name: String, _ seconds: Double) {
+    let pause = useconds_t(seconds * 1_000_000)
+    switch name {
+    case "tab":
+        CGEvent(keyboardEventSource: source, virtualKey: 48, keyDown: true)?.post(tap: .cghidEventTap)
+        usleep(pause)
+        CGEvent(keyboardEventSource: source, virtualKey: 48, keyDown: false)?.post(tap: .cghidEventTap)
+    case "ropt":
+        let down = CGEvent(keyboardEventSource: source, virtualKey: 61, keyDown: true)
+        down?.type = .flagsChanged
+        down?.flags = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x40)
+        down?.post(tap: .cghidEventTap)
+        usleep(pause)
+        let up = CGEvent(keyboardEventSource: source, virtualKey: 61, keyDown: false)
+        up?.type = .flagsChanged
+        up?.flags = CGEventFlags(rawValue: 0x100)
+        up?.post(tap: .cghidEventTap)
+    default: usage()
+    }
+}
+
 func chord(_ code: CGKeyCode, _ held: [(CGKeyCode, CGEventFlags)]) {
     var flags = CGEventFlags()
     for (modifier, flag) in held {
@@ -83,7 +104,7 @@ func display(_ x: Double, _ y: Double) {
 }
 
 func usage() -> Never {
-    FileHandle.standardError.write("usage: input click X Y | tab | esc | return | type TEXT | key CODE [cmd|opt|shift|ctrl]... | display X Y\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: input click X Y | tab | esc | return | type TEXT | key CODE [cmd|opt|shift|ctrl]... | hold tab|ropt SECONDS | display X Y\n".data(using: .utf8)!)
     exit(2)
 }
 
@@ -97,6 +118,9 @@ case "click":
     let (x, y) = point()
     click(x, y)
 case "tab": key(48)
+case "hold":
+    guard args.count > 3, let seconds = Double(args[3]) else { usage() }
+    hold(args[2], seconds)
 case "esc": key(53)
 case "return": key(36)
 case "type" where args.count > 2: type(args[2])

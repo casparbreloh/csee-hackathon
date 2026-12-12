@@ -31,6 +31,7 @@ pub(crate) enum Details {
         destination_index: Option<usize>,
     },
     Routine(Vec<&'static str>),
+    Request(Vec<&'static str>),
 }
 
 #[derive(Debug, Default)]
@@ -69,15 +70,15 @@ pub(crate) struct Execution {
     pub effects: Vec<Effect>,
 }
 
-struct Measurement {
+pub(crate) struct Measurement {
     start: SystemTime,
     timer: Instant,
     demonstrations: usize,
-    usage: Option<Usage>,
+    pub(crate) usage: Option<Usage>,
 }
 
 impl Measurement {
-    fn start(demonstrations: usize) -> Self {
+    pub(crate) fn start(demonstrations: usize) -> Self {
         Self {
             start: SystemTime::now(),
             timer: Instant::now(),
@@ -86,7 +87,7 @@ impl Measurement {
         }
     }
 
-    fn finish(self, decision: &'static str, details: Details) -> Trace {
+    pub(crate) fn finish(self, decision: &'static str, details: Details) -> Trace {
         Trace {
             decision_time: self.timer.elapsed(),
             id: Uuid::new_v4().simple().to_string(),
@@ -131,7 +132,7 @@ impl Measurement {
 }
 
 impl Trace {
-    fn resolution(&mut self) -> Resolution {
+    pub(crate) fn resolution(&mut self) -> Resolution {
         Resolution(Arc::downgrade(self.feedback.get_or_insert_default()))
     }
 

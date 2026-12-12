@@ -1,0 +1,90 @@
+use super::super::{Result, numbers::apple_script, text::Accessibility};
+use carry_agent::{request::Focus, text::Form};
+use carry_desktop::talk::selection;
+use objc2_app_kit::NSWorkspace;
+
+const SEPARATOR: char = '\u{1f}';
+const SCRIPT: &str = r#"tell application id "com.apple.Numbers"
+    if (count of documents) is 0 then return ""
+    tell active sheet of front document
+        repeat with candidate in tables
+            set grid to contents of candidate
+            set chosen to missing value
+            try
+                set chosen to name of selection range of grid
+            end try
+            if chosen is not missing value then
+                tell grid
+                    set across to column count
+                    set flat to value of every cell
+                    set tableName to name
+                end tell
+                set texts to {}
+                repeat with entry in flat
+                    if contents of entry is missing value then
+                        set end of texts to ""
+                    else
+                        set end of texts to (contents of entry) as text
+                    end if
+                end repeat
+                set AppleScript's text item delimiters to (character id 31)
+                return tableName & (character id 31) & chosen & (character id 31) & across & (character id 31) & (texts as text)
+            end if
+        end repeat
+    end tell
+    return ""
+end tell"#;
+
+pub(in crate::macos) fn front_app() -> Option<String> {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|app| app.localizedName())
+        .map(|name| name.to_string())
+}
+
+fn numbers() -> Result<Option<Focus>> {
+    let reply = apple_script(SCRIPT).map_err(|reason| format!("Numbers focus failed: {reason}"))?;
+    let mut parts = reply.split(SEPARATOR);
+    let (Some(table), Some(range), Some(across)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Ok(None);
+    };
+    let across: usize = across.parse()?;
+    if across == 0 {
+        return Ok(None);
+    }
+    let cells = parts.map(str::to_owned).collect::<Vec<_>>();
+    let grid = cells
+        .chunks(across)
+        .map(<[String]>::to_vec)
+        .collect::<Vec<_>>();
+    let Some((rows, column)) = selection(&grid, range) else {
+        return Ok(None);
+    };
+    Ok(Some(Focus::Table {
+        app: "Numbers".into(),
+        table: table.to_owned(),
+        columns: grid[0].clone(),
+        rows,
+        column,
+    }))
+}
+
+pub(in crate::macos) fn focus() -> Result<Option<Focus>> {
+    let Some(app) = front_app() else {
+        return Ok(None);
+    };
+    if app == "Numbers" {
+        return numbers();
+    }
+    let labels = Form::slots(&mut Accessibility::of(Some(&app))?)?
+        .into_iter()
+        .filter(|slot| !slot.secure)
+        .map(|slot| slot.label)
+        .collect::<Vec<_>>();
+    Ok((!labels.is_empty()).then_some(Focus::Form {
+        app,
+        labels,
+        field: None,
+    }))
+}

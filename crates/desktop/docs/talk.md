@@ -1,0 +1,40 @@
+# Talk to Carry
+
+Hold a key, speak, and let go. Carry answers the way it always does: grey ghosts, the marker and `⇥ tab`. Nothing is written until you press Tab.
+
+| Key | Intent | Example |
+| --- | --- | --- |
+| Hold **right ⌥** anywhere | **Do**: an explicit request about what is selected | Three Queue cells selected in Numbers: "Set these to Vendor review" |
+| Hold **Tab** while a suggestion shows | **Correct** the visible suggestion | "No, Purchasing" |
+
+## Keys
+
+- **Tab hold vs tap.** Tab held for at least `HOLD_MS` (250 ms) talks. A shorter press accepts, as before. Carry swallows the Tab down and decides on release or when the threshold passes, so a held Tab never reaches the app. Auto-repeat is ignored. The rule lives in `carry_desktop::talk::Press` and is covered by `tests/talk.rs`.
+- **Talk key setting.** The default is right ⌥. Set `TalkKey` in the user defaults of `carry-desktop` to `right-option`, `right-command`, `right-control` or `fn`. A listen-only event tap watches the key's device-specific modifier bit, so the left ⌥ never talks.
+- Talk runs only in the menu-bar shell's live loop (`--shell --live`) and stays off while Carry is paused.
+
+## Marker states
+
+The pill of the [marker](marker.md) shows `● listening` while the key is held. The transcript then appears briefly as grey text in the pill. Carry's answer replaces it with the usual ghost and `⇥ tab`. For Do, the marker appears next to the pointer, because there is no ghost yet. Unclear speech draws nothing new. For Correct, the original suggestion stays visible and Tab still accepts it.
+
+## Speech
+
+`carry_desktop::talk::Speech` is the engine seam (`start`, `finish`, `cancel`), so Hex can plug in later.
+
+- **Apple on-device.** `SFSpeechRecognizer` with `requiresOnDeviceRecognition`. The microphone records to a temporary WAV file with `AVAudioRecorder` while the key is held. On release, `SFSpeechURLRecognitionRequest` transcribes it, and the file is deleted. The locale is `en-US`; set `CARRY_SPEECH_LOCALE=de-DE` for German. The grammar understands both.
+- **Audio file seam.** `CARRY_SPEECH_FILE=<audio>` skips the microphone and sends that file to the same recognizer, for the VM and for tests. Generate fictional speech with `say -o speech.aiff "Set these to Vendor review"`.
+- **Transcript seam.** `CARRY_SPEECH_TRANSCRIPT=<text file>` skips recognition entirely. Use it only where Speech Recognition can't be granted, and say so in the results.
+
+## Permissions
+
+The Permissions window lists **Microphone** and **Speech Recognition** and reads both without prompting. The binary embeds an `Info.plist` with both usage descriptions (see `build.rs`), so macOS can ask on first use. TCC attributes the request to the responsible process. A shell started over SSH is attributed to `sshd-keygen-wrapper`, and macOS denies Speech Recognition there without a prompt. Run from Terminal or grant the responsible app.
+
+## Intent and the coordinator
+
+On release Carry reads the focus: names only. For Numbers this means the table, its column names, the selected row keys and, when the selection spans one column, that column. For other apps it means the field labels. The desktop then calls `Coordinator::request(Request { transcript, focus, session_id, at_ms })`. See [the agent README](../../agent/README.md#explicit-requests) for the model call, the grammar and binding.
+
+Set `CARRY_TALK_MODEL=1` to let the configured model (`CARRY_MODEL`, default `gpt-6-luna`) interpret free speech. Otherwise the offline grammar runs.
+
+## Timing
+
+The log marks `talk · listening`, `talk · released after …`, `talk · transcribed`, `talk · focus` and `talk · release → ghost · N ms`.

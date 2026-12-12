@@ -73,7 +73,7 @@ pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::
             shown.close();
             offer.end(OfferExit::TimedOut);
         }
-        Pick::Interrupted | Pick::All => {
+        Pick::Interrupted | Pick::All | Pick::Talk => {
             println!("Interrupted");
             shown.close();
         }
