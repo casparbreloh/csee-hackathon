@@ -6,6 +6,7 @@ mod matching;
 mod plan;
 mod receipt;
 mod routine_case;
+mod routine_offer;
 pub mod table;
 pub mod text;
 mod trace;
@@ -17,6 +18,7 @@ pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};
 pub use receipt::{Receipt, receipt};
 pub use routine_case::RoutineCase;
+pub use routine_offer::{Executed, RoutineOffer};
 use trace::Usage;
 pub use trace::{Approval, OfferExit, Trace};
 
@@ -67,7 +69,7 @@ impl Decision {
 #[derive(Debug, Serialize)]
 pub struct Offer {
     #[serde(skip)]
-    feedback: Approval,
+    feedback: trace::Resolution,
     request: Request,
     destination: String,
     reason: String,

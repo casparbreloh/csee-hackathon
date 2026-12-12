@@ -4,8 +4,8 @@ set -u
 MODE=${1:-}
 CASE=${2:-take}
 case $MODE in
-    tab | esc | stale) ;;
-    *) echo "usage: e2e/file.sh tab|esc|stale [take|lease]" >&2; exit 2 ;;
+    tab | esc | stale | suggest) ;;
+    *) echo "usage: e2e/file.sh tab|esc|stale|suggest [take|lease]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=e2e/lib.sh
@@ -15,6 +15,7 @@ FIXTURES=$E2E_ROOT/crates/desktop/tests/fixtures
 case $CASE in
     take)
         FIXTURE=$FIXTURES/finder-take.json
+        ROUTINE=$FIXTURES/routine-finder.json
         NAME=Take-23.wav
         FROM=Imports
         TO=Voices
@@ -22,13 +23,18 @@ case $CASE in
         ;;
     lease)
         FIXTURE=$FIXTURES/finder-lease.json
+        ROUTINE=
         NAME="Lease 14 Elm St.pdf"
         FROM=Inbox/Contracts
         TO=Signed/2026
         CONTENT="Fictional lease for 14 Elm St"
         ;;
-    *) echo "usage: e2e/file.sh tab|esc|stale [take|lease]" >&2; exit 2 ;;
+    *) echo "usage: e2e/file.sh tab|esc|stale|suggest [take|lease]" >&2; exit 2 ;;
 esac
+if [ "$MODE" = suggest ] && [ -z "$ROUTINE" ]; then
+    echo "e2e/file.sh: no routine fixture for $CASE" >&2
+    exit 2
+fi
 
 finder() { osascript -e 'on run argv' -e 'tell application "Finder"' -e "$1" -e 'end tell' -e 'end run' "${@:2}" 2>&1; }
 finder_selection() { finder 'POSIX path of (item 1 of (get selection) as alias)'; }
@@ -56,11 +62,17 @@ SELECTED=$(finder_selection)
 check "Finder shows $NAME selected" $? "$SELECTED" || finish
 record_start
 export CARRY_FILE_ROOT=$ROOT
-app_start --offer "$FIXTURE"
+if [ "$MODE" = suggest ]; then
+    app_start --suggest "$ROUTINE"
+    SHOWN="^Offer · Finder · \"$NAME\" · \"$FROM\" → \"$TO\""
+else
+    app_start --offer "$FIXTURE"
+    SHOWN="^Showing file move $NAME · $FROM → $TO"
+fi
 START=$(now)
 
-wait_for "^Showing file move $NAME · $FROM → $TO" 30
-check "offer shown in Finder" $? "$(grep -E 'Showing|Skipping|Error|Could not' "$LOG" | tail -1)" || finish
+wait_for "$SHOWN" 30
+check "offer shown for Finder" $? "$(grep -E 'Showing|Skipping|Error|Could not' "$LOG" | tail -1)" || finish
 info "offer latency" "launch → offer $(since "$START") s"
 nap 1
 shot ghost
@@ -75,11 +87,11 @@ fi
 
 KEY_TIME=$(now)
 case $MODE in
-    tab | stale) press tab ;;
+    tab | stale | suggest) press tab ;;
     esc) press esc ;;
 esac
 case $MODE in
-    tab | stale)
+    tab | stale | suggest)
         wait_for '^Finder: ' 15
         check "Tab handled" $? "$(tail -1 "$LOG")"
         info "apply latency" "Tab → result $(since "$KEY_TIME") s"
@@ -95,7 +107,7 @@ app_finish 10
 shot after
 
 case $MODE in
-    tab)
+    tab | suggest)
         grep -q '^Finder: .*Outcome(Verified)' "$LOG"
         check "Carry reports Finder verified" $? "$(grep '^Finder: ' "$LOG")"
         grep -q '^Verified in Finder$' "$LOG"

@@ -24,12 +24,13 @@ agent-desktop-macos = { git = "https://github.com/vercel-labs/agent-desktop", re
 objc2 = "0.6"
 core-graphics = "0.25"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "NSApplication", "NSColor", "NSControl", "NSFont", "NSGraphics",
+    "NSAppearance", "NSApplication", "NSButton", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSImage",
+    "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem",
     "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSTextField", "NSView",
     "NSWindow", "NSWorkspace", "NSFontDescriptor", "objc2-quartz-core", "objc2-core-graphics", "objc2-core-foundation",
 ] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-graphics", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAppleEventDescriptor", "NSAppleScript", "NSDictionary", "NSDate", "NSRunLoop", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAppleEventDescriptor", "NSAppleScript", "NSDictionary", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString", "NSURL"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 
 [dev-dependencies]

@@ -61,6 +61,35 @@ Each run writes `target/e2e/<scenario>-<mode>-<timestamp>/` with `results.txt`, 
 | read back: D6 still empty, file still in Intake *(esc)* | Dismissal changed nothing |
 | Carry applied nothing *(esc)* | Carry printed no per-app result |
 
+## What `shell` proves
+
+`e2e/shell.sh` starts `carry-desktop --shell` once with a table scenario (`numbers-orders.json`) and a text scenario (`textedit-reminder.json`), then runs every step against that one process. It opens the menu with a real click on the status item and finds menu items through System Events.
+
+| Step | Proves |
+| --- | --- |
+| status item | The item is in the menu bar and its description reads `Carry: watching` |
+| table offer, then Tab | Ghost cells appear for a new Orders sheet. Tab writes O-311, and the read-back matches. The shell keeps running. |
+| Recent | The menu lists `Verified in Numbers · just now`. Clicking it shows the receipt again. |
+| text offer, then Esc | Without a restart, a new TextEdit document gets ghost text. Esc leaves it empty. |
+| Pause, trigger, Resume | While paused, switching apps offers nothing. Resume brings the offer back, and Tab writes the reminder. |
+| reset, then Esc | A fresh Orders sheet is offered again. Esc changes no rows. Only the two accepted offers wrote. |
+| Pause for 1 hour | The menu reads `Paused · resumes in 60 min`. Resume shows the dismissed offer again, and Esc dismisses it. |
+| Permissions | The window lists every permission with its state |
+| Quit | **Quit Carry** exits with status 0 |
+
+Screenshots are cropped to the status item, the menu, the re-shown receipt and the Permissions window (`*-crop.png`).
+
+## What `suggest` proves
+
+`e2e/suggest.sh <kind>-<mode>` runs `carry-desktop --suggest` on a fictional routine for each of two kinds: `cells` is an Orders sheet in Numbers ([routine-numbers.json](../crates/agent/tests/fixtures/routine-numbers.json)), and `text` is an empty TextEdit document ([routine-textedit.json](../crates/agent/tests/fixtures/routine-textedit.json)). The routine is copied into the run folder so the scenario can change it.
+
+| Mode | Proves |
+| --- | --- |
+| `cells-tab`, `text-tab` | The card appears and changes nothing by itself. Tab writes the change, Carry reports it verified, and the read-back from Numbers or TextEdit matches |
+| `cells-esc`, `text-esc` | Esc dismisses the card. The app is unchanged and no step ran |
+| `cells-stale`, `text-stale` | The routine file changes after the card appears. Tab reports `Something changed. Nothing was done.` The app is unchanged and no step ran |
+| `cells-edited` | O-311's Status changes in Numbers after the card appears, while the routine stays the same. The adapter's precheck reports `ContextChanged`, and the user's value remains |
+
 ## Add a scenario
 
 1. Create `e2e/<name>.sh`, source `lib.sh`, and call `e2e_start "<name>-<mode>"`.

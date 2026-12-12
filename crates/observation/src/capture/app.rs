@@ -1,6 +1,6 @@
 use super::{
     domain::{Change, Context, NativeEvent, Observation, Source},
-    infra::{CaptureOptions, MacosSource},
+    infra::{CaptureOptions, CaptureStop, MacosSource},
 };
 use std::{
     io,
@@ -32,6 +32,10 @@ impl MacosCapture {
 
     pub fn context(&self) -> &Context {
         self.session.context()
+    }
+
+    pub(crate) fn stopper(&self) -> CaptureStop {
+        self.source.stopper()
     }
 }
 
