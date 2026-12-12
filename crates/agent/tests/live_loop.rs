@@ -444,9 +444,13 @@ async fn traced_numbers_finder(
     let trigger = numbers_then_finder("P-302")
         .triggers_with(&ALL, config)
         .remove(0);
-    let mut events = stream.read();
+    let mut events: Vec<_> = stream
+        .read()
+        .into_iter()
+        .filter(|event| event.attempt_id.is_some())
+        .collect();
     assert!(
-        matches!(events.as_slice(), [Event { fact: Fact::Matched { workflow }, .. }] if workflow == "numbers-to-finder")
+        matches!(events.as_slice(), [Event { fact: Fact::Matched { workflow }, .. }, Event { fact: Fact::Inputs { .. }, .. }] if workflow == "numbers-to-finder")
     );
     assert_eq!(
         events[0].cause.as_ref().unwrap().observation_id,
@@ -538,9 +542,13 @@ async fn traced_numbers_finder(
         _ => unreachable!(),
     }
     assert!(events.iter().all(|event| event.attempt_id == attempt));
+    let run = collector.subscribe().read();
     assert!(
-        events
-            .windows(2)
+        !run.iter()
+            .any(|event| matches!(event.fact, Fact::Gap { .. }))
+    );
+    assert!(
+        run.windows(2)
             .all(|pair| pair[0].sequence + 1 == pair[1].sequence)
     );
     assert_eq!(
@@ -556,18 +564,29 @@ async fn traced_numbers_finder(
     (office, events)
 }
 
+fn attempt_lifecycle(collector: &carry_trace::Collector) -> Vec<carry_trace::Event> {
+    collector
+        .subscribe()
+        .read()
+        .into_iter()
+        .filter(|event| {
+            event.attempt_id.is_some() && !matches!(event.fact, carry_trace::Fact::Inputs { .. })
+        })
+        .collect()
+}
+
 #[test]
 fn traced_match_survives_expiry_before_agent_dequeues_it() {
     use carry_trace::{Collector, Fact, Reason};
 
-    let collector = Collector::new(8);
+    let collector = Collector::new(16);
     let config = WatchConfig::new(RequestProfiles::default()).with_trace(collector.producer());
     let triggers = numbers_then_finder("P-302")
         .select(100_000, "Finder", "P-399.txt")
         .triggers_with(&[NUMBERS_FINDER], config);
     assert!(triggers.is_empty());
 
-    let events = collector.subscribe().read();
+    let events = attempt_lifecycle(&collector);
     assert!(matches!(events[0].fact, Fact::Matched { .. }));
     assert_eq!(
         events[1].fact,
@@ -583,7 +602,7 @@ fn traced_resume_discards_only_attempts_from_the_previous_capture_epoch() {
     use carry_trace::{Collector, Fact, Reason};
     use std::sync::mpsc;
 
-    let collector = Collector::new(8);
+    let collector = Collector::new(16);
     let (wake, queued) = mpsc::channel();
     let (resume, gate) = mpsc::channel();
     let gate = Mutex::new(Some(gate));
@@ -607,7 +626,7 @@ fn traced_resume_discards_only_attempts_from_the_previous_capture_epoch() {
 
     assert_eq!(source.try_recv().unwrap().candidate.request_id, "P-303");
     assert!(source.try_recv().is_none());
-    let events = collector.subscribe().read();
+    let events = attempt_lifecycle(&collector);
     assert!(matches!(events[0].fact, Fact::Matched { .. }));
     assert!(matches!(events[1].fact, Fact::Matched { .. }));
     assert_eq!(
@@ -639,7 +658,7 @@ fn traced_shutdown_reports_the_worker_failure_and_abandoned_attempt() {
 
     assert!(matches!(source.status(), SourceStatus::Failed(_)));
     assert!(source.try_recv().is_none());
-    let events = collector.subscribe().read();
+    let events = attempt_lifecycle(&collector);
     assert!(matches!(events[0].fact, Fact::Matched { .. }));
     assert_eq!(
         events[1].fact,
@@ -657,6 +676,10 @@ async fn traced_tab_verifies_both_effects() {
     let (office, events) = traced_numbers_finder(Presentation::Tab, false).await;
     assert_eq!(office.cell("P-302", "Queue"), "Purchasing");
     assert_eq!(office.files("Purchasing"), ["P-302.txt"]);
+    assert_eq!(
+        events.last().unwrap().fact,
+        Fact::ExecutionFinished { verified: true }
+    );
     for index in 0..2 {
         for stage in [Stage::Precheck, Stage::Write, Stage::ReadBack] {
             assert!(events.iter().any(|event| event.fact

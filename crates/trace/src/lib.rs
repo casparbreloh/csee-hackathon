@@ -71,8 +71,36 @@ pub enum ResultKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Input {
+    pub title: String,
+    pub observation_id: Option<String>,
+    pub seen: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Watch {
+    pub key: String,
+    pub title: String,
+    pub source: Source,
+    pub status: String,
+    pub inputs: Vec<Input>,
+    pub next: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Fact {
+    Watch {
+        #[serde(flatten)]
+        watch: Watch,
+    },
+    WatchCleared {
+        key: String,
+    },
+    Inputs {
+        key: String,
+        inputs: Vec<Input>,
+    },
     Matched {
         workflow: String,
     },
@@ -101,6 +129,9 @@ pub enum Fact {
         index: usize,
         stage: Stage,
         result: ResultKind,
+    },
+    ExecutionFinished {
+        verified: bool,
     },
     Gap {
         missed: u64,
@@ -161,7 +192,7 @@ struct Buffer {
 pub struct Attempt {
     producer: Producer,
     id: u64,
-    cause: Arc<Cause>,
+    cause: Option<Arc<Cause>>,
 }
 
 impl std::fmt::Debug for Attempt {
@@ -218,11 +249,31 @@ impl Collector {
 
 impl Producer {
     pub fn attempt(&self, cause: Cause) -> Attempt {
+        self.open_attempt(Some(Arc::new(cause)))
+    }
+
+    pub fn attempt_without_cause(&self) -> Attempt {
+        self.open_attempt(None)
+    }
+
+    fn open_attempt(&self, cause: Option<Arc<Cause>>) -> Attempt {
         Attempt {
             producer: self.clone(),
             id: self.0.attempts.fetch_add(1, Relaxed) + 1,
-            cause: Arc::new(cause),
+            cause,
         }
+    }
+
+    pub fn watch(&self, emitter: Emitter, watch: Watch) {
+        self.emit_watch(emitter, Fact::Watch { watch });
+    }
+
+    pub fn clear_watch(&self, emitter: Emitter, key: String) {
+        self.emit_watch(emitter, Fact::WatchCleared { key });
+    }
+
+    fn emit_watch(&self, emitter: Emitter, fact: Fact) {
+        self.0.emit(emitter, fact, |_| {});
     }
 }
 
@@ -232,21 +283,26 @@ impl Attempt {
     }
 
     pub fn emit(&self, emitter: Emitter, fact: Fact, agent_trace_id: Option<&str>) {
-        let stream = &self.producer.0;
-        let Ok(mut buffer) = stream.buffer.try_lock() else {
-            stream.missed.fetch_add(1, Relaxed);
-            return;
-        };
-        stream.flush_gap(&mut buffer);
-        let mut event = stream.event(buffer.sequence + 1, emitter, fact);
-        event.attempt_id = Some(self.id);
-        event.cause = Some(self.cause.clone());
-        event.agent_trace_id = agent_trace_id.map(str::to_owned);
-        stream.push(&mut buffer, event);
+        self.producer.0.emit(emitter, fact, |event| {
+            event.attempt_id = Some(self.id);
+            event.cause = self.cause.clone();
+            event.agent_trace_id = agent_trace_id.map(str::to_owned);
+        });
     }
 }
 
 impl Stream {
+    fn emit(&self, emitter: Emitter, fact: Fact, annotate: impl FnOnce(&mut Event)) {
+        let Ok(mut buffer) = self.buffer.try_lock() else {
+            self.missed.fetch_add(1, Relaxed);
+            return;
+        };
+        self.flush_gap(&mut buffer);
+        let mut event = self.event(buffer.sequence + 1, emitter, fact);
+        annotate(&mut event);
+        self.push(&mut buffer, event);
+    }
+
     fn event(&self, sequence: u64, emitter: Emitter, fact: Fact) -> Event {
         Event {
             emitter,

@@ -29,7 +29,7 @@ use carry_desktop::{
 };
 use carry_observation::{
     changes::{ChangeConfig, Edit, Presence},
-    live_source::{LiveSource, SourceStatus},
+    live_source::{Captured, LiveSource, SourceStatus},
 };
 use carry_trace::{Presentation, replay_inputs::InputSink};
 use objc2::MainThreadMarker;
@@ -162,7 +162,7 @@ fn listed(root: PathBuf, app: &str, folder: &str) -> Result<Vec<String>> {
 pub(super) struct Live {
     trace: TraceHost,
     source: LiveSource,
-    deferred: Vec<Presence>,
+    deferred: Vec<Captured<Presence>>,
     coordinator: Coordinator,
     desk: Native,
     prepared: bool,
@@ -196,6 +196,7 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         watch
     };
     let collector = carry_trace::Collector::new(2048);
+    let coordinator = coordinator.with_trace(collector.producer());
     let watch = watch.with_trace(collector.producer()).on_trigger(|| {
         wake::mark("trigger queued");
         wake::post(Wake::Trigger);
@@ -241,10 +242,14 @@ fn triggers(source: &LiveSource, coordinator: &mut Coordinator) {
     }
 }
 
-fn sync(source: &LiveSource, deferred: &mut Vec<Presence>, coordinator: &mut Coordinator) -> u64 {
+fn sync(
+    source: &LiveSource,
+    deferred: &mut Vec<Captured<Presence>>,
+    coordinator: &mut Coordinator,
+) -> u64 {
     triggers(source, coordinator);
-    while let Some(presence) = source.try_recv_presence() {
-        coordinator.check_presence(&presence);
+    while let Some(presence) = source.try_recv_captured_presence() {
+        coordinator.check_presence(&presence.value);
         deferred.push(presence);
     }
     now_ms()
@@ -261,9 +266,9 @@ fn kind(edit: &Edit) -> &'static str {
 impl Live {
     fn drain(&mut self) {
         triggers(&self.source, &mut self.coordinator);
-        while let Some(change) = self.source.try_recv_change() {
-            let (app, kind) = (&change.app.name, kind(&change.change));
-            match self.coordinator.notice(&change) {
+        while let Some(change) = self.source.try_recv_captured_change() {
+            let (app, kind) = (&change.value.app.name, kind(&change.value.change));
+            match self.coordinator.notice_captured(&change) {
                 Noticed::Recorded => println!(
                     "Learn: recorded {kind} edit in {app} · {} in history",
                     self.coordinator.history().len()
@@ -274,17 +279,15 @@ impl Live {
                 Noticed::Rejected => println!("Learn: skipped a {kind} edit in {app}"),
             }
         }
-        for presence in self
-            .deferred
-            .drain(..)
-            .chain(std::iter::from_fn(|| self.source.try_recv_presence()))
-        {
+        for presence in self.deferred.drain(..).chain(std::iter::from_fn(|| {
+            self.source.try_recv_captured_presence()
+        })) {
             self.desk.stage = "arrive";
             let began = Instant::now();
-            let landed = self.coordinator.arrive(&presence, &mut self.desk);
+            let landed = self.coordinator.arrive_captured(&presence, &mut self.desk);
             wake::took("arrive", began.elapsed());
             if landed {
-                println!("Learn: landed on a new item in {}", presence.app.name);
+                println!("Learn: landed on a new item in {}", presence.value.app.name);
             }
         }
     }
@@ -533,6 +536,7 @@ impl Watch for Live {
     fn shutdown(&mut self) -> Result<()> {
         self.source.stop();
         self.coordinator.interrupt();
+        self.coordinator.forget();
         let healthy = matches!(
             self.source.status(),
             SourceStatus::Stopped | SourceStatus::Finished

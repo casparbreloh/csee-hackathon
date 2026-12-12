@@ -75,6 +75,51 @@ fn one_recording_round_trips_the_live_stream() {
 }
 
 #[test]
+fn version_two_round_trips_watch_facts_without_attempts() {
+    use carry_trace::{Emitter, Input, Source, Watch};
+
+    let collector = Collector::new(4);
+    let mut live = collector.subscribe();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("watch.ndjson");
+    let producer = collector.producer();
+    producer.watch(
+        Emitter::Agent,
+        Watch {
+            key: "learned:1".into(),
+            title: "Repeated file move".into(),
+            source: Source::Learned,
+            status: "pending".into(),
+            inputs: vec![Input {
+                title: "New item presence".into(),
+                observation_id: None,
+                seen: false,
+            }],
+            next: "Wait for a new item in this context".into(),
+        },
+    );
+    producer.clear_watch(Emitter::Agent, "learned:1".into());
+    let events = live.read();
+    Recorder::start(&path, collector.subscribe())
+        .unwrap()
+        .finish()
+        .unwrap();
+
+    let recording = Recording::read(BufReader::new(fs::File::open(&path).unwrap())).unwrap();
+    assert!(matches!(
+        recording.header,
+        carry_trace::recording::Record::Header { version: 2, .. }
+    ));
+    assert!(recording.is_lossless());
+    assert_eq!(recording.events, events);
+    assert!(
+        events
+            .iter()
+            .all(|event| event.attempt_id.is_none() && event.cause.is_none())
+    );
+}
+
+#[test]
 fn replay_inputs_are_kept_out_of_the_default_trace() {
     use carry_trace::replay_inputs::InputRecorder;
     use serde_json::{Value, json};

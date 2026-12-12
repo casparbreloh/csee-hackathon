@@ -146,7 +146,8 @@ A live decision tries exact matching first. Only a miss can use an enabled descr
   - A new item that already holds the values stays quiet, because nothing would change.
   - Forms and files learn constants only. Their examples cannot be reread.
 - **Offers.** `Coordinator::record(edit)` stores an edit. `Coordinator::land(landing)` follows the same [live lifecycle](../desktop/docs/live-loop.md#lifecycle) as workflow triggers. Call `present` after layout to check the foreground app, generation and deadline before display. Tab repeats these checks around a fresh read. Deduplication uses the item, session and a hash of the built routine. Learned routines never call a model. `Coordinator::evidence(trace_id)` names the last two example items in process. `Coordinator::forget()` clears the history, for example when a new capture session starts.
-- **Privacy:** the edit values stay in process. The trace exports the same kinds, counts and scores as any routine offer.
+- **Trace:** `Coordinator::with_trace` reports settled demonstrations by pattern under opaque keys. Learning starts an attempt only when a new item fits a recurring pattern. It links the two latest demonstrations and the landing by observation ID when available; older change-only replays have no observation IDs. Forgetting the history clears pending patterns.
+- **Privacy:** edit values, item names and paths stay in process. Trace input titles name roles, not captured labels or values.
 
 ### From live capture
 

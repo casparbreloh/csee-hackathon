@@ -37,8 +37,8 @@ pub enum SourceStatus {
 pub struct LiveSource {
     control: Arc<Control>,
     triggers: mpsc::Receiver<Queued>,
-    changes: mpsc::Receiver<ChangeEvent>,
-    presences: mpsc::Receiver<Presence>,
+    changes: mpsc::Receiver<Captured<ChangeEvent>>,
+    presences: mpsc::Receiver<Captured<Presence>>,
     progress: Arc<Mutex<Vec<WorkflowProgress>>>,
     clock: Clock,
     worker: Option<JoinHandle<()>>,
@@ -68,13 +68,18 @@ struct Queued {
     epoch: u64,
 }
 
+pub struct Captured<T> {
+    pub value: T,
+    pub observation_id: Option<String>,
+}
+
 struct Worker {
     control: Arc<Control>,
     watch: Watch,
     triggers: mpsc::Sender<Queued>,
     changes: Option<(Changes, Presences)>,
-    edits: mpsc::Sender<ChangeEvent>,
-    places: mpsc::Sender<Presence>,
+    edits: mpsc::Sender<Captured<ChangeEvent>>,
+    places: mpsc::Sender<Captured<Presence>>,
     wake: Option<Wake>,
     trace: Option<carry_trace::Producer>,
     input: Option<super::ObservationInput>,
@@ -166,7 +171,7 @@ impl LiveSource {
     ) -> io::Result<Self> {
         let control = Arc::new(Control::new(SourceStatus::Running));
         let wake = config.take_wake();
-        let trace = config.trace.take();
+        let trace = config.trace.clone();
         let input = config.input.take();
         let changes = config
             .changes()
@@ -197,6 +202,9 @@ impl LiveSource {
             .name("carry-live-source".into())
             .spawn(move || {
                 let status = run(&mut worker).unwrap_or_else(SourceStatus::Failed);
+                if status != SourceStatus::Finished {
+                    worker.interrupt();
+                }
                 worker.control.finish(status);
             })?;
         Ok(Self {
@@ -332,14 +340,25 @@ impl LiveSource {
 
 impl LiveSource {
     pub fn try_recv_change(&self) -> Option<ChangeEvent> {
+        self.try_recv_captured_change().map(|event| event.value)
+    }
+
+    pub fn try_recv_captured_change(&self) -> Option<Captured<ChangeEvent>> {
         self.changes.try_recv().ok()
     }
 
     pub fn recv_change_timeout(&self, timeout: Duration) -> Option<ChangeEvent> {
-        self.changes.recv_timeout(timeout).ok()
+        self.changes
+            .recv_timeout(timeout)
+            .ok()
+            .map(|event| event.value)
     }
 
     pub fn try_recv_presence(&self) -> Option<Presence> {
+        self.try_recv_captured_presence().map(|event| event.value)
+    }
+
+    pub fn try_recv_captured_presence(&self) -> Option<Captured<Presence>> {
         self.presences.try_recv().ok()
     }
 }
@@ -512,11 +531,11 @@ impl Worker {
                 Replay::Changes => match serde_json::from_str(&line).map_err(|_| invalid())? {
                     Recorded::Change(change) => {
                         cursor.store(change.at_ms, Ordering::Release);
-                        self.deliver_changes(vec![change], None);
+                        self.deliver_changes(vec![change], None, None);
                     }
                     Recorded::Presence(presence) => {
                         cursor.store(presence.at_ms, Ordering::Release);
-                        self.deliver_changes(Vec::new(), Some(presence));
+                        self.deliver_changes(Vec::new(), Some(presence), None);
                     }
                 },
             }
@@ -537,20 +556,35 @@ impl Worker {
             .as_mut()
             .map(|(changes, presences)| (changes.observe(event), presences.observe(event)))
             .unwrap_or_default();
-        self.deliver_changes(changes, presence);
+        self.deliver_changes(changes, presence, Some(&event.event_id));
         self.deliver(epoch, triggers)
     }
 
-    fn deliver_changes(&mut self, changes: Vec<ChangeEvent>, presence: Option<Presence>) {
-        for change in changes {
+    fn deliver_changes(
+        &mut self,
+        changes: Vec<ChangeEvent>,
+        presence: Option<Presence>,
+        id: Option<&str>,
+    ) {
+        for value in changes {
+            let change = Captured {
+                value,
+                observation_id: id.map(str::to_owned),
+            };
             if self.edits.send(change).is_ok()
                 && let Some(wake) = &self.wake
             {
                 wake();
             }
         }
-        if let Some(presence) = presence
-            && self.places.send(presence).is_ok()
+        if let Some(value) = presence
+            && self
+                .places
+                .send(Captured {
+                    value,
+                    observation_id: id.map(str::to_owned),
+                })
+                .is_ok()
             && let Some(wake) = &self.wake
         {
             wake();

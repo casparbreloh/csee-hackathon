@@ -242,6 +242,17 @@ impl Resolution {
         let start = SystemTime::now();
         let timer = Instant::now();
         let (applied, effects) = run(steps, current, trace);
+        if let Some((attempt, id)) = trace {
+            let verified = !applied.is_empty()
+                && applied
+                    .iter()
+                    .all(|effect| matches!(effect, Applied::Outcome(Outcome::Verified)));
+            attempt.emit(
+                Emitter::Agent,
+                Fact::ExecutionFinished { verified },
+                Some(id),
+            );
+        }
         let outcome = match applied
             .iter()
             .rfind(|step| !matches!(step, Applied::Outcome(Outcome::Verified) | Applied::Skipped))

@@ -232,6 +232,111 @@ impl Run {
 }
 
 #[test]
+fn trace_shows_two_pending_workflows_and_clears_only_the_one_that_matches() {
+    let collector = carry_trace::Collector::new(32);
+    let mut desk = Desk::start();
+    let [mail, numbers, finder] = desk.hand_off_mail_to_numbers_to_finder();
+    let parallel = NUMBERS_FINDER.replace("numbers-to-finder", "parallel-finder");
+    let watched =
+        config(&[MAIL_NUMBERS, NUMBERS_FINDER, &parallel]).with_trace(collector.producer());
+
+    let run = Run::observations(watched, desk.ndjson());
+
+    assert_eq!(run.triggers.len(), 3);
+    let events: Vec<_> = collector
+        .subscribe()
+        .read()
+        .into_iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    let mut active = std::collections::BTreeMap::new();
+    let mut concurrent = false;
+    for event in &events {
+        let fact = &event["fact"];
+        let key = fact["key"].as_str().unwrap_or_default();
+        match fact["kind"].as_str().unwrap() {
+            "watch" => {
+                assert!(event["attempt_id"].is_null());
+                assert_eq!(fact["source"], "workflow");
+                active.insert(key, fact);
+                concurrent |= active.len() > 1;
+            }
+            "watch_cleared" => {
+                assert!(event["attempt_id"].is_null());
+                assert!(active.remove(key).is_some());
+                if key == "workflow:numbers-to-finder:1" {
+                    assert!(active.contains_key("workflow:parallel-finder:1"));
+                }
+            }
+            "matched" => {
+                assert!(event["attempt_id"].is_number());
+                assert!(
+                    !active
+                        .keys()
+                        .any(|key| key.contains(fact["workflow"].as_str().unwrap()))
+                );
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        concurrent,
+        "configured workflows with the same binding should be watched concurrently"
+    );
+    assert!(active.is_empty());
+    let facts: Vec<_> = events.iter().map(|event| &event["fact"]).collect();
+    assert!(
+        facts
+            .iter()
+            .any(|fact| fact["kind"] == "watch" && fact["inputs"][0]["observation_id"] == mail)
+    );
+    assert!(facts.iter().any(|fact| fact["kind"] == "inputs"
+        && fact["inputs"][0]["observation_id"] == numbers
+        && fact["inputs"][1]["observation_id"] == finder));
+    assert!(!serde_json::to_string(&events).unwrap().contains("P-104"));
+}
+
+#[tokio::test]
+async fn a_mismatched_selection_does_not_replace_the_watch_and_focus_loss_clears_it() {
+    use carry_trace::{Collector, Fact};
+
+    let collector = Collector::new(16);
+    let mut trace = collector.subscribe();
+    let mut matcher = carry_observation::live_source::Watch::new(
+        config(&[NUMBERS_FINDER]).with_trace(collector.producer()),
+    );
+    let mut desk = Desk::start();
+    desk.select_in_numbers("P-104");
+    desk.select_in_finder("P-105.txt");
+    desk.select_in_finder("P-106.txt");
+    for event in desk.observations.drain(..) {
+        assert!(matcher.observe(&event).await.unwrap().is_empty());
+    }
+    let pending = trace.read();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].attempt_id, None);
+    let Fact::Watch { watch } = &pending[0].fact else {
+        panic!("pending workflow");
+    };
+    assert!(!watch.inputs[1].seen);
+
+    desk.switch_to("Notes");
+    desk.select_in_finder("P-104.txt");
+    for event in desk.observations.drain(..) {
+        assert!(matcher.observe(&event).await.unwrap().is_empty());
+    }
+    let cleared = trace.read();
+    assert_eq!(cleared.len(), 1);
+    assert_eq!(cleared[0].attempt_id, None);
+    assert_eq!(
+        cleared[0].fact,
+        Fact::WatchCleared {
+            key: watch.key.clone()
+        }
+    );
+}
+
+#[test]
 fn one_capture_triggers_each_configured_workflow_once_with_its_own_evidence() {
     let mut desk = Desk::start();
     let [mail, numbers, finder] = desk.hand_off_mail_to_numbers_to_finder();

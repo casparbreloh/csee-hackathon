@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Badge, Button, MantineProvider, createTheme } from '@mantine/core';
+import { Badge, Button, MantineProvider, Tabs, createTheme } from '@mantine/core';
+import { CarryTrace } from './carry-trace';
+import { useInspectorMode } from './use-carry-trace';
 import { EventList } from './event-list';
 import { EventFilters } from './event-filters';
 import { EventDetails } from './event-details';
@@ -10,7 +12,7 @@ import { emptyFilters, useInspector } from './use-inspector';
 import { WorkflowTimeline } from './workflow-timeline';
 import './styles.css';
 
-function Inspector() {
+function ObservationInspector() {
   const state = useInspector();
   const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null);
   const apps = state.events.flatMap(({ observation }) => { const name = appName(observation); return name ? [name] : []; });
@@ -22,9 +24,7 @@ function Inspector() {
     state.select(id);
     setFocusRequest({ id });
   }
-  return <>
-    <a className="sr-only focus:not-sr-only" href="#inspector">Skip to event inspector</a>
-    <main id="inspector" aria-label="Observation events" className="mx-auto min-h-screen max-w-450 px-4 pb-8 text-ink lg:px-9">
+  return <section aria-label="Observation events">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 pt-4 pb-3">
         <RecordingControls recording={state.recording} available={state.recordingAvailable} purchaseMode={state.purchaseMode}
           onRecord={state.startRecording} onStop={state.stopRecording} onDownload={state.downloadRecording}/>
@@ -44,6 +44,24 @@ function Inspector() {
         </div>
         {state.workflow && <div className="row-start-1 min-[900px]:col-start-2"><WorkflowTimeline progress={state.workflow} buffered={new Set(buffered.keys())} onFollow={followEvidence}/></div>}
       </div>
+  </section>;
+}
+
+function Inspector() {
+  const mode = useInspectorMode();
+  return <>
+    <a className="sr-only focus:not-sr-only" href="#inspector">Skip to event inspector</a>
+    <main id="inspector" className="mx-auto min-h-screen max-w-450 px-4 pt-4 pb-8 text-ink lg:px-9">
+      <h1 className="mb-2 text-xl font-semibold">Inspector</h1>
+      {mode && <Tabs defaultValue={mode.mode === 'events' ? 'events' : 'trace'}>
+        <Tabs.List aria-label="Inspector views">
+          <Tabs.Tab value="events">Events</Tabs.Tab><Tabs.Tab value="trace">Carry Trace</Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="events">
+          {mode.mode === 'events' ? <ObservationInspector/> : <p className="mt-4 rounded-md border border-line bg-white p-3 text-sm">Observation capture is not available in this Inspector session.</p>}
+        </Tabs.Panel>
+        <Tabs.Panel value="trace"><CarryTrace mode={mode}/></Tabs.Panel>
+      </Tabs>}
     </main>
   </>;
 }

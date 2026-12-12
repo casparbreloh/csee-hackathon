@@ -1,3 +1,6 @@
+mod learning_trace;
+
+use self::learning_trace::LearningTrace;
 use crate::{
     Applied, Change, Executed, Matcher, OfferExit, Outcome, Prepared, Routine, RoutineOffer,
     Target, Trace,
@@ -9,10 +12,12 @@ use crate::{
 use carry_observation::{
     changes::{ChangeEvent, Presence, Spot},
     event_workflow::{SignalValue, Workflow},
-    live_source::{Trigger, WatchConfig},
+    live_source::{Captured, Trigger, WatchConfig},
     request_profiles::RequestProfiles,
 };
-use carry_trace::{Attempt, Emitter, Fact, Reason, ResultKind, Source as CandidateSource};
+use carry_trace::{
+    Attempt, Emitter, Fact, Producer, Reason, ResultKind, Source as CandidateSource,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -758,6 +763,7 @@ pub struct Coordinator {
     order: VecDeque<Key>,
     links: VecDeque<(String, Evidence)>,
     history: learn::History,
+    learning_trace: Option<LearningTrace>,
     session: Option<String>,
     echoes: Vec<Echo>,
 }
@@ -798,6 +804,13 @@ impl Coordinator {
             templates,
             ..Self::default()
         }
+    }
+
+    pub fn with_trace(mut self, trace: Producer) -> Self {
+        let mut learning_trace = LearningTrace::new(trace);
+        learning_trace.update(&self.history);
+        self.learning_trace = Some(learning_trace);
+        self
     }
 
     pub fn observe(&mut self, trigger: Trigger) -> bool {
@@ -871,7 +884,17 @@ impl Coordinator {
     }
 
     pub fn record(&mut self, edit: ObservedEdit) -> bool {
-        self.history.record(edit)
+        self.record_at(edit, None)
+    }
+
+    fn record_at(&mut self, edit: ObservedEdit, observation_id: Option<&str>) -> bool {
+        if !self.history.record_at(edit, observation_id) {
+            return false;
+        }
+        if let Some(trace) = &mut self.learning_trace {
+            trace.update(&self.history);
+        }
+        true
     }
 
     pub fn history(&self) -> &learn::History {
@@ -881,6 +904,9 @@ impl Coordinator {
     pub fn forget(&mut self) {
         self.history.clear();
         self.echoes.clear();
+        if let Some(trace) = &mut self.learning_trace {
+            trace.clear();
+        }
     }
 
     fn session(&mut self, id: &str) {
@@ -893,6 +919,14 @@ impl Coordinator {
     }
 
     pub fn notice(&mut self, change: &ChangeEvent) -> Noticed {
+        self.notice_at(change, None)
+    }
+
+    pub fn notice_captured(&mut self, change: &Captured<ChangeEvent>) -> Noticed {
+        self.notice_at(&change.value, change.observation_id.as_deref())
+    }
+
+    fn notice_at(&mut self, change: &ChangeEvent, observation_id: Option<&str>) -> Noticed {
         self.session(&change.session_id);
         let Some(edit) = ObservedEdit::from_change(change) else {
             return Noticed::Rejected;
@@ -901,7 +935,7 @@ impl Coordinator {
             self.echoes.remove(at);
             return Noticed::Own;
         }
-        if self.record(edit) {
+        if self.record_at(edit, observation_id) {
             Noticed::Recorded
         } else {
             Noticed::Rejected
@@ -909,6 +943,23 @@ impl Coordinator {
     }
 
     pub fn arrive<D: Desk>(&mut self, presence: &Presence, desk: &mut D) -> bool {
+        self.arrive_at(presence, None, desk)
+    }
+
+    pub fn arrive_captured<D: Desk>(
+        &mut self,
+        presence: &Captured<Presence>,
+        desk: &mut D,
+    ) -> bool {
+        self.arrive_at(&presence.value, presence.observation_id.as_deref(), desk)
+    }
+
+    fn arrive_at<D: Desk>(
+        &mut self,
+        presence: &Presence,
+        observation_id: Option<&str>,
+        desk: &mut D,
+    ) -> bool {
         self.session(&presence.session_id);
         let app = presence.app.name.as_str();
         let Some(identity) = Identity::at(presence) else {
@@ -937,14 +988,17 @@ impl Coordinator {
                 )
             }
         };
-        self.land(Landing {
-            app: app.to_owned(),
-            place,
-            item: ItemKey::new(identity.item),
-            session_id: presence.session_id.clone(),
-            at_ms: presence.at_ms,
-            expires_at_ms: presence.at_ms.saturating_add(LANDING_MS),
-        })
+        self.land_at(
+            Landing {
+                app: app.to_owned(),
+                place,
+                item: ItemKey::new(identity.item),
+                session_id: presence.session_id.clone(),
+                at_ms: presence.at_ms,
+                expires_at_ms: presence.at_ms.saturating_add(LANDING_MS),
+            },
+            observation_id,
+        )
     }
 
     pub fn check_presence(&mut self, presence: &Presence) {
@@ -985,6 +1039,10 @@ impl Coordinator {
     }
 
     pub fn land(&mut self, landing: Landing) -> bool {
+        self.land_at(landing, None)
+    }
+
+    fn land_at(&mut self, landing: Landing, observation_id: Option<&str>) -> bool {
         let Some(learned) = self.history.learned(&landing) else {
             return false;
         };
@@ -1001,8 +1059,12 @@ impl Coordinator {
             cursor: landing.at_ms,
             evidence_event_ids: learned.evidence(),
         };
+        let attempt = self
+            .learning_trace
+            .as_ref()
+            .and_then(|trace| trace.matched(&learned, observation_id));
         self.start(Pending {
-            attempt: None,
+            attempt,
             held: None,
             source: Source::Learned(learned),
             identity,

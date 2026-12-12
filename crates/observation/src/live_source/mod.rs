@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use carry_trace::{Attempt, Cause, Emitter, Fact, Producer, Reason};
+use carry_trace::{Attempt, Cause, Emitter, Fact, Input, Producer, Reason, Source};
 use serde::Serialize;
 
 use crate::{
@@ -25,7 +25,7 @@ use crate::{
 use self::signals::{Focus, ObservationSignals};
 
 pub use progress::{ProgressState, ProgressStep, WorkflowProgress};
-pub use source::{LiveSource, SourceStatus};
+pub use source::{Captured, LiveSource, SourceStatus};
 
 const DELIVERED_LIMIT: usize = 1024;
 
@@ -158,6 +158,18 @@ impl Trigger {
             },
             None,
         );
+        attempt.emit(
+            Emitter::Observation,
+            Fact::Inputs {
+                key: workflow_key(&self.candidate.workflow_id, self.candidate.workflow_version),
+                inputs: self
+                    .facts
+                    .iter()
+                    .map(|signal| input(&signal.name, Some(signal)))
+                    .collect(),
+            },
+            None,
+        );
         self.attempt = Some(attempt);
     }
 
@@ -178,6 +190,19 @@ struct Slot {
     progress: WorkflowProgress,
     waits: Vec<String>,
     facts: Vec<NamedSignal>,
+    published: Option<carry_trace::Watch>,
+}
+
+fn workflow_key(id: &str, version: u32) -> String {
+    format!("workflow:{id}:{version}")
+}
+
+fn input(name: &str, observed: Option<&NamedSignal>) -> Input {
+    Input {
+        title: name.to_owned(),
+        observation_id: observed.map(|signal| signal.observation_id.clone()),
+        seen: observed.is_some(),
+    }
 }
 
 enum Mark {
@@ -208,6 +233,41 @@ impl Mark {
 }
 
 impl Slot {
+    fn clear_watch(&mut self, trace: Option<&Producer>) {
+        if let (Some(trace), Some(previous)) = (trace, self.published.take()) {
+            trace.clear_watch(Emitter::Observation, previous.key);
+        }
+    }
+
+    fn publish(&mut self, trace: Option<&Producer>) {
+        let Some(trace) = trace else { return };
+        let Some(next) = self.engine.awaiting() else {
+            self.clear_watch(Some(trace));
+            return;
+        };
+        let watch = carry_trace::Watch {
+            key: workflow_key(&self.progress.rule, self.progress.workflow_version),
+            title: self.progress.title.clone(),
+            source: Source::Workflow,
+            status: "pending".into(),
+            inputs: self
+                .waits
+                .iter()
+                .map(|name| input(name, self.facts.iter().find(|signal| signal.name == *name)))
+                .collect(),
+            next: self
+                .labels
+                .waiting
+                .get(next)
+                .map_or(next, String::as_str)
+                .to_owned(),
+        };
+        if self.published.as_ref() != Some(&watch) {
+            trace.watch(Emitter::Observation, watch.clone());
+            self.published = Some(watch);
+        }
+    }
+
     fn record(&mut self, marks: Vec<(Mark, bool)>, frame: &SignalFrame) {
         for (mark, bound) in marks {
             if bound {
@@ -229,6 +289,7 @@ impl Slot {
 
 pub struct Watch {
     slots: Vec<Slot>,
+    trace: Option<Producer>,
     signals: ObservationSignals,
     delivered: HashSet<(String, u32, [String; 2])>,
     order: VecDeque<(String, u32, [String; 2])>,
@@ -253,11 +314,13 @@ impl Watch {
                     progress,
                     waits,
                     facts: Vec::new(),
+                    published: None,
                 }
             })
             .collect();
         Self {
             slots,
+            trace: config.trace,
             signals: ObservationSignals::new(config.profiles),
             delivered: HashSet::new(),
             order: VecDeque::new(),
@@ -293,6 +356,7 @@ impl Watch {
             if !keep && slot.engine.awaiting().is_some() {
                 slot.engine.clear_binding();
                 slot.facts.clear();
+                slot.clear_watch(self.trace.as_ref());
                 if slot.progress.reset() {
                     on_progress(&slot.progress);
                 }
@@ -322,16 +386,24 @@ impl Watch {
                 ..
             } = slot;
             let mut marks = Vec::new();
+            let mut reset = false;
             let result = engine
                 .ingest_with_progress(frame, |transition| {
                     let bound = matches!(transition, Transition::Bound { .. });
+                    reset |= matches!(transition, Transition::Reset | Transition::Expired(_));
                     marks.extend(Mark::of(&transition, waits).map(|mark| (mark, bound)));
                     if progress.apply(labels, transition) {
                         on_progress(progress);
                     }
                 })
                 .await;
-            slot.record(marks, frame);
+            if reset {
+                slot.clear_watch(self.trace.as_ref());
+            }
+            if !marks.is_empty() {
+                slot.record(marks, frame);
+                slot.publish(self.trace.as_ref());
+            }
             match result {
                 Ok(Some(candidate)) => candidates.push(Trigger {
                     candidate,
@@ -352,6 +424,7 @@ impl Watch {
             for slot in &mut self.slots {
                 slot.engine.clear_binding();
                 slot.facts.clear();
+                slot.clear_watch(self.trace.as_ref());
                 slot.progress.step(
                     ProgressState::Held,
                     "Input could not be processed",
@@ -393,6 +466,7 @@ impl Watch {
         for slot in &mut self.slots {
             slot.engine.clear_binding();
             slot.facts.clear();
+            slot.clear_watch(self.trace.as_ref());
             if slot.progress.reset() {
                 on_progress(&slot.progress);
             }
@@ -415,6 +489,14 @@ impl Watch {
             self.delivered.remove(&oldest);
         }
         true
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        for slot in &mut self.slots {
+            slot.clear_watch(self.trace.as_ref());
+        }
     }
 }
 
