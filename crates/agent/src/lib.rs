@@ -2,6 +2,7 @@ mod binding;
 mod decision;
 mod execute;
 mod langfuse;
+pub mod learn;
 pub mod live;
 mod matching;
 mod plan;
