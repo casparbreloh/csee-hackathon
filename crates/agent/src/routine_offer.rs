@@ -36,7 +36,7 @@ impl<E: Display> Executed<E> {
     }
 }
 
-struct Unavailable<E>(Option<E>);
+pub(crate) struct Unavailable<E>(pub(crate) Option<E>);
 
 impl<E> Adapter for Unavailable<E> {
     type Error = E;

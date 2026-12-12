@@ -143,6 +143,7 @@ pub fn place(spot: Spot, area: Rect, end: f64, screen: Rect) -> Placed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     Primary,
+    Talk,
     All,
     Dismissed,
     TimedOut,

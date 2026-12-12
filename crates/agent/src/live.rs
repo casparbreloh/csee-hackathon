@@ -2,6 +2,7 @@ use crate::{
     Applied, Change, Executed, Matcher, OfferExit, Outcome, Prepared, Routine, RoutineOffer,
     Target, Trace,
     learn::{self, ItemKey, Landing, Learned, ObservedEdit, Place},
+    request::{self, Held, Reads, Request},
     text::Slot,
     text::same_label,
 };
@@ -23,6 +24,8 @@ use std::{
 
 const REMEMBERED: usize = 256;
 const LEARNED: &str = "learned";
+const REQUESTED: &str = "request";
+const REQUEST_MS: u64 = 60_000;
 const LANDING_MS: u64 = 30_000;
 const ECHO_MS: u64 = 60_000;
 
@@ -330,6 +333,7 @@ impl RoutineTemplate {
 enum Source {
     Workflow(RoutineTemplate),
     Learned(Learned),
+    Request(Box<Request>),
 }
 
 impl Source {
@@ -337,6 +341,7 @@ impl Source {
         match self {
             Self::Workflow(template) => template.anchor(),
             Self::Learned(learned) => learned.app(),
+            Self::Request(request) => request.focus.app().unwrap_or_default(),
         }
     }
 
@@ -344,6 +349,7 @@ impl Source {
         match self {
             Self::Workflow(template) => template.reads_focus(),
             Self::Learned(learned) => learned.reads_focus(),
+            Self::Request(_) => true,
         }
     }
 
@@ -351,6 +357,7 @@ impl Source {
         match self {
             Self::Workflow(template) => template.model,
             Self::Learned(_) => false,
+            Self::Request(_) => true,
         }
     }
 
@@ -358,11 +365,26 @@ impl Source {
         match self {
             Self::Workflow(template) => template.build(item, session, desk),
             Self::Learned(learned) => learned.build(item, session, desk),
+            Self::Request(_) => None,
         }
     }
 
     fn fresh<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<Routine> {
         Some(self.build(item, session, desk)?.0)
+    }
+}
+
+enum Fresh {
+    Routine(Option<Routine>),
+    Request(bool),
+}
+
+impl Fresh {
+    fn read(&self) -> bool {
+        match self {
+            Self::Routine(current) => current.is_some(),
+            Self::Request(held) => *held,
+        }
     }
 }
 
@@ -439,7 +461,18 @@ impl Context {
 
 enum Work {
     Build(Routine),
-    Prepared(Box<(Prepared, Trace)>),
+    Hear(Box<(Request, Reads)>),
+    Prepared(Box<(Bound, Trace)>),
+}
+
+enum Bound {
+    Routine(Box<Prepared>),
+    Request(Vec<Change>),
+}
+
+enum Hold {
+    Routine(Box<RoutineOffer>),
+    Request(Held),
 }
 
 pub struct Ready {
@@ -448,17 +481,23 @@ pub struct Ready {
     work: Work,
 }
 
+impl Ready {
+    pub fn explicit(&self) -> bool {
+        matches!(self.context.source, Source::Request(_))
+    }
+}
+
 pub struct Decided {
     context: Arc<Context>,
     key: Key,
-    prepared: Option<Prepared>,
+    prepared: Option<Bound>,
     trace: Option<Trace>,
 }
 
 struct Warm {
     context: Arc<Context>,
     key: Key,
-    prepared: Prepared,
+    prepared: Bound,
     trace: Trace,
 }
 
@@ -471,11 +510,15 @@ impl Staged {
     pub fn changes(&self) -> &[Change] {
         self.offered.changes()
     }
+
+    pub fn explicit(&self) -> bool {
+        self.offered.explicit()
+    }
 }
 
 pub struct Offered {
     context: Arc<Context>,
-    offer: RoutineOffer,
+    offer: Hold,
     trace: Trace,
 }
 
@@ -485,17 +528,36 @@ pub enum Declined {
     Unread,
 }
 
+impl Hold {
+    fn end(self, exit: OfferExit) {
+        match self {
+            Self::Routine(offer) => offer.end(exit),
+            Self::Request(held) => held.end(exit),
+        }
+    }
+}
+
 impl Offered {
     pub fn changes(&self) -> &[Change] {
-        self.offer.changes()
+        match &self.offer {
+            Hold::Routine(offer) => offer.changes(),
+            Hold::Request(held) => held.changes(),
+        }
     }
 
     pub fn runs(&self) -> usize {
-        self.offer.runs()
+        match &self.offer {
+            Hold::Routine(offer) => offer.runs(),
+            Hold::Request(_) => 0,
+        }
     }
 
     pub fn app(&self) -> &str {
         self.context.source.anchor()
+    }
+
+    pub fn explicit(&self) -> bool {
+        matches!(self.context.source, Source::Request(_))
     }
 
     pub fn trace_id(&self) -> &str {
@@ -858,6 +920,35 @@ impl Coordinator {
         true
     }
 
+    pub fn request(&mut self, request: Request) -> bool {
+        if !request.valid() {
+            return false;
+        }
+        let correcting = request.correcting();
+        let pending = Pending {
+            identity: Identity {
+                item: format!("{REQUESTED}-{}-{:x}", request.at_ms, request.revision()),
+                session: request.session_id.clone(),
+            },
+            evidence: Evidence {
+                workflow_id: REQUESTED.to_owned(),
+                session_id: request.session_id.clone(),
+                cursor: request.at_ms,
+                evidence_event_ids: [String::new(), String::new()],
+            },
+            deadline_ms: request.at_ms.saturating_add(REQUEST_MS),
+            source: Source::Request(Box::new(request)),
+            tried: false,
+        };
+        if correcting {
+            self.warm = None;
+            self.pending = Some(pending);
+        } else {
+            self.start(pending);
+        }
+        true
+    }
+
     fn keeps(&self, identity: &Identity, at_ms: u64) -> bool {
         self.pending
             .as_ref()
@@ -930,7 +1021,20 @@ impl Coordinator {
             pending.tried = true;
         }
         let Identity { item, session, .. } = &pending.identity;
-        let (routine, revision) = source.build(item, session, desk)?;
+        let (work, revision) = if let Source::Request(request) = source {
+            let Some(reads) = Reads::take(&request.focus, desk) else {
+                self.pending = None;
+                return None;
+            };
+            let revision = request.revision();
+            (
+                Work::Hear(Box::new((request.as_ref().clone(), reads))),
+                revision,
+            )
+        } else {
+            let (routine, revision) = source.build(item, session, desk)?;
+            (Work::Build(routine), revision)
+        };
         let key = Key {
             item: item.clone(),
             session: session.clone(),
@@ -948,11 +1052,7 @@ impl Coordinator {
             deadline_ms: pending.deadline_ms,
         });
         self.in_flight = Arc::downgrade(&context);
-        Some(Ready {
-            context,
-            key,
-            work: Work::Build(routine),
-        })
+        Some(Ready { context, key, work })
     }
 
     pub async fn decide(ready: Ready, model: Option<Matcher<'_>>) -> Decided {
@@ -962,10 +1062,21 @@ impl Coordinator {
                 let (prepared, trace) = *warm;
                 (Ok(Some(prepared)), trace)
             }
+            Work::Hear(heard) => {
+                let (request, reads) = *heard;
+                let (intent, trace) = request::hear(&request, &reads, model).await;
+                let changes = request::changes(&request.focus, &intent);
+                (Ok(changes.map(Bound::Request)), trace)
+            }
             Work::Build(routine) => {
                 let fallback = model
                     .filter(|m| context.source.model() && matches!(m, Matcher::Description { .. }));
-                Trace::prepare_with_fallback(Matcher::Identity, fallback, routine).await
+                let (result, trace) =
+                    Trace::prepare_with_fallback(Matcher::Identity, fallback, routine).await;
+                (
+                    result.map(|prepared| prepared.map(|p| Bound::Routine(Box::new(p)))),
+                    trace,
+                )
             }
         };
         Decided {
@@ -1021,8 +1132,11 @@ impl Coordinator {
             return None;
         }
         let Identity { item, session, .. } = &context.identity;
-        let current = context.source.fresh(item, session, desk);
-        let lost_focus = current.is_some() && !desk.frontmost(anchor);
+        let current = match &prepared {
+            Bound::Routine(_) => Fresh::Routine(context.source.fresh(item, session, desk)),
+            Bound::Request(changes) => Fresh::Request(request::fresh(changes, desk) == Ok(true)),
+        };
+        let lost_focus = current.read() && !desk.frontmost(anchor);
         let now_ms = sync(self);
         if !context.valid(self.generation, now_ms) {
             return None;
@@ -1036,7 +1150,15 @@ impl Coordinator {
             });
             return None;
         }
-        let offer = trace.confirm(prepared, current)?;
+        let offer = match (prepared, current) {
+            (Bound::Routine(prepared), Fresh::Routine(current)) => {
+                Hold::Routine(Box::new(trace.confirm(*prepared, current)?))
+            }
+            (Bound::Request(changes), Fresh::Request(true)) => {
+                Hold::Request(Held::new(trace.resolution(), changes))
+            }
+            _ => return None,
+        };
         Some(Staged {
             key,
             offered: Offered {
@@ -1067,6 +1189,9 @@ impl Coordinator {
         let Staged { key, offered } = staged;
         self.current(&offered.context, desk, sync)?;
         self.remember(key);
+        if offered.explicit() {
+            return Some(offered);
+        }
         self.links.push_back((
             offered.trace_id().to_owned(),
             offered.context.evidence.clone(),
@@ -1108,6 +1233,30 @@ impl Coordinator {
         let Some(now_ms) = self.current(&context, desk, &mut sync) else {
             offer.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
+        };
+        let offer = match offer {
+            Hold::Routine(offer) => offer,
+            Hold::Request(held) => {
+                let fresh = request::fresh(held.changes(), desk);
+                if self.current(&context, desk, &mut sync).is_none() {
+                    held.end(OfferExit::ContextChanged);
+                    return (Err(Declined::Changed), trace);
+                }
+                let result = match fresh {
+                    Err(()) => {
+                        held.end(OfferExit::RefreshError);
+                        Err(Declined::Unread)
+                    }
+                    Ok(false) => {
+                        held.end(OfferExit::ContextChanged);
+                        Err(Declined::Changed)
+                    }
+                    Ok(true) => Ok(held.accept_if(adapter, &mut || {
+                        self.current(&context, desk, &mut sync).is_some()
+                    })),
+                };
+                return (result, trace);
+            }
         };
         let Identity { item, session, .. } = &context.identity;
         let current = context.source.fresh(item, session, desk);
