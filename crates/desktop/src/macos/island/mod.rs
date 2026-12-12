@@ -452,6 +452,10 @@ impl Front {
     }
 
     pub(crate) fn draw(&mut self, on: bool, mtm: MainThreadMarker) {
+        if on && !draws() {
+            println!("Draw: hidden; set the CarryDraw default to turn it on");
+            return;
+        }
         match (on, self.overlay.take()) {
             (true, None) => {
                 println!("Draw: on");

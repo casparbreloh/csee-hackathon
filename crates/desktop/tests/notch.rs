@@ -395,3 +395,19 @@ fn ink_falls_back_to_grey_so_the_accent_stays_visible_on_black() {
     assert_eq!(accent(Colour::Ink), MUTED);
     assert_eq!(accent(Colour::Slate), 0x8a90a6);
 }
+
+#[test]
+fn a_long_remembered_rule_takes_its_own_row_and_stays_inside() {
+    let options = vec![
+        "✕ Never suggest moving files out of Intake on Fridays for this vendor".to_owned(),
+        "Forget all".to_owned(),
+    ];
+    let placed = pills(&options, 520., &measure);
+    assert_eq!(placed[0].width, 520. - 32.);
+    assert!(placed[1].y > placed[0].y);
+    assert!(
+        placed
+            .iter()
+            .all(|pill| pill.x + pill.width <= 520. - 16. + 0.001)
+    );
+}

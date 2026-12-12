@@ -84,6 +84,8 @@ notice(change) … arrive(presence, desk) → due(desk, now) → decide → sett
 
 With learning on, the shell turns on change capture (`WatchConfig::with_changes`, rooted at `CARRY_FILE_ROOT`). On each wake it drains triggers, then changes into `notice`, then presences into `arrive`. During layout, key handling and final reads, `sync` checks new presences for a switch immediately. It defers learning and form reads until the next drain so these checks do not block on Accessibility or learn from a write before its receipt is available. The first clock reading on Tab starts the 60-second window for matching Carry’s own writes. See [from live capture](../../agent/README.md#from-live-capture) for the mapping, landing per kind and the own-write rule.
 
+With learning on, the shell also opens [memory](../../agent/README.md#memory) from `CARRY_MEMORY`, default `~/Library/Application Support/Carry/memory.json`, and logs `Memory: N rules`. A rule that a Tab adds is logged as `Memory: remembered <rule> · <source>`. Memory needs change capture for presences, so it applies to configs with `"learn": true`. Pause forgets the learned history, not the memory.
+
 The log names the kind and app only: `Learn: recorded cells edit in Numbers · 2 in history`, `Learn: Carry's own cells write in Numbers is not an example`, `Learn: skipped a text edit in …` and `Learn: landed on a new item in Numbers`. **Pause** also forgets the learned history. **Resume** discards changes and presences queued before it.
 
 ## Shell
