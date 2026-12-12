@@ -156,6 +156,8 @@ impl Task {
 pub struct Identity {
     pub device: u64,
     pub inode: u64,
+    #[serde(default)]
+    pub born: Option<u128>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -174,6 +176,11 @@ fn identity(path: &Path) -> io::Result<Identity> {
     Ok(Identity {
         device: meta.dev(),
         inode: meta.ino(),
+        born: meta
+            .created()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|at| at.as_nanos()),
     })
 }
 
