@@ -1,5 +1,12 @@
 use carry_agent::request::Focus;
-use std::path::{Component, Path};
+use std::{
+    path::{Component, Path},
+    task::Poll,
+    time::{Duration, Instant},
+};
+
+#[cfg(target_os = "macos")]
+pub mod form;
 
 pub const HOLD_MS: u64 = 250;
 pub const KEY_SETTING: &str = "TalkKey";
@@ -8,6 +15,59 @@ pub const KEY_SETTING: &str = "TalkKey";
 pub enum Key {
     Tap,
     Hold,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shortcut {
+    #[default]
+    Idle,
+    Pending(Instant),
+    Blocked,
+    Tapped,
+    Listening,
+    Released,
+}
+
+impl Shortcut {
+    pub fn down(&mut self, now: Instant, alone: bool) -> bool {
+        if !alone || !matches!(self, Self::Idle | Self::Released) {
+            *self = Self::Blocked;
+            return false;
+        }
+        *self = Self::Pending(now + Duration::from_millis(HOLD_MS));
+        true
+    }
+
+    pub fn interrupt(&mut self) {
+        match self {
+            Self::Pending(_) | Self::Listening => *self = Self::Blocked,
+            Self::Tapped => *self = Self::Idle,
+            _ => {}
+        }
+    }
+
+    pub fn up(&mut self, now: Instant) {
+        *self = match *self {
+            Self::Pending(until) if now < until => Self::Tapped,
+            Self::Listening => Self::Released,
+            _ => Self::Idle,
+        };
+    }
+
+    pub fn poll(&mut self, now: Instant) -> Poll<Option<Key>> {
+        match *self {
+            Self::Pending(until) if now < until => Poll::Pending,
+            Self::Pending(_) => {
+                *self = Self::Listening;
+                Poll::Ready(Some(Key::Hold))
+            }
+            Self::Tapped => {
+                *self = Self::Idle;
+                Poll::Ready(Some(Key::Tap))
+            }
+            _ => Poll::Ready(None),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -88,6 +148,28 @@ impl TalkKey {
         }
     }
 
+    pub fn device_bit(self) -> u64 {
+        match self {
+            Self::RightOption => 0x40,
+            Self::RightCommand => 0x10,
+            Self::RightControl => 0x2000,
+            Self::Function => 0x0080_0000,
+        }
+    }
+
+    pub fn isolated(self, flags: u64, down: impl Fn(u16) -> bool) -> bool {
+        let (modifier, aggregate) = match self {
+            Self::RightOption => (0x0008_0000, Some(58)),
+            Self::RightCommand => (0x0010_0000, Some(55)),
+            Self::RightControl => (0x0004_0000, Some(59)),
+            Self::Function => (0, None),
+        };
+        let bit = self.device_bit();
+        flags & bit != 0
+            && flags & !(bit | modifier) == 0
+            && !(0..128).any(|code| code != self.code() && Some(code) != aggregate && down(code))
+    }
+
     pub fn code(self) -> u16 {
         match self {
             Self::RightOption => 61,
@@ -117,6 +199,27 @@ pub fn listen<S: Speech>(
 ) -> Result<Transcript, S::Error> {
     speech.start()?;
     while held() {}
+    transcribe(speech)
+}
+
+pub fn listen_shortcut<S: Speech>(
+    speech: &mut S,
+    mut state: impl FnMut() -> Shortcut,
+) -> Result<Option<Transcript>, S::Error> {
+    speech.start()?;
+    loop {
+        match state() {
+            Shortcut::Listening => {}
+            Shortcut::Released => return transcribe(speech).map(Some),
+            _ => {
+                speech.cancel();
+                return Ok(None);
+            }
+        }
+    }
+}
+
+fn transcribe<S: Speech>(speech: &mut S) -> Result<Transcript, S::Error> {
     let heard = speech
         .finish()?
         .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))

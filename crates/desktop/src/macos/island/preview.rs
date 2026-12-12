@@ -214,7 +214,6 @@ pub(crate) fn preview(dir: &Path, mtm: MainThreadMarker) -> Result<(), Box<dyn E
                 face,
                 layout,
                 accent: notch::accent(carry_desktop::marker::Colour::Slate),
-                draws: false,
                 phase: 0.4,
             };
             let stage = stage((camera, cutout.height, false), mtm);

@@ -3,8 +3,8 @@ set -u
 
 MODE=${1:-}
 case $MODE in
-    tab | esc) ;;
-    *) echo "usage: e2e/form.sh tab|esc" >&2; exit 2 ;;
+    tab | esc | shift-tab | stale) ;;
+    *) echo "usage: e2e/form.sh tab|esc|shift-tab|stale" >&2; exit 2 ;;
 esac
 
 # shellcheck source=e2e/lib.sh
@@ -19,6 +19,16 @@ fields() {
     osascript -e 'tell application "System Events" to tell process "TextEdit" to get value of text fields of scroll area 1 of window 1' 2>&1
 }
 
+check_fields() {
+    local actual
+    actual=$(fields)
+    if [ "$actual" = "$1" ]; then
+        check "$2" 0 "$actual"
+    else
+        check "$2" 1 "$actual"
+    fi
+}
+
 e2e_start "form-$MODE"
 textedit 'close every document saving no' > /dev/null
 textedit "make new document with properties {text:\"$DOCUMENT\"}" > /dev/null
@@ -26,60 +36,69 @@ textedit 'activate' > /dev/null
 nap 1
 osascript -e 'tell application "System Events" to keystroke "f" using {command down, option down}' > /dev/null 2>&1
 nap 1
-[ "$(fields)" = ", " ]
-check "find and replace fields are empty" $? "$(fields)" || finish
+check_fields ", " "find and replace fields are empty" || finish
 record_start
 app_start --offer "$FIXTURE"
 START=$(now)
 
-wait_for '^Showing ghost text for Replace' 30
+wait_for '^Showing ghost text for Replace' 30 && grep -q '^Showing ghost text for Find' "$LOG"
 check "ghost text offered on both fields" $? "$(grep -E 'Showing|Skipping|Error|Could not' "$LOG" | tr '\n' ' ')" || finish
 info "offer latency" "launch → ghost $(since "$START") s"
 nap 1
 shot ghost
-[ "$(fields)" = ", " ]
-check "ghost changes nothing by itself" $? "$(fields)"
+check_fields ", " "ghost changes nothing by itself" || finish
 
-if [ "$MODE" = tab ]; then
-    press tab
-    if wait_for '^Marker at stop 2 of 2$' 10; then
-        info "first Tab moved the marker to Replace"
-    else
-        info "first Tab did not move the marker" "$(tail -1 "$LOG")"
-    fi
-    nap 0.4
-    shot ghost-next
-    [ "$(fields)" = ", " ] || info "first Tab wrote early" "$(fields)"
-fi
-press "$MODE"
-KEY_TIME=$(now)
-if [ "$MODE" = tab ]; then
-    wait_for '^TextEdit: ' 15
-    check "Tab applied the change" $?
-    info "apply latency" "Tab → result $(since "$KEY_TIME") s"
-    nap 0.15
-    shot result
-    grep -q '^TextEdit: .*Outcome(Verified)' "$LOG"
-    check "Carry reports TextEdit verified" $? "$(grep '^TextEdit: ' "$LOG")"
-else
-    wait_for '^Dismissed$' 10
-    check "Esc dismissed the offer" $?
-fi
+case $MODE in
+    stale)
+        osascript -e 'tell application "System Events" to tell process "TextEdit" to set value of text field 2 of scroll area 1 of window 1 to "Keep me"' > /dev/null
+        check_fields ", Keep me" "second field edited before Tab" || finish
+        press tab
+        wait_for '^TextEdit: .*Outcome\(ContextChanged\)' 15
+        check "one stale field blocks the whole form" $? "$(grep '^TextEdit: ' "$LOG")"
+        ;;
+    tab)
+        KEY_TIME=$(now)
+        press tab
+        wait_for '^TextEdit: .*Outcome\(Verified\)' 15
+        check "One Tab verified both fields" $? "$(grep '^TextEdit: ' "$LOG")"
+        info "apply latency" "Tab → result $(since "$KEY_TIME") s"
+        nap 0.15
+        shot result
+        ;;
+    esc)
+        press esc
+        wait_for '^Dismissed$' 10
+        check "Esc dismissed the offer" $?
+        ;;
+    shift-tab)
+        "$E2E_INPUT" key 48 shift
+        wait_for '^Interrupted$' 10
+        check "Shift-Tab interrupted the offer" $?
+        ;;
+esac
 app_finish 10
 shot after
 
-if [ "$MODE" = tab ]; then
-    [ "$(fields)" = "INV-2041, INV-2042" ]
-    check "read back: Find and Replace filled" $? "$(fields)"
-else
-    FIELDS=$(fields)
-    [ "$FIELDS" = ", " ] || [ -z "$FIELDS" ]
-    check "read back: fields still empty after Esc (Esc also closes the find bar)" $? "$FIELDS"
+case $MODE in
+    tab) check_fields "INV-2041, INV-2042" "read back: Find and Replace filled" ;;
+    stale) check_fields ", Keep me" "read back: user's edit preserved and Find untouched" ;;
+    shift-tab) check_fields ", " "read back: Shift-Tab left both fields empty" ;;
+    esc)
+        case $(fields) in
+            ", " | "") check "Esc left fields empty or closed the find bar" 0 ;;
+            *) check "Esc left fields empty or closed the find bar" 1 ;;
+        esac
+        ;;
+esac
+if [ "$MODE" = esc ] || [ "$MODE" = shift-tab ]; then
     ! grep -q '^TextEdit: ' "$LOG"
     check "Carry applied nothing" $?
 fi
-[ "$(document_text)" = "$DOCUMENT" ]
-check "read back: document text untouched" $? "$(document_text)"
+if [ "$(document_text)" = "$DOCUMENT" ]; then
+    check "read back: document text untouched" 0
+else
+    check "read back: document text untouched" 1 "$(document_text)"
+fi
 textedit 'close every document saving no' > /dev/null
 
 finish

@@ -1264,6 +1264,10 @@ impl Coordinator {
         if !request.valid() {
             return false;
         }
+        if request::cancels(&request.transcript) {
+            self.interrupt();
+            return false;
+        }
         if request::asks(&request.transcript) {
             self.asked = Some(Asked {
                 transcript: request.transcript.trim().to_owned(),

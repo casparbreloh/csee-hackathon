@@ -1,15 +1,16 @@
 use super::{Pick, draw::tick};
 use carry_agent::OfferExit;
-use carry_desktop::{
-    marker::Keys,
-    talk::{Key, Press},
-};
+use carry_desktop::marker::{Input, Keys, Point};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
 };
-use objc2_app_kit::NSWorkspace;
-use std::{cell::RefCell, error::Error, time::Instant};
+use objc2_app_kit::{NSEvent, NSWorkspace};
+use std::{
+    cell::{Cell, RefCell},
+    error::Error,
+    time::Instant,
+};
 
 pub(crate) fn front_bundle(app: &str) -> Option<String> {
     let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
@@ -32,21 +33,51 @@ pub(crate) fn frontmost(app_id: &str) -> bool {
         .is_some_and(|id| id.to_string() == app_id)
 }
 
-pub(crate) fn hold_keys(
-    app_id: &str,
+pub(crate) fn pointer() -> Option<Point> {
+    let point = NSEvent::mouseLocation();
+    (NSEvent::pressedMouseButtons() == 0).then_some((point.x, point.y))
+}
+
+fn input(
+    kind: CGEventType,
+    code: i64,
+    flags: CGEventFlags,
+    repeat: bool,
+    pressed: bool,
     all: bool,
-    talk: bool,
-    retire: impl FnMut() -> Option<OfferExit>,
-) -> Result<Pick, Box<dyn Error>> {
-    let keys = RefCell::new(Keys::new(retire));
-    let press = RefCell::new(Press::default());
-    let start = Instant::now();
-    let since = || start.elapsed().as_millis() as u64;
+) -> Option<Input> {
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate
         | CGEventFlags::CGEventFlagSecondaryFn
         | CGEventFlags::CGEventFlagShift;
+    let held = flags & modifiers;
+    let tab = code == i64::from(KeyCode::TAB);
+    let enter = code == i64::from(KeyCode::RETURN) || code == i64::from(KeyCode::ANSI_KEYPAD_ENTER);
+    Some(match kind {
+        CGEventType::FlagsChanged if !pressed || held.is_empty() => return None,
+        CGEventType::KeyUp if !tab || !pressed => return None,
+        CGEventType::KeyUp if held.is_empty() && !repeat => Input::TabUp,
+        CGEventType::KeyDown if repeat || pressed => Input::Interrupt,
+        CGEventType::KeyDown if tab && held.is_empty() => Input::TabDown,
+        CGEventType::KeyDown if all && enter && held == CGEventFlags::CGEventFlagCommand => {
+            Input::All
+        }
+        CGEventType::KeyDown if code == i64::from(KeyCode::ESCAPE) && held.is_empty() => {
+            Input::Dismiss
+        }
+        _ => Input::Interrupt,
+    })
+}
+
+pub(crate) fn hold_keys(
+    all: bool,
+    talk: bool,
+    retire: impl FnMut() -> Option<OfferExit>,
+) -> Result<(Pick, Option<Point>), Box<dyn Error>> {
+    let keys = RefCell::new(Keys::new(talk, retire));
+    let start = Instant::now();
+    let origin = Cell::new(None);
     let result = CGEventTap::with_enabled(
         CGEventTapLocation::Session,
         CGEventTapPlacement::HeadInsertEventTap,
@@ -54,6 +85,7 @@ pub(crate) fn hold_keys(
         vec![
             CGEventType::KeyDown,
             CGEventType::KeyUp,
+            CGEventType::FlagsChanged,
             CGEventType::LeftMouseDown,
             CGEventType::RightMouseDown,
             CGEventType::ScrollWheel,
@@ -61,55 +93,21 @@ pub(crate) fn hold_keys(
         |_, kind, event| {
             let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
             let repeat = event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0;
-            if matches!(kind, CGEventType::KeyUp) {
-                if !talk || code != i64::from(KeyCode::TAB) {
-                    return CallbackResult::Keep;
-                }
-                return match press.borrow_mut().up(since()) {
-                    Some(Key::Tap) => {
-                        keys.borrow_mut().intercept(Pick::Primary, start.elapsed());
-                        CallbackResult::Drop
-                    }
-                    Some(Key::Hold) => CallbackResult::Drop,
-                    None => CallbackResult::Keep,
-                };
-            }
-            if talk && repeat && code == i64::from(KeyCode::TAB) && press.borrow().pressed() {
-                return CallbackResult::Drop;
-            }
-            let key = (matches!(kind, CGEventType::KeyDown) && !repeat).then_some(code);
-            let held = event.get_flags() & modifiers;
-            let enter = |code| {
-                code == i64::from(KeyCode::RETURN) || code == i64::from(KeyCode::ANSI_KEYPAD_ENTER)
+            let Some(input) = input(
+                kind,
+                code,
+                event.get_flags(),
+                repeat,
+                keys.borrow().pressed(),
+                all,
+            ) else {
+                return CallbackResult::Keep;
             };
-            let pick = match key {
-                Some(code)
-                    if code == i64::from(KeyCode::TAB) && held.is_empty() && frontmost(app_id) =>
-                {
-                    if talk && keys.borrow_mut().poll(start.elapsed()).is_none() {
-                        press.borrow_mut().down(since());
-                        return CallbackResult::Drop;
-                    }
-                    Pick::Primary
+            let sampled = (input == Input::TabDown).then(pointer);
+            if keys.borrow_mut().intercept(input, start.elapsed()) {
+                if let Some(point) = sampled {
+                    origin.set(point);
                 }
-                Some(code)
-                    if all
-                        && enter(code)
-                        && held == CGEventFlags::CGEventFlagCommand
-                        && frontmost(app_id) =>
-                {
-                    Pick::All
-                }
-                Some(code)
-                    if code == i64::from(KeyCode::ESCAPE)
-                        && held.is_empty()
-                        && frontmost(app_id) =>
-                {
-                    Pick::Dismissed
-                }
-                _ => Pick::Interrupted,
-            };
-            if keys.borrow_mut().intercept(pick, start.elapsed()) {
                 CallbackResult::Drop
             } else {
                 CallbackResult::Keep
@@ -120,16 +118,11 @@ pub(crate) fn hold_keys(
                 if let Some(answer) = keys.borrow_mut().poll(start.elapsed()) {
                     return answer;
                 }
-                if press.borrow_mut().held(since()) {
-                    keys.borrow_mut().intercept(Pick::Talk, start.elapsed());
-                    continue;
-                }
-                if !frontmost(app_id) {
-                    return Pick::Interrupted;
-                }
                 tick(0.03);
             }
         },
     );
-    result.map_err(|_| "Allow Accessibility for Carry to handle Tab".into())
+    result
+        .map(|pick| (pick, origin.get()))
+        .map_err(|_| "Allow Accessibility for Carry to handle Tab".into())
 }
