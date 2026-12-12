@@ -76,6 +76,7 @@ enum Mode {
     Both { card: bool },
     ProbeD6,
     Preview(Proposal),
+    Suggest(String),
 }
 
 pub(super) async fn run() -> Result<()> {
@@ -88,9 +89,10 @@ pub(super) async fn run() -> Result<()> {
         ["--both", "--card"] => Mode::Both { card: true },
         ["--probe-d6"] => Mode::ProbeD6,
         ["--preview", path] => Mode::Preview(Proposal::from_json(&fs::read(path)?)?),
+        ["--suggest", path] => Mode::Suggest(path.into()),
         _ => {
             return Err(
-                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --preview <scenario.json>]".into(),
+                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --preview <scenario.json> | --suggest <routine.json>]".into(),
             );
         }
     };
@@ -104,6 +106,7 @@ pub(super) async fn run() -> Result<()> {
             suggestion::preview(&proposal, mtm);
             Ok(())
         }
+        Mode::Suggest(path) => suggestion::suggest(&path, mtm).await,
         Mode::ProbeD6 => probe_d6(mtm),
         Mode::Numbers { card } | Mode::Both { card } => {
             let mut more: Vec<Box<dyn Target>> = vec![];

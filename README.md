@@ -54,6 +54,14 @@ Pass a proposal or a scenario with an `expected` proposal. Use JSON objects with
 
 A `Proposal` can be `wait`, `ask` (`question` and up to three `options`) or `offer` (a `Plan`). A plan names the `action` with its `branch` (`route`, `follow_up` or `remind`) and parameters, a `reason` quoting the observed text, `runs` (cited examples), an optional `alternative`, and an ordered list of `changes`. Each change has an `app`, a `summary` and a `target` of kind `cells`, `text` or `file`. Cells and text fields can include the prior value (`before`) and `guessed: true`. The desktop adds these changes to the live offer’s display plan. The invoice fixtures are Marble's two recorded runs with the reply text and the result added, plus a new case to decide. They have no native adapter yet.
 
+## Suggest changes from demonstrations on macOS
+
+```sh
+cargo run --locked -p carry-desktop -- --suggest crates/agent/tests/fixtures/routine-preview.json
+```
+
+Pass a trusted [routine snapshot](#replay-a-typed-routine-offline). Carry matches demonstrations locally and rereads the file before showing a read-only card. The sample shows R2’s lane, guessed seat (`?`) and file destination, with the number of matching runs. Incomplete, unmatched or changed snapshots stay quiet. No model, telemetry, shortcuts or edits are involved.
+
 ## Replay a purchase trigger offline
 
 [Try the Numbers → Finder replay](crates/observation/docs/purchase-trigger.md#offline-replay) to see Observation stay quiet until a matching file is selected. No app or model is needed.
