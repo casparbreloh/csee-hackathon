@@ -31,7 +31,7 @@ function reducer(state: State, action: Action): State {
 
 type Connection = 'connecting' | 'live' | 'disconnected';
 
-export function useInspector() {
+export function useInspector(enabled: boolean) {
   const [state, dispatch] = useReducer(reducer, initial);
   const [filters, setFilters] = useState(emptyFilters);
   const [connection, setConnection] = useState<Connection>('connecting');
@@ -44,6 +44,7 @@ export function useInspector() {
   const [recording, setRecording] = useState(recorder.status);
   const [recordingAvailable, setRecordingAvailable] = useState(false);
   useEffect(() => {
+    if (!enabled) return;
     const stream = new EventSource('/api/events');
     function syncRecorder() {
       setRecording(recorder.status);
@@ -120,7 +121,7 @@ export function useInspector() {
       } catch { reportGap(); }
     });
     return () => stream.close();
-  }, [attempt, recorder]);
+  }, [attempt, enabled, recorder]);
 
   const events = state.snapshot ?? state.events;
   const query = filters.search.trim().toLowerCase();

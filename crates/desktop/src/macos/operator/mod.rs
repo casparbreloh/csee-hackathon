@@ -43,7 +43,6 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
     time::{Duration, Instant},
 };
 
@@ -220,6 +219,19 @@ fn limits() -> Limits {
     }
 }
 
+fn load_scenario(path: &Path) -> Result<(Task, Option<String>, Option<Demonstration>)> {
+    let text = fs::read_to_string(path)?;
+    let task = serde_json::from_str(&text)?;
+    let scenario: Scenario = serde_json::from_str(&text)?;
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let shown = match (scenario.demonstration, scenario.demonstration_case) {
+        (Some(shown), _) => Some(demonstration(shown, folder)?),
+        (None, Some(case)) => Some(recorded(&case)?),
+        (None, None) => None,
+    };
+    Ok((task, scenario.window, shown))
+}
+
 pub(super) async fn run(
     path: &str,
     real_mouse: bool,
@@ -227,15 +239,10 @@ pub(super) async fn run(
     model: String,
     mtm: MainThreadMarker,
 ) -> Result<()> {
-    let text = fs::read_to_string(path)?;
-    let task: Task = serde_json::from_str(&text)?;
-    let scenario: Scenario = serde_json::from_str(&text)?;
-    let folder = Path::new(path).parent().unwrap_or(Path::new("."));
-    let shown = match (scenario.demonstration, scenario.demonstration_case) {
-        (Some(shown), _) => Some(demonstration(shown, folder)?),
-        (None, Some(case)) => Some(recorded(&case)?),
-        (None, None) => None,
-    };
+    let path = PathBuf::from(path);
+    let (task, window, shown) =
+        tokio::task::spawn_blocking(move || load_scenario(&path).map_err(|err| err.to_string()))
+            .await??;
     if let Some(shown) = &shown {
         println!(
             "Following a demonstration: {} steps, {} keyframes",
@@ -247,12 +254,12 @@ pub(super) async fn run(
     let (mut surfaces, writable): (Vec<_>, Vec<_>) = task
         .changes
         .iter()
-        .map(|change| surface(change, scenario.window.as_deref()))
+        .map(|change| surface(change, window.as_deref()))
         .collect::<Result<Vec<_>>>()?
         .into_iter()
         .map(|(surface, can)| (surface, can && writes))
         .unzip();
-    thread::sleep(Duration::from_secs(setting("CARRY_OPERATOR_SETTLE", 2)));
+    tokio::time::sleep(Duration::from_secs(setting("CARRY_OPERATOR_SETTLE", 2))).await;
     let screen = main_screen(mtm);
     let limits = limits();
     let model = env::var("CARRY_OPERATOR_MODEL").unwrap_or(model);
@@ -517,7 +524,7 @@ pub(super) async fn goal(
         }
         open.arg(place).status()?;
     }
-    thread::sleep(Duration::from_secs(setting("CARRY_OPERATOR_SETTLE", 2)));
+    tokio::time::sleep(Duration::from_secs(setting("CARRY_OPERATOR_SETTLE", 2))).await;
     let model = env::var("CARRY_OPERATOR_MODEL").unwrap_or(model);
     let effort = Some(setting("CARRY_OPERATOR_EFFORT", "low".to_owned())).filter(|e| !e.is_empty());
     let replan = Some(setting("CARRY_OPERATOR_REPLAN_EFFORT", "medium".to_owned()))

@@ -1,3 +1,6 @@
+mod learning_trace;
+
+use self::learning_trace::LearningTrace;
 use crate::{
     Applied, Change, Executed, Matcher, OfferExit, Outcome, Prepared, Routine, RoutineOffer,
     Target, Trace,
@@ -11,8 +14,11 @@ use crate::{
 use carry_observation::{
     changes::{ChangeEvent, Presence, Spot},
     event_workflow::{SignalValue, Workflow},
-    live_source::{Trigger, WatchConfig},
+    live_source::{Captured, Trigger, WatchConfig},
     request_profiles::RequestProfiles,
+};
+use carry_trace::{
+    Attempt, Emitter, Fact, Producer, Reason, ResultKind, Source as CandidateSource,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -493,6 +499,8 @@ struct Key {
 }
 
 struct Pending {
+    attempt: Option<Attempt>,
+    held: Option<Reason>,
     source: Source,
     identity: Identity,
     evidence: Evidence,
@@ -501,6 +509,7 @@ struct Pending {
 }
 
 struct Context {
+    attempt: Option<Attempt>,
     generation: u64,
     source: Source,
     identity: Identity,
@@ -557,6 +566,31 @@ impl Ready {
     }
 }
 
+#[derive(Serialize)]
+pub struct DecisionCheckpoint {
+    attempt_id: Option<u64>,
+    agent_trace_id: String,
+    matcher: String,
+    identity: Vec<String>,
+    context: Value,
+    outcome: DecisionOutcome,
+    decision_ms: f64,
+    model_called: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DecisionOutcome {
+    Offer {
+        source_id: String,
+        changes: Vec<Change>,
+    },
+    Wait,
+    Error {
+        message: String,
+    },
+}
+
 pub struct Decided {
     context: Arc<Context>,
     key: Key,
@@ -585,6 +619,12 @@ impl Staged {
 
     pub fn explicit(&self) -> bool {
         self.offered.explicit()
+    }
+
+    pub fn unavailable(self) {
+        self.offered
+            .presentation(carry_trace::Presentation::Unavailable);
+        self.offered.end(OfferExit::Superseded);
     }
 
     pub fn rule(&self) -> Option<&Remembered> {
@@ -645,6 +685,16 @@ impl Offered {
 
     pub fn trace_id(&self) -> &str {
         self.trace.id()
+    }
+
+    pub fn presentation(&self, action: carry_trace::Presentation) {
+        if let Some(attempt) = &self.context.attempt {
+            attempt.emit(
+                Emitter::Desktop,
+                Fact::Presentation { action },
+                Some(self.trace.id()),
+            );
+        }
     }
 
     pub fn end(self, exit: OfferExit) -> Trace {
@@ -796,6 +846,7 @@ pub struct Coordinator {
     order: VecDeque<Key>,
     links: VecDeque<(String, Evidence)>,
     history: learn::History,
+    learning_trace: Option<LearningTrace>,
     session: Option<String>,
     echoes: Vec<Echo>,
     memory: Memory,
@@ -818,12 +869,34 @@ fn names_item(trigger: &Trigger) -> bool {
         })
 }
 
+fn emit(attempt: Option<&Attempt>, fact: Fact, trace: Option<&Trace>) {
+    if let Some(attempt) = attempt {
+        attempt.emit(Emitter::Agent, fact, trace.map(Trace::id));
+    }
+}
+
+impl Pending {
+    fn hold(&mut self, reason: Reason) {
+        if self.held != Some(reason) {
+            emit(self.attempt.as_ref(), Fact::Held { reason }, None);
+            self.held = Some(reason);
+        }
+    }
+}
+
 impl Coordinator {
     pub fn new(templates: Vec<RoutineTemplate>) -> Self {
         Self {
             templates,
             ..Self::default()
         }
+    }
+
+    pub fn with_trace(mut self, trace: Producer) -> Self {
+        let mut learning_trace = LearningTrace::new(trace);
+        learning_trace.update(&self.history);
+        self.learning_trace = Some(learning_trace);
+        self
     }
 
     pub fn with_memory(mut self, memory: Memory) -> Self {
@@ -840,14 +913,36 @@ impl Coordinator {
     }
 
     pub fn observe(&mut self, trigger: Trigger) -> bool {
+        let attempt = trigger.attempt().cloned();
+        emit(
+            attempt.as_ref(),
+            Fact::Proposed {
+                source: CandidateSource::Workflow,
+            },
+            None,
+        );
         let Some(template) = self
             .templates
             .iter()
             .position(|t| t.workflow_id == trigger.candidate.workflow_id)
         else {
+            emit(
+                attempt.as_ref(),
+                Fact::Dropped {
+                    reason: Reason::NoTemplate,
+                },
+                None,
+            );
             return false;
         };
         if !names_item(&trigger) {
+            emit(
+                attempt.as_ref(),
+                Fact::Dropped {
+                    reason: Reason::InvalidEvidence,
+                },
+                None,
+            );
             return false;
         }
         let identity = Identity {
@@ -861,9 +956,18 @@ impl Coordinator {
                 .unwrap_or_default(),
         };
         if self.keeps(&identity) {
+            emit(
+                attempt.as_ref(),
+                Fact::Dropped {
+                    reason: Reason::Duplicate,
+                },
+                None,
+            );
             return true;
         }
         self.start(Pending {
+            attempt,
+            held: None,
             source: Source::Workflow(self.templates[template].clone()),
             identity,
             evidence: Evidence {
@@ -879,7 +983,17 @@ impl Coordinator {
     }
 
     pub fn record(&mut self, edit: ObservedEdit) -> bool {
-        self.history.record(edit)
+        self.record_at(edit, None)
+    }
+
+    fn record_at(&mut self, edit: ObservedEdit, observation_id: Option<&str>) -> bool {
+        if !self.history.record_at(edit, observation_id) {
+            return false;
+        }
+        if let Some(trace) = &mut self.learning_trace {
+            trace.update(&self.history);
+        }
+        true
     }
 
     pub fn history(&self) -> &learn::History {
@@ -889,6 +1003,9 @@ impl Coordinator {
     pub fn forget(&mut self) {
         self.history.clear();
         self.echoes.clear();
+        if let Some(trace) = &mut self.learning_trace {
+            trace.clear();
+        }
     }
 
     fn session(&mut self, id: &str) {
@@ -901,6 +1018,14 @@ impl Coordinator {
     }
 
     pub fn notice(&mut self, change: &ChangeEvent) -> Noticed {
+        self.notice_at(change, None)
+    }
+
+    pub fn notice_captured(&mut self, change: &Captured<ChangeEvent>) -> Noticed {
+        self.notice_at(&change.value, change.observation_id.as_deref())
+    }
+
+    fn notice_at(&mut self, change: &ChangeEvent, observation_id: Option<&str>) -> Noticed {
         self.session(&change.session_id);
         let Some(edit) = ObservedEdit::from_change(change) else {
             return Noticed::Rejected;
@@ -909,7 +1034,7 @@ impl Coordinator {
             self.echoes.remove(at);
             return Noticed::Own;
         }
-        if self.record(edit) {
+        if self.record_at(edit, observation_id) {
             Noticed::Recorded
         } else {
             Noticed::Rejected
@@ -917,6 +1042,23 @@ impl Coordinator {
     }
 
     pub fn arrive<D: Desk>(&mut self, presence: &Presence, desk: &mut D) -> bool {
+        self.arrive_at(presence, None, desk)
+    }
+
+    pub fn arrive_captured<D: Desk>(
+        &mut self,
+        presence: &Captured<Presence>,
+        desk: &mut D,
+    ) -> bool {
+        self.arrive_at(&presence.value, presence.observation_id.as_deref(), desk)
+    }
+
+    fn arrive_at<D: Desk>(
+        &mut self,
+        presence: &Presence,
+        observation_id: Option<&str>,
+        desk: &mut D,
+    ) -> bool {
         self.session(&presence.session_id);
         let app = presence.app.name.as_str();
         let Some(identity) = Identity::at(presence) else {
@@ -956,7 +1098,7 @@ impl Coordinator {
         if self.memory.covers(app, &presence.at) {
             return self.recall(landing, presence.at.clone());
         }
-        self.land(landing)
+        self.land_at(landing, observation_id)
     }
 
     fn recall(&mut self, landing: Landing, at: Spot) -> bool {
@@ -978,6 +1120,8 @@ impl Coordinator {
                 .map_or_else(|| [String::new(), String::new()], Learned::evidence),
         };
         self.start(Pending {
+            attempt: None,
+            held: None,
             source: Source::Recall(Box::new(Recall {
                 app: landing.app,
                 at,
@@ -1029,6 +1173,10 @@ impl Coordinator {
     }
 
     pub fn land(&mut self, landing: Landing) -> bool {
+        self.land_at(landing, None)
+    }
+
+    fn land_at(&mut self, landing: Landing, observation_id: Option<&str>) -> bool {
         let Some(learned) = self.history.learned(&landing) else {
             return false;
         };
@@ -1046,7 +1194,13 @@ impl Coordinator {
             cursor: landing.at_ms,
             evidence_event_ids: learned.evidence(),
         };
+        let attempt = self
+            .learning_trace
+            .as_ref()
+            .and_then(|trace| trace.matched(&learned, observation_id));
         self.start(Pending {
+            attempt,
+            held: None,
             source: Source::Learned(learned),
             identity,
             evidence,
@@ -1062,6 +1216,8 @@ impl Coordinator {
         }
         let correcting = request.correcting();
         let pending = Pending {
+            attempt: None,
+            held: None,
             identity: Identity {
                 item: format!("{REQUESTED}-{}-{:x}", request.at_ms, request.revision()),
                 session: request.session_id.clone(),
@@ -1078,7 +1234,7 @@ impl Coordinator {
             tried: false,
         };
         if correcting {
-            self.warm = None;
+            self.clear_waiting(Reason::Superseded);
             self.pending = Some(pending);
         } else {
             self.start(pending);
@@ -1096,7 +1252,7 @@ impl Coordinator {
 
     fn start(&mut self, pending: Pending) {
         self.generation += 1;
-        self.warm = None;
+        self.clear_waiting(Reason::Superseded);
         self.pending = Some(pending);
     }
 
@@ -1119,9 +1275,22 @@ impl Coordinator {
         self.warm.is_some()
     }
 
+    fn clear_waiting(&mut self, reason: Reason) {
+        if let Some(pending) = self.pending.take() {
+            emit(pending.attempt.as_ref(), Fact::Dropped { reason }, None);
+        }
+        if let Some(warm) = self.warm.take() {
+            emit(
+                warm.context.attempt.as_ref(),
+                Fact::Dropped { reason },
+                Some(&warm.trace),
+            );
+        }
+    }
+
     pub fn interrupt(&mut self) {
-        self.pending = None;
-        self.warm = None;
+        self.clear_waiting(Reason::Interrupted);
+        self.in_flight = Weak::new();
         self.generation += 1;
     }
 
@@ -1134,7 +1303,17 @@ impl Coordinator {
 
     pub fn due<D: Desk>(&mut self, desk: &mut D, now_ms: u64) -> Option<Ready> {
         if let Some(warm) = &self.warm {
-            if !warm.context.valid(self.generation, now_ms) {
+            if now_ms > warm.context.deadline_ms || warm.context.generation != self.generation {
+                let reason = if now_ms > warm.context.deadline_ms {
+                    Reason::Expired
+                } else {
+                    Reason::ContextChanged
+                };
+                emit(
+                    warm.context.attempt.as_ref(),
+                    Fact::Dropped { reason },
+                    Some(&warm.trace),
+                );
                 self.warm = None;
             } else if !desk.frontmost(warm.context.source.anchor()) {
                 return None;
@@ -1154,12 +1333,20 @@ impl Coordinator {
         }
         let pending = self.pending.as_mut()?;
         if now_ms > pending.deadline_ms {
+            emit(
+                pending.attempt.as_ref(),
+                Fact::Dropped {
+                    reason: Reason::Expired,
+                },
+                None,
+            );
             self.pending = None;
             return None;
         }
         let source = &pending.source;
         if !desk.frontmost(source.anchor()) {
             if pending.tried || source.reads_focus() {
+                pending.hold(Reason::AwaitingFocus);
                 return None;
             }
             pending.tried = true;
@@ -1188,7 +1375,10 @@ impl Coordinator {
             self.pending = None;
             return None;
         } else {
-            let (routine, revision) = source.build(item, session, desk)?;
+            let Some((routine, revision)) = source.build(item, session, desk) else {
+                pending.hold(Reason::ContextUnavailable);
+                return None;
+            };
             (Work::Build(routine), revision)
         };
         let key = Key {
@@ -1198,9 +1388,17 @@ impl Coordinator {
         };
         let pending = self.pending.take()?;
         if self.decided.contains(&key) {
+            emit(
+                pending.attempt.as_ref(),
+                Fact::Dropped {
+                    reason: Reason::Duplicate,
+                },
+                None,
+            );
             return None;
         }
         let context = Arc::new(Context {
+            attempt: pending.attempt,
             generation: self.generation,
             source: pending.source,
             identity: pending.identity,
@@ -1212,6 +1410,22 @@ impl Coordinator {
     }
 
     pub async fn decide(ready: Ready, model: Option<Matcher<'_>>) -> Decided {
+        Self::decide_inner(ready, model, None::<fn(DecisionCheckpoint)>).await
+    }
+
+    pub async fn decide_recording(
+        ready: Ready,
+        model: Option<Matcher<'_>>,
+        record: impl FnMut(DecisionCheckpoint),
+    ) -> Decided {
+        Self::decide_inner(ready, model, Some(record)).await
+    }
+
+    async fn decide_inner(
+        ready: Ready,
+        model: Option<Matcher<'_>>,
+        mut record: Option<impl FnMut(DecisionCheckpoint)>,
+    ) -> Decided {
         let Ready { context, key, work } = ready;
         let mut reply = None;
         let mut goal = None;
@@ -1243,10 +1457,52 @@ impl Coordinator {
                 (Ok(Some(Bound::Recall(changes, rules))), trace)
             }
             Work::Build(routine) => {
+                emit(context.attempt.as_ref(), Fact::Preparing, None);
                 let fallback = model
                     .filter(|m| context.source.model() && matches!(m, Matcher::Description { .. }));
+                let input = record
+                    .as_ref()
+                    .and_then(|_| serde_json::to_value(&routine).ok());
                 let (result, trace) =
                     Trace::prepare_with_fallback(Matcher::Identity, fallback, routine).await;
+                if let (Some(record), Some(input)) = (&mut record, input) {
+                    let (matcher, identity) = match fallback {
+                        Some(Matcher::Description {
+                            model, identity, ..
+                        }) => (model, identity),
+                        _ => ("identity", &[][..]),
+                    };
+                    record(DecisionCheckpoint {
+                        attempt_id: context.attempt.as_ref().map(Attempt::id),
+                        agent_trace_id: trace.id().into(),
+                        matcher: matcher.into(),
+                        identity: identity.iter().map(|key| (*key).into()).collect(),
+                        context: input,
+                        outcome: match &result {
+                            Ok(Some(offer)) => DecisionOutcome::Offer {
+                                source_id: offer.source_id.clone(),
+                                changes: offer.changes().to_vec(),
+                            },
+                            Ok(None) => DecisionOutcome::Wait,
+                            Err(error) => DecisionOutcome::Error {
+                                message: error.to_string(),
+                            },
+                        },
+                        decision_ms: trace.decision_ms(),
+                        model_called: trace.model_called(),
+                    });
+                }
+                match &result {
+                    Ok(Some(_)) => emit(context.attempt.as_ref(), Fact::Prepared, Some(&trace)),
+                    Ok(None) => {}
+                    Err(_) => emit(
+                        context.attempt.as_ref(),
+                        Fact::Dropped {
+                            reason: Reason::DecisionFailed,
+                        },
+                        Some(&trace),
+                    ),
+                }
                 (
                     result.map(|prepared| prepared.map(|p| Bound::Routine(Box::new(p)))),
                     trace,
@@ -1295,16 +1551,40 @@ impl Coordinator {
         let now_ms = sync(self);
         let mut trace = trace?;
         let Some(prepared) = prepared else {
+            emit(
+                context.attempt.as_ref(),
+                Fact::Dropped {
+                    reason: Reason::NoOffer,
+                },
+                Some(&trace),
+            );
             if context.generation == self.generation {
                 self.remember(key);
             }
             return None;
         };
-        if !context.valid(self.generation, now_ms) {
+        if context.generation != self.generation || now_ms > context.deadline_ms {
+            let reason = if context.generation != self.generation {
+                Reason::ContextChanged
+            } else {
+                Reason::Expired
+            };
+            emit(
+                context.attempt.as_ref(),
+                Fact::Dropped { reason },
+                Some(&trace),
+            );
             return None;
         }
         let anchor = context.source.anchor();
         if !desk.frontmost(anchor) {
+            emit(
+                context.attempt.as_ref(),
+                Fact::Held {
+                    reason: Reason::AwaitingFocus,
+                },
+                Some(&trace),
+            );
             self.warm = Some(Warm {
                 context,
                 key,
@@ -1324,9 +1604,27 @@ impl Coordinator {
         let lost_focus = current.read() && !desk.frontmost(anchor);
         let now_ms = sync(self);
         if !context.valid(self.generation, now_ms) {
+            emit(
+                context.attempt.as_ref(),
+                Fact::Dropped {
+                    reason: if now_ms > context.deadline_ms {
+                        Reason::Expired
+                    } else {
+                        Reason::ContextChanged
+                    },
+                },
+                Some(&trace),
+            );
             return None;
         }
         if lost_focus {
+            emit(
+                context.attempt.as_ref(),
+                Fact::Held {
+                    reason: Reason::AwaitingFocus,
+                },
+                Some(&trace),
+            );
             self.warm = Some(Warm {
                 context,
                 key,
@@ -1337,8 +1635,27 @@ impl Coordinator {
         }
         let offer = match (prepared, current) {
             (Bound::Routine(prepared), Fresh::Routine(current)) => {
-                let offer = trace.confirm(*prepared, current)?;
+                let reason = if current.is_some() {
+                    Reason::ContextChanged
+                } else {
+                    Reason::ContextUnavailable
+                };
+                let Some(offer) = trace.confirm(*prepared, current) else {
+                    emit(
+                        context.attempt.as_ref(),
+                        Fact::Dropped { reason },
+                        Some(&trace),
+                    );
+                    return None;
+                };
                 if self.vetoes(offer.changes(), desk) {
+                    emit(
+                        context.attempt.as_ref(),
+                        Fact::Dropped {
+                            reason: Reason::Superseded,
+                        },
+                        Some(&trace),
+                    );
                     offer.end(OfferExit::Superseded);
                     self.remember(key);
                     return None;
@@ -1384,7 +1701,24 @@ impl Coordinator {
         sync: impl FnOnce(&mut Self) -> u64,
     ) -> Option<Offered> {
         let Staged { key, offered } = staged;
-        self.current(&offered.context, desk, sync)?;
+        if self.current(&offered.context, desk, sync).is_none() {
+            emit(
+                offered.context.attempt.as_ref(),
+                Fact::Dropped {
+                    reason: Reason::ContextChanged,
+                },
+                Some(&offered.trace),
+            );
+            return None;
+        }
+        emit(
+            offered.context.attempt.as_ref(),
+            Fact::Ready {
+                app: offered.app().to_owned(),
+                effects: offered.changes().len(),
+            },
+            Some(&offered.trace),
+        );
         self.remember(key);
         if offered.explicit() {
             return Some(offered);
@@ -1491,6 +1825,13 @@ impl Coordinator {
             trace,
         } = offered;
         let Some(now_ms) = self.current(&context, desk, &mut sync) else {
+            emit(
+                context.attempt.as_ref(),
+                Fact::Acceptance {
+                    result: ResultKind::Rejected,
+                },
+                Some(&trace),
+            );
             offer.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
         };
@@ -1499,17 +1840,37 @@ impl Coordinator {
                 let Identity { item, session, .. } = &context.identity;
                 let current = context.source.fresh(item, session, desk);
                 if self.current(&context, desk, &mut sync).is_none() {
+                    emit(
+                        context.attempt.as_ref(),
+                        Fact::Acceptance {
+                            result: ResultKind::Rejected,
+                        },
+                        Some(&trace),
+                    );
                     offer.end(OfferExit::ContextChanged);
                     return (Err(Declined::Changed), trace);
                 }
                 let Some(current) = current else {
+                    emit(
+                        context.attempt.as_ref(),
+                        Fact::Acceptance {
+                            result: ResultKind::Error,
+                        },
+                        Some(&trace),
+                    );
                     offer.end(OfferExit::RefreshError);
                     return (Err(Declined::Unread), trace);
                 };
                 let result = offer
-                    .accept_if(&current, adapter, &mut || {
-                        self.current(&context, desk, &mut sync).is_some()
-                    })
+                    .accept_if(
+                        &current,
+                        adapter,
+                        &mut || self.current(&context, desk, &mut sync).is_some(),
+                        context
+                            .attempt
+                            .as_ref()
+                            .map(|attempt| (attempt, trace.id())),
+                    )
                     .ok_or(Declined::Changed);
                 if let Ok(done) = &result {
                     self.written(done, now_ms);

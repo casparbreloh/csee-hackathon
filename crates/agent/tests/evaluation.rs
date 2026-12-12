@@ -307,6 +307,66 @@ async fn clarification_interrupts_an_editing_user() {
     );
 }
 
+#[test]
+fn compares_paired_decisions_without_equating_errors_with_silence() {
+    let dir = tempfile::tempdir().unwrap();
+    let baseline = dir.path().join("baseline.ndjson");
+    let candidate = dir.path().join("candidate.ndjson");
+    let lines = |actual: [Value; 3], expected_wait: &str| {
+        let summary = json!({"model": "identity", "total": 3});
+        let rows = ["offer", expected_wait, "wait"]
+            .into_iter()
+            .zip(actual)
+            .enumerate()
+            .map(|(i, (expected, actual))| {
+                json!({"ordinal": i + 1, "case": "routine",
+                "expected_action": expected, "target_kind": "cells", "actual": actual,
+                "decision_ms": 1.0})
+            });
+        rows.chain([summary])
+            .map(|row| row.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let preview = json!({"action": "offer", "decision_correct": true});
+    let wait = json!({"action": "wait", "decision_correct": true});
+    let error = Value::Null;
+    let outputs = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_carry-evaluate"))
+            .arg("--compare")
+            .args([&baseline, &candidate])
+            .output()
+            .unwrap()
+    };
+    std::fs::write(
+        &baseline,
+        lines([preview.clone(), wait.clone(), error.clone()], "wait"),
+    )
+    .unwrap();
+    let results = [
+        json!({"action": "wait", "decision_correct": false}),
+        json!({"action": "offer", "decision_correct": false}),
+        wait,
+    ];
+    std::fs::write(&candidate, lines(results.clone(), "wait")).unwrap();
+    let output = outputs();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["regressions"], json!([1, 2]));
+    assert_eq!(report["improvements"], json!([3]));
+    assert_eq!(report["baseline"]["errors"], 1);
+    assert_eq!(report["baseline"]["missed_offers"], 0);
+    assert_eq!(report["candidate"]["missed_offers"], 1);
+    assert_eq!(report["candidate"]["unwanted_interruptions"], 1);
+
+    std::fs::write(&candidate, lines(results, "offer")).unwrap();
+    assert!(!outputs().status.success());
+}
+
 fn routine() -> Value {
     serde_json::from_str(include_str!("fixtures/routine.json")).unwrap()
 }
@@ -343,6 +403,29 @@ async fn identity_scores_each_kind_and_its_quiet_twin_without_model_calls() {
     assert_eq!(run.summary["quiet_cases"], 4);
     assert_eq!(run.summary["accepted"], 0);
     assert_eq!(run.summary["latency_samples"], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("run.ndjson");
+    let rows = run
+        .rows
+        .iter()
+        .chain([&run.summary])
+        .map(Value::to_string)
+        .collect::<Vec<_>>();
+    std::fs::write(&report, rows.join("\n")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"))
+        .arg("--compare")
+        .args([&report, &report])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let comparison: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(comparison["candidate"]["correct"], 8);
+    assert_eq!(comparison["regressions"], json!([]));
     for (i, batch) in run.scores.iter().enumerate() {
         let (kind, _) = pairs[i / 2];
         assert_eq!(run.rows[i]["ordinal"], i + 1);

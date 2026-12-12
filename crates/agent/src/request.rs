@@ -1058,7 +1058,7 @@ impl Held {
             .zip(&mut adapters)
             .map(|(change, adapter)| (change, &mut **adapter as &mut dyn Adapter<Error = E>))
             .collect();
-        let applied = approval.accept_changes_if(&mut steps, valid);
+        let applied = approval.accept_changes_if(&mut steps, valid, None);
         drop(steps);
         Executed { changes, applied }
     }

@@ -101,6 +101,19 @@ An offer must match every app and target in order, including `before`, `guessed`
 
 Use the one-based `ordinal` to locate a fixture. The input’s supported targets determine `target_kind` for offers and quiet cases alike. A single target produces a `decision_correct_cells`, `decision_correct_text` or `decision_correct_file` score. Several targets produce `decision_correct_compound`. No targets means only global scores apply. Every evaluation records `model_called` and elapsed `decision_ms`, including local and failed decisions. The latency mean still covers successful model responses only.
 
+### Compare two builds
+
+Run two previously built `carry-evaluate` executables on the same unchanged, independently labelled fixture files, in the same order. Keep the NDJSON even if a run exits nonzero on decision mismatches:
+
+```sh
+"$BASELINE_EVALUATOR" --routine crates/agent/tests/fixtures/routines/*.json > baseline.ndjson
+"$CANDIDATE_EVALUATOR" --routine crates/agent/tests/fixtures/routines/*.json > candidate.ndjson
+cargo run --locked -p carry-agent --bin carry-evaluate -- --compare baseline.ndjson candidate.ndjson
+```
+
+- The report shows correct decisions, missed offers, unwanted interruptions, errors, mean decision time, and fixture ordinals that improved or regressed. It rejects incomplete runs and mismatched row labels or target kinds. It cannot verify that the fixture contents were identical; use the same files for both runs.
+- These fixtures cover Offer and Wait, not Ask or native execution. Keep Tab/read-back and Esc/no-write checks in [live E2E](../../e2e/README.md). For new cases from a captured run, take only the context available at decision time and author the expected result separately; don’t copy Carry’s recorded outcome as the answer.
+
 ## Live loop
 
 `carry_agent::live` turns a workflow trigger from observation's `LiveSource` into a routine offer. A `RoutineTemplate` per workflow says how to build the `Routine` from the host's `Desk` reads, and the `Coordinator` owns the lifecycle: pending candidate, deadline, item switches, dedup, decision, fresh reads and Tab. See the [live loop guide](../desktop/docs/live-loop.md).
@@ -133,7 +146,8 @@ A live decision tries exact matching first. Only a miss can use an enabled descr
   - A new item that already holds the values stays quiet, because nothing would change.
   - Forms and files learn constants only. Their examples cannot be reread.
 - **Offers.** `Coordinator::record(edit)` stores an edit. `Coordinator::land(landing)` follows the same [live lifecycle](../desktop/docs/live-loop.md#lifecycle) as workflow triggers. Call `present` after layout to check the foreground app, generation and deadline before display. Tab repeats these checks around a fresh read. Deduplication uses the item, session and a hash of the built routine. Learned routines never call a model. `Coordinator::evidence(trace_id)` names the last two example items in process. `Coordinator::forget()` clears the history, for example when a new capture session starts.
-- **Privacy:** the edit values stay in process. The trace exports the same kinds, counts and scores as any routine offer.
+- **Trace:** `Coordinator::with_trace` reports settled demonstrations by pattern under opaque keys. Learning starts an attempt only when a new item fits a recurring pattern. It links the two latest demonstrations and the landing by observation ID when available; older change-only replays have no observation IDs. Forgetting the history clears pending patterns.
+- **Privacy:** edit values, item names and paths stay in process. Trace input titles name roles, not captured labels or values.
 
 ### From live capture
 

@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use carry_trace::{Attempt, Cause, Emitter, Fact, Input, Producer, Reason, Source};
 use serde::Serialize;
 
 use crate::{
@@ -24,17 +25,20 @@ use crate::{
 use self::signals::{Focus, ObservationSignals};
 
 pub use progress::{ProgressState, ProgressStep, WorkflowProgress};
-pub use source::{LiveSource, SourceStatus};
+pub use source::{Captured, LiveSource, SourceStatus};
 
 const DELIVERED_LIMIT: usize = 1024;
 
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
+type ObservationInput = Box<dyn Fn(&Observation) + Send>;
 
 pub struct WatchConfig {
     profiles: RequestProfiles,
     workflows: Vec<(Workflow, DecisionMode)>,
     wake: Option<Wake>,
     changes: Option<ChangeConfig>,
+    trace: Option<Producer>,
+    input: Option<ObservationInput>,
 }
 
 impl WatchConfig {
@@ -44,7 +48,19 @@ impl WatchConfig {
             workflows: Vec::new(),
             wake: None,
             changes: None,
+            trace: None,
+            input: None,
         }
+    }
+
+    pub fn on_observation(mut self, capture: impl Fn(&Observation) + Send + 'static) -> Self {
+        self.input = Some(Box::new(capture));
+        self
+    }
+
+    pub fn with_trace(mut self, trace: Producer) -> Self {
+        self.trace = Some(trace);
+        self
     }
 
     pub fn on_trigger(mut self, wake: impl Fn() + Send + Sync + 'static) -> Self {
@@ -117,9 +133,52 @@ pub struct Trigger {
     pub session_id: String,
     pub cursor: u64,
     pub facts: Vec<NamedSignal>,
+    #[serde(skip)]
+    observation_id: String,
+    #[serde(skip)]
+    attempt: Option<Attempt>,
 }
 
 impl Trigger {
+    pub fn attempt(&self) -> Option<&Attempt> {
+        self.attempt.as_ref()
+    }
+
+    fn matched(&mut self, trace: &Producer) {
+        let attempt = trace.attempt(Cause {
+            session_id: self.session_id.clone(),
+            cursor: self.cursor,
+            observation_id: self.observation_id.clone(),
+            evidence_event_ids: self.candidate.evidence_event_ids.clone(),
+        });
+        attempt.emit(
+            Emitter::Observation,
+            Fact::Matched {
+                workflow: self.candidate.workflow_id.clone(),
+            },
+            None,
+        );
+        attempt.emit(
+            Emitter::Observation,
+            Fact::Inputs {
+                key: workflow_key(&self.candidate.workflow_id, self.candidate.workflow_version),
+                inputs: self
+                    .facts
+                    .iter()
+                    .map(|signal| input(&signal.name, Some(signal)))
+                    .collect(),
+            },
+            None,
+        );
+        self.attempt = Some(attempt);
+    }
+
+    fn dropped(&self, reason: Reason) {
+        if let Some(attempt) = &self.attempt {
+            attempt.emit(Emitter::Observation, Fact::Dropped { reason }, None);
+        }
+    }
+
     pub fn is_stale_at(&self, now_ms: u64) -> bool {
         self.candidate.is_stale_at(now_ms)
     }
@@ -131,6 +190,19 @@ struct Slot {
     progress: WorkflowProgress,
     waits: Vec<String>,
     facts: Vec<NamedSignal>,
+    published: Option<carry_trace::Watch>,
+}
+
+fn workflow_key(id: &str, version: u32) -> String {
+    format!("workflow:{id}:{version}")
+}
+
+fn input(name: &str, observed: Option<&NamedSignal>) -> Input {
+    Input {
+        title: name.to_owned(),
+        observation_id: observed.map(|signal| signal.observation_id.clone()),
+        seen: observed.is_some(),
+    }
 }
 
 enum Mark {
@@ -162,6 +234,41 @@ impl Mark {
 }
 
 impl Slot {
+    fn clear_watch(&mut self, trace: Option<&Producer>) {
+        if let (Some(trace), Some(previous)) = (trace, self.published.take()) {
+            trace.clear_watch(Emitter::Observation, previous.key);
+        }
+    }
+
+    fn publish(&mut self, trace: Option<&Producer>) {
+        let Some(trace) = trace else { return };
+        let Some(next) = self.engine.awaiting() else {
+            self.clear_watch(Some(trace));
+            return;
+        };
+        let watch = carry_trace::Watch {
+            key: workflow_key(&self.progress.rule, self.progress.workflow_version),
+            title: self.progress.title.clone(),
+            source: Source::Workflow,
+            status: "pending".into(),
+            inputs: self
+                .waits
+                .iter()
+                .map(|name| input(name, self.facts.iter().find(|signal| signal.name == *name)))
+                .collect(),
+            next: self
+                .labels
+                .waiting
+                .get(next)
+                .map_or(next, String::as_str)
+                .to_owned(),
+        };
+        if self.published.as_ref() != Some(&watch) {
+            trace.watch(Emitter::Observation, watch.clone());
+            self.published = Some(watch);
+        }
+    }
+
     fn record(&mut self, marks: Vec<(Mark, bool)>, frame: &SignalFrame) {
         for (mark, bound) in marks {
             if bound {
@@ -184,6 +291,7 @@ impl Slot {
 
 pub struct Watch {
     slots: Vec<Slot>,
+    trace: Option<Producer>,
     signals: ObservationSignals,
     delivered: HashSet<(String, u32, [String; 2])>,
     order: VecDeque<(String, u32, [String; 2])>,
@@ -208,11 +316,13 @@ impl Watch {
                     progress,
                     waits,
                     facts: Vec::new(),
+                    published: None,
                 }
             })
             .collect();
         Self {
             slots,
+            trace: config.trace,
             signals: ObservationSignals::new(config.profiles),
             delivered: HashSet::new(),
             order: VecDeque::new(),
@@ -248,6 +358,7 @@ impl Watch {
             if !keep && slot.engine.awaiting().is_some() {
                 slot.engine.clear_binding();
                 slot.facts.clear();
+                slot.clear_watch(self.trace.as_ref());
                 if slot.progress.reset() {
                     on_progress(&slot.progress);
                 }
@@ -277,9 +388,11 @@ impl Watch {
                 ..
             } = slot;
             let mut marks = Vec::new();
+            let mut reset = false;
             let result = engine
                 .ingest_with_progress(frame, |transition| {
                     let bound = matches!(transition, Transition::Bound { .. });
+                    reset |= matches!(transition, Transition::Reset | Transition::Expired(_));
                     if let Transition::Candidate {
                         bind_fact: Some(fact),
                         ..
@@ -293,13 +406,21 @@ impl Watch {
                     }
                 })
                 .await;
-            slot.record(marks, frame);
+            if reset {
+                slot.clear_watch(self.trace.as_ref());
+            }
+            if !marks.is_empty() {
+                slot.record(marks, frame);
+                slot.publish(self.trace.as_ref());
+            }
             match result {
                 Ok(Some(candidate)) => candidates.push(Trigger {
                     candidate,
                     session_id: frame.event.session_id.clone(),
                     cursor: frame.event.sequence,
                     facts: std::mem::take(&mut slot.facts),
+                    observation_id: frame.event.event_id.clone(),
+                    attempt: None,
                 }),
                 Ok(None) => {}
                 Err(error) => {
@@ -312,6 +433,7 @@ impl Watch {
             for slot in &mut self.slots {
                 slot.engine.clear_binding();
                 slot.facts.clear();
+                slot.clear_watch(self.trace.as_ref());
                 slot.progress.step(
                     ProgressState::Held,
                     "Input could not be processed",
@@ -353,6 +475,7 @@ impl Watch {
         for slot in &mut self.slots {
             slot.engine.clear_binding();
             slot.facts.clear();
+            slot.clear_watch(self.trace.as_ref());
             if slot.progress.reset() {
                 on_progress(&slot.progress);
             }
@@ -375,6 +498,14 @@ impl Watch {
             self.delivered.remove(&oldest);
         }
         true
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        for slot in &mut self.slots {
+            slot.clear_watch(self.trace.as_ref());
+        }
     }
 }
 
