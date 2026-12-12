@@ -22,7 +22,10 @@ use core_foundation::{
     string::CFString,
 };
 use core_graphics::{
-    event::{CGEvent, CGEventTapLocation, CGEventType, CGKeyCode, CGMouseButton, KeyCode},
+    event::{
+        CGEvent, CGEventTapLocation, CGEventType, CGKeyCode, CGMouseButton, KeyCode,
+        ScrollEventUnit,
+    },
     event_source::{CGEventSource, CGEventSourceStateID},
     geometry::{CGPoint, CGRect, CGSize},
     sys::CGEventRef,
@@ -32,7 +35,7 @@ use core_graphics::{
     },
 };
 use foreign_types::ForeignType;
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSApplicationActivationOptions, NSWorkspace};
 use std::{
     ffi::c_void,
     process,
@@ -43,6 +46,7 @@ use std::{
 const SETTLE: f64 = 0.3;
 const CLICK_SETTLE: f64 = 0.1;
 const AX_SETTLE: f64 = 0.2;
+const ACTIVATE_SETTLE: f64 = 0.5;
 const CHUNK: usize = 16;
 const WALK: Duration = Duration::from_millis(1500);
 const NODES: usize = 1500;
@@ -678,6 +682,7 @@ impl Desk for MacDesk {
         let events = match (act, point) {
             (Act::Type { r#type: text } | Act::Set { text, .. }, _) => keyboard(text, state)?,
             (Act::Key { key }, _) => key_events(*key, state)?,
+            (Act::Scroll { .. } | Act::Open { .. }, _) => return Ok(false),
             (_, Some(point)) => [
                 CGEventType::MouseMoved,
                 CGEventType::LeftMouseDown,
@@ -796,6 +801,49 @@ impl Desk for MacDesk {
 
     fn read(&mut self, element: &Ax) -> Option<String> {
         element.reading("AXValue")
+    }
+
+    fn app(&mut self) -> Option<String> {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .and_then(|app| app.localizedName())
+            .map(|name| name.to_string())
+    }
+
+    fn activate(&mut self, app: &str) -> Result<bool, Failure> {
+        let running = NSWorkspace::sharedWorkspace().runningApplications();
+        let found = (0..running.count())
+            .map(|index| running.objectAtIndex(index))
+            .find(|running| {
+                running
+                    .localizedName()
+                    .is_some_and(|name| name.to_string().eq_ignore_ascii_case(app))
+            });
+        let done = match found {
+            Some(running) => running.activateWithOptions(NSApplicationActivationOptions::empty()),
+            None => process::Command::new("open")
+                .args(["-a", app])
+                .status()?
+                .success(),
+        };
+        tick(ACTIVATE_SETTLE);
+        Ok(done)
+    }
+
+    fn scroll(&mut self, pid: i32, point: Point, lines: i32) -> Result<bool, Failure> {
+        let event = CGEvent::new_scroll_event(
+            source(CGEventSourceStateID::Private)?,
+            ScrollEventUnit::LINE,
+            1,
+            -lines,
+            0,
+            0,
+        )
+        .map_err(|_| -> Failure { "Could not create a scroll event".into() })?;
+        event.set_location(CGPoint::new(point.x, point.y));
+        event.post_to_pid(pid);
+        tick(SETTLE);
+        Ok(true)
     }
 
     fn title(&mut self) -> Option<String> {

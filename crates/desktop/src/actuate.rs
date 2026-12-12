@@ -79,6 +79,8 @@ pub enum Means {
     SetValue,
     Select,
     Raise,
+    Activate,
+    Scroll(i32),
     Click(i32),
     Type(i32),
     Key(i32),
@@ -93,8 +95,9 @@ impl Means {
             | Means::Insert
             | Means::SetValue
             | Means::Select
-            | Means::Raise => Actuator::Ax,
-            Means::Click(_) | Means::Type(_) | Means::Key(_) => Actuator::Pid,
+            | Means::Raise
+            | Means::Activate => Actuator::Ax,
+            Means::Click(_) | Means::Type(_) | Means::Key(_) | Means::Scroll(_) => Actuator::Pid,
             Means::Hid => Actuator::Hid,
         }
     }
@@ -109,6 +112,8 @@ impl fmt::Display for Means {
             Means::SetValue => write!(f, "ax set value"),
             Means::Select => write!(f, "ax select"),
             Means::Raise => write!(f, "ax raise"),
+            Means::Activate => write!(f, "activate"),
+            Means::Scroll(pid) => write!(f, "pid {pid} scroll"),
             Means::Click(pid) => write!(f, "pid {pid} click"),
             Means::Type(pid) => write!(f, "pid {pid} keys"),
             Means::Key(pid) => write!(f, "pid {pid} key"),
@@ -156,6 +161,18 @@ pub trait Desk {
 
     fn title(&mut self) -> Option<String> {
         None
+    }
+
+    fn app(&mut self) -> Option<String> {
+        None
+    }
+
+    fn activate(&mut self, _app: &str) -> Result<bool, Failure> {
+        Ok(false)
+    }
+
+    fn scroll(&mut self, _pid: i32, _point: Point, _lines: i32) -> Result<bool, Failure> {
+        Ok(false)
     }
 }
 
@@ -244,6 +261,7 @@ pub fn marked<H>(act: &Act, element: &Element<H>, pid: i32, real_mouse: bool) ->
             }
             means.push(Means::Click(pid));
         }
+        Act::Scroll { .. } => means.push(Means::Scroll(pid)),
         Act::SelectRow { .. } => {
             means.push(Means::Select);
             if pressable(element) {
@@ -261,7 +279,7 @@ pub fn marked<H>(act: &Act, element: &Element<H>, pid: i32, real_mouse: bool) ->
             means.push(Means::Click(pid));
         }
     }
-    if real_mouse && element.role != "AXWindow" {
+    if real_mouse && element.role != "AXWindow" && !matches!(act, Act::Scroll { .. }) {
         means.push(Means::Hid);
     }
     means
@@ -290,6 +308,7 @@ enum Aim {
     Mark(usize),
     Pixel(Point),
     Focused,
+    App,
 }
 
 impl<D: Desk, P: Pointer> Actuators<D, P> {
@@ -383,6 +402,7 @@ impl<D: Desk, P: Pointer> Actuators<D, P> {
                 Ok(under.map_or(Aim::Pixel(point), Aim::Mark))
             }
             Act::Type { .. } | Act::Key { .. } => Ok(Aim::Focused),
+            Act::Open { .. } => Ok(Aim::App),
             other => Err(format!("{other} is not a desktop action")),
         }
     }
@@ -403,6 +423,11 @@ impl<D: Desk, P: Pointer> Actuators<D, P> {
             }
             (Means::Select, _, Some(element)) => desk.select(element),
             (Means::Raise, _, Some(element)) => desk.raise(element),
+            (Means::Activate, Act::Open { open }, _) => desk.activate(open),
+            (Means::Scroll(pid), Act::Scroll { down, .. }, _) => match point {
+                Some(point) => desk.scroll(pid, point, *down),
+                None => Ok(false),
+            },
             (Means::Click(pid), _, _) => match point {
                 Some(point) => desk.click(pid, point),
                 None => Ok(false),
@@ -420,7 +445,7 @@ impl<D: Desk, P: Pointer> Actuators<D, P> {
     fn animate(&mut self, act: &Act, point: Option<Point>, near: Option<Point>) {
         match act {
             Act::Set { text, .. } | Act::Type { r#type: text } => self.pointer.typing(text, near),
-            Act::Key { .. } => {}
+            Act::Key { .. } | Act::Open { .. } => {}
             _ => {
                 if let Some(point) = point {
                     self.pointer.glide(point);
@@ -439,7 +464,7 @@ impl<D: Desk, P: Pointer> Hands for Actuators<D, P> {
         let spot = match &aim {
             Aim::Pixel(point) => self.desk.at(*point),
             Aim::Focused => self.desk.focused(),
-            Aim::Mark(_) => None,
+            Aim::Mark(_) | Aim::App => None,
         };
         let (means, point, near) = match &aim {
             Aim::Mark(index) => {
@@ -461,6 +486,7 @@ impl<D: Desk, P: Pointer> Hands for Actuators<D, P> {
                 Some(*point),
                 None,
             ),
+            Aim::App => (vec![Means::Activate], None, None),
             Aim::Focused => {
                 let near = spot
                     .as_ref()
@@ -508,7 +534,7 @@ impl<D: Desk, P: Pointer> Hands for Actuators<D, P> {
             cursor_moved,
         });
         Ok(match (used, point) {
-            (Some(means), Some(point)) if !matches!(act, Act::Set { .. }) => {
+            (Some(means), Some(point)) if !matches!(act, Act::Set { .. } | Act::Scroll { .. }) => {
                 self.pointer.click(point);
                 Handled::By(means.actuator())
             }
@@ -537,6 +563,11 @@ impl<D: Desk, P: Pointer> Hands for Actuators<D, P> {
                     Some(read) => Some(format!("[{id}] reads “{read}”, expected “{value}”")),
                     None => Some(format!("[{id}] has no readable value")),
                 }
+            }
+            Expect::App { app } => {
+                let front = self.desk.app().unwrap_or_default();
+                (!front.eq_ignore_ascii_case(app))
+                    .then(|| format!("“{front}” is in front, expected “{app}”"))
             }
             Expect::Window { window } => {
                 let title = self.desk.title().unwrap_or_default();

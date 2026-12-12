@@ -56,6 +56,8 @@ pub enum Act {
     Press { press: u32 },
     Focus { focus: u32 },
     SelectRow { select_row: u32 },
+    Scroll { scroll: u32, down: i32 },
+    Open { open: String },
     Type { r#type: String },
     Key { key: Key },
     Click { click: Pixel },
@@ -69,7 +71,8 @@ impl Act {
             Act::Set { set: id, .. }
             | Act::Press { press: id }
             | Act::Focus { focus: id }
-            | Act::SelectRow { select_row: id } => Some(*id),
+            | Act::SelectRow { select_row: id }
+            | Act::Scroll { scroll: id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -82,6 +85,8 @@ impl fmt::Display for Act {
             Act::Press { press } => write!(f, "Press [{press}]"),
             Act::Focus { focus } => write!(f, "Focus [{focus}]"),
             Act::SelectRow { select_row } => write!(f, "Select row [{select_row}]"),
+            Act::Scroll { scroll, down } => write!(f, "Scroll [{scroll}] by {down} lines"),
+            Act::Open { open } => write!(f, "Open {open}"),
             Act::Type { r#type } => write!(f, "Type “{type}”"),
             Act::Key { key } => write!(f, "Press {key:?}"),
             Act::Click { click } => write!(f, "Click at {}, {}", click.x, click.y),
@@ -96,6 +101,7 @@ impl fmt::Display for Act {
 pub enum Expect {
     Value { id: u32, value: String },
     Window { window: String },
+    App { app: String },
 }
 
 impl fmt::Display for Expect {
@@ -103,6 +109,7 @@ impl fmt::Display for Expect {
         match self {
             Expect::Value { id, value } => write!(f, "[{id}] = “{value}”"),
             Expect::Window { window } => write!(f, "front window “{window}”"),
+            Expect::App { app } => write!(f, "{app} in front"),
         }
     }
 }
@@ -635,12 +642,14 @@ Address elements by id:
 - {\"press\": id} presses a button, checkbox, pop-up, menu item, link or tab, or raises a listed window.
 - {\"set\": id, \"text\": \"...\"} replaces the whole value of a text field or text area.
 - {\"focus\": id} focuses an element. {\"select_row\": id} selects a row or cell.
+- {\"scroll\": id, \"down\": n} scrolls the element's area by n lines (negative scrolls up), to reveal what isn't visible.
+- {\"open\": \"App name\"} brings that app to front, or opens it. Use it when the goal's app is not the one in front.
 - {\"type\": \"...\"} types into the focused element. {\"key\": name} presses return, tab, delete, space or an arrow.
 - {\"write\": n} applies expected change n through Carry's own verified adapter, which checks the item and reads it back. Prefer it for any change listed with write true. It needs no selection or typing, only that the change's app and window are in front, so it can directly follow, in the same batch, the action that brings that window to front.
 When every expected change is writable and its window is already in front, the whole plan is just those writes: do not click, select or type first.
 - {\"click\": {\"x\", \"y\"}} clicks a pixel. Use it only for things that have no id, such as a spreadsheet cell or a canvas.
 - {\"done\": true} means every expected change is now visible.
-Give each action an expect when its effect can be read back: {\"id\": id, \"value\": \"...\"} for the element's value after the action, or {\"window\": \"title\"} for the front window's title. Use null when nothing can be read back.
+Give each action an expect when its effect can be read back: {\"id\": id, \"value\": \"...\"} for the element's value after the action, {\"window\": \"title\"} for the front window's title, or {\"app\": \"name\"} for the app in front. Use null when nothing can be read back.
 Typed text in a spreadsheet cell is not saved until you commit it, usually with return.
 A refused action or an unmet expectation stops the batch. The mismatch tells you what went wrong. Look again and choose a different way.
 A demonstration, when present, shows how this user did a similar task before. Follow its approach, not its values.

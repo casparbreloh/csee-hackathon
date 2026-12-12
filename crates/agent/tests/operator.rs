@@ -102,6 +102,7 @@ impl Hands for Desk {
             Expect::Window { window } => {
                 (window != "Request R-502").then(|| format!("front window is not {window}"))
             }
+            Expect::App { app } => (app != "Requests").then(|| format!("{app} is not in front")),
         })
     }
 }
@@ -645,6 +646,8 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
             {"act": {"set": 7, "text": "Sam"}, "expect": {"id": 7, "value": "Sam"}},
             {"act": {"focus": 2}, "expect": null},
             {"act": {"select_row": 3}, "expect": null},
+            {"act": {"scroll": 3, "down": -4}, "expect": null},
+            {"act": {"open": "Numbers"}, "expect": {"app": "Numbers"}},
             {"act": {"type": "Vendor review"}, "expect": null},
             {"act": {"key": "return"}, "expect": null},
             {"act": {"click": {"x": 4, "y": 5}}, "expect": null},
@@ -664,6 +667,13 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
             },
             &Act::Focus { focus: 2 },
             &Act::SelectRow { select_row: 3 },
+            &Act::Scroll {
+                scroll: 3,
+                down: -4
+            },
+            &Act::Open {
+                open: "Numbers".into()
+            },
             &Act::Type {
                 r#type: "Vendor review".into()
             },
@@ -680,6 +690,12 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
         Some(Expect::Value {
             id: 7,
             value: "Sam".into()
+        })
+    );
+    assert_eq!(
+        batch.steps[5].expect,
+        Some(Expect::App {
+            app: "Numbers".into()
         })
     );
     for invalid in [

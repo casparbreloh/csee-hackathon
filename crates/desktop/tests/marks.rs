@@ -112,6 +112,18 @@ impl Desk for FormDesk {
     fn title(&mut self) -> Option<String> {
         Some(self.title.clone())
     }
+
+    fn app(&mut self) -> Option<String> {
+        Some("Carry Requests".into())
+    }
+
+    fn activate(&mut self, app: &str) -> Result<bool, Failure> {
+        self.did("activate", app.to_owned())
+    }
+
+    fn scroll(&mut self, pid: i32, point: Point, lines: i32) -> Result<bool, Failure> {
+        self.did("scroll", format!("{pid} {},{} {lines}", point.x, point.y))
+    }
 }
 
 struct Quiet;
@@ -490,4 +502,52 @@ fn painting_draws_each_marks_box_and_number_and_leaves_the_rest_of_the_image_alo
     assert_eq!(pixel(35, 26), [0, 0, 0, 0]);
     assert_eq!(pixel(5, 5), [0, 0, 0, 0]);
     assert_eq!(pixel(24, 8), [0xFF, 0xFF, 0xFF, 0xFF]);
+}
+
+#[test]
+fn open_brings_an_app_to_front_and_scroll_wheels_the_marked_element_without_the_real_cursor() {
+    let (mut hands, log, frame) = surveyed(false);
+    assert_eq!(
+        hands
+            .perform(
+                &Act::Open {
+                    open: "Numbers".into()
+                },
+                &frame
+            )
+            .unwrap(),
+        Handled::By(Actuator::Ax)
+    );
+    assert_eq!(
+        hands
+            .perform(&Act::Scroll { scroll: 3, down: 5 }, &frame)
+            .unwrap(),
+        Handled::By(Actuator::Pid)
+    );
+    assert_eq!(
+        log.borrow().done,
+        ["activate Numbers", "scroll 4242 1550,490 5"]
+    );
+    assert_eq!(
+        hands
+            .check(
+                &Expect::App {
+                    app: "Numbers".into()
+                },
+                &frame
+            )
+            .unwrap(),
+        Some("“Carry Requests” is in front, expected “Numbers”".into())
+    );
+    assert_eq!(
+        hands
+            .check(
+                &Expect::App {
+                    app: "carry requests".into()
+                },
+                &frame
+            )
+            .unwrap(),
+        None
+    );
 }
