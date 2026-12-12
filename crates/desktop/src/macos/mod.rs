@@ -241,7 +241,7 @@ fn present<E: Eq, D: Demo<E>>(
         });
     println!("{} ({})", card.title, plan.reason);
     let pick = if let Some((cell, method)) = cell
-        && let Some((target, chip)) = suggestion::ghost_cell(&plan, "Tab accept · Esc dismiss")
+        && let Some((target, chip)) = carry_desktop::preview::Ghost::Offer.cell(&plan)
     {
         println!("Showing {} in D6 (placed via {method})", target.value);
         anchor = NSPoint::new(cell.x + cell.width / 2., cell.y + cell.height + 6.);

@@ -1,5 +1,5 @@
 use carry_agent::{Applied, Change, Outcome, Plan, Proposal, Question};
-use carry_desktop::preview::{self, LINE_CHARS, items, visible};
+use carry_desktop::preview::{self, Ghost, LINE_CHARS, items};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
@@ -62,35 +62,6 @@ fn wrap(text: &str, limit: usize, rows: usize) -> Vec<String> {
         wrapped.push(clip(&rest, limit));
     }
     wrapped
-}
-
-pub(super) fn ghost_cell<'a>(
-    plan: &'a Plan,
-    hint: &str,
-) -> Option<(&'a carry_agent::Cell, Vec<String>)> {
-    let (change, also) = plan.in_place()?;
-    let carry_agent::Target::Cells { values, .. } = &change.target else {
-        return None;
-    };
-    let [cell] = values.as_slice() else {
-        return None;
-    };
-    if cell.guessed || cell.value.trim().is_empty() {
-        return None;
-    }
-    let mut chip = vec![hint.to_owned()];
-    for other in also {
-        let carry_agent::Target::File { name, to, .. } = &other.target else {
-            return None;
-        };
-        chip.push(format!("+ also moves {name} to {to} in {}", other.app));
-    }
-    match plan.runs {
-        0 => {}
-        1 => chip.push("like 1 past run".into()),
-        n => chip.push(format!("like {n} past runs")),
-    }
-    Some((cell, chip))
 }
 
 fn chip_width(chip: &[String]) -> f64 {
@@ -573,15 +544,12 @@ pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
             }
             show(anchor, &card, 6., mtm);
             if complete
-                && let Some((target, chip)) = ghost_cell(plan, "Preview")
-                && visible(&target.value) == target.value
+                && let Some((target, chip)) = Ghost::Preview.cell(plan)
                 && fits(&target.value, 226., 55. * 0.34, mtm)
                 && {
                     let note = chip_width(&chip).max(238.);
                     note <= anchor.x + 119.
-                        && chip
-                            .iter()
-                            .all(|line| visible(line) == *line && fits(line, note - 18., 11.5, mtm))
+                        && chip.iter().all(|line| fits(line, note - 18., 11.5, mtm))
                 }
             {
                 let cell = Area {
