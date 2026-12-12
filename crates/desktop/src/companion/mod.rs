@@ -301,7 +301,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     }
     #[cfg(target_os = "macos")]
     if !headless {
-        agent_desktop_macos::ensure_cocoa_multithreaded();
+        objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())?;
     }
     let app = App::new(AppSpec {
         min_size: Some(SIZE),
