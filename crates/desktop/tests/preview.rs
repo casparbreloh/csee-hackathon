@@ -115,7 +115,9 @@ fn the_passive_move_quotes_each_component_without_changing_live_offers() {
             from: "Intake".into(),
             to: to.into(),
         };
-        Ghost::Preview.cell(&plan).map(|(_, chip)| chip[1].clone())
+        Ghost::Preview
+            .cell(&plan)
+            .map(|(_, chip)| chip[1].replace('\u{200c}', "").replace('\u{a0}', " "))
     };
     assert_eq!(
         note("A to", "B").unwrap(),
