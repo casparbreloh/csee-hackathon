@@ -1,14 +1,12 @@
 use super::{Pick, draw::tick};
+use carry_agent::OfferExit;
+use carry_desktop::marker::Keys;
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
 };
 use objc2_app_kit::NSWorkspace;
-use std::{
-    cell::Cell,
-    error::Error,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, error::Error, time::Instant};
 
 pub(crate) fn front_bundle(app: &str) -> Option<String> {
     let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
@@ -31,10 +29,13 @@ pub(crate) fn frontmost(app_id: &str) -> bool {
         .is_some_and(|id| id.to_string() == app_id)
 }
 
-pub(crate) fn hold_keys(app_id: &str, all: bool) -> Result<Pick, Box<dyn Error>> {
-    let response = Cell::new(None);
+pub(crate) fn hold_keys(
+    app_id: &str,
+    all: bool,
+    retire: impl FnMut() -> Option<OfferExit>,
+) -> Result<Pick, Box<dyn Error>> {
+    let keys = RefCell::new(Keys::new(retire));
     let start = Instant::now();
-    let expired = || start.elapsed() >= Duration::from_secs(15);
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate
@@ -51,9 +52,6 @@ pub(crate) fn hold_keys(app_id: &str, all: bool) -> Result<Pick, Box<dyn Error>>
             CGEventType::ScrollWheel,
         ],
         |_, kind, event| {
-            if response.get().is_some() || expired() {
-                return CallbackResult::Keep;
-            }
             let key = (matches!(kind, CGEventType::KeyDown)
                 && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0)
                 .then(|| event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE));
@@ -84,24 +82,22 @@ pub(crate) fn hold_keys(app_id: &str, all: bool) -> Result<Pick, Box<dyn Error>>
                 }
                 _ => Pick::Interrupted,
             };
-            response.set(Some(pick));
-            if matches!(pick, Pick::Primary | Pick::All) {
+            if keys.borrow_mut().intercept(pick, start.elapsed()) {
                 CallbackResult::Drop
             } else {
                 CallbackResult::Keep
             }
         },
         || {
-            while !expired() {
-                tick(0.03);
-                if let Some(answer) = response.get() {
+            loop {
+                if let Some(answer) = keys.borrow_mut().poll(start.elapsed()) {
                     return answer;
                 }
                 if !frontmost(app_id) {
                     return Pick::Interrupted;
                 }
+                tick(0.03);
             }
-            Pick::TimedOut
         },
     );
     result.map_err(|_| "Allow Accessibility for Carry to handle Tab".into())

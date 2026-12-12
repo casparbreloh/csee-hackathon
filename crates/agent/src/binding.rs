@@ -1,9 +1,10 @@
 use crate::{
     Cell, Change, DecisionError, ExampleFacts, Facts, Field, MatchContext, Matcher, Target, Usage,
     decision::{NFC, canonical_keys, safe_text, unique, visible, visible_key},
-    matching::{comparable, current_key, read_facts},
-    plan::{edits, object, objects},
+    matching::{comparable, current_key},
+    plan::edits,
 };
+use carry_model::json::{object, objects, unique_fields};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -26,9 +27,9 @@ struct Evidence {
 #[serde(deny_unknown_fields)]
 struct Example {
     item: String,
-    #[serde(deserialize_with = "read_facts")]
+    #[serde(deserialize_with = "unique_fields")]
     facts: Facts,
-    #[serde(default, deserialize_with = "read_facts")]
+    #[serde(default, deserialize_with = "unique_fields")]
     values: Facts,
     #[serde(deserialize_with = "edits")]
     changes: Vec<Change>,
@@ -41,9 +42,9 @@ struct Snapshot {
     session: String,
     focused: String,
     complete: bool,
-    #[serde(deserialize_with = "read_facts")]
+    #[serde(deserialize_with = "unique_fields")]
     facts: Facts,
-    #[serde(default, deserialize_with = "read_facts")]
+    #[serde(default, deserialize_with = "unique_fields")]
     values: Facts,
     #[serde(deserialize_with = "objects")]
     slots: Vec<Slot>,

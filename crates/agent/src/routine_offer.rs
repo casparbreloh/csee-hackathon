@@ -78,7 +78,16 @@ impl RoutineOffer {
     pub fn accept<'s, E: 's>(
         self,
         current: &Routine,
+        adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
+    ) -> Option<Executed<E>> {
+        self.accept_if(current, adapter, &mut || true)
+    }
+
+    pub(crate) fn accept_if<'s, E: 's>(
+        self,
+        current: &Routine,
         mut adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
+        valid: &mut dyn FnMut() -> bool,
     ) -> Option<Executed<E>> {
         let Self {
             feedback,
@@ -105,7 +114,7 @@ impl RoutineOffer {
             .zip(&mut adapters)
             .map(|(change, adapter)| (change, &mut **adapter as &mut dyn Adapter<Error = E>))
             .collect();
-        let applied = approval.accept_changes(&mut steps);
+        let applied = approval.accept_changes_if(&mut steps, valid);
         drop(steps);
         Some(Executed { changes, applied })
     }

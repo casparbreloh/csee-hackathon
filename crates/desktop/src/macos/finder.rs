@@ -234,8 +234,12 @@ impl Adapter for Finder {
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool> {
+        self.apply_if(change, &mut || true)
+    }
+
+    fn apply_if(&mut self, change: &Change, current: &mut dyn FnMut() -> bool) -> Result<bool> {
         let selected = self.selected()?;
-        let moved = self.file.apply(change)?;
+        let moved = self.file.apply_if(change, current)?;
         if moved && selected {
             self.reveal();
         }

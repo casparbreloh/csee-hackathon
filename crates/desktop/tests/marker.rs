@@ -1,8 +1,37 @@
+use carry_agent::OfferExit;
 use carry_desktop::marker::{
-    COLOUR_KEY, CURSOR, Colour, Defaults, Placed, Rect, Spot, Steps, TIP, Tab, choose, colour,
-    place,
+    COLOUR_KEY, CURSOR, Colour, Defaults, Keys, Pick, Placed, Rect, Spot, Steps, TIP, Tab, choose,
+    colour, place,
 };
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap, time::Duration};
+
+#[test]
+fn an_expired_candidate_releases_tab_even_between_marker_ticks() {
+    let expired = Cell::new(false);
+    let mut keys = Keys::new(|| expired.get().then_some(OfferExit::TimedOut));
+    assert_eq!(keys.poll(Duration::ZERO), None);
+    expired.set(true);
+    assert!(!keys.intercept(Pick::Primary, Duration::from_millis(1)));
+    assert_eq!(keys.poll(Duration::from_millis(30)), Some(Pick::TimedOut));
+}
+
+#[test]
+fn a_superseded_marker_stops_waiting_for_a_key_and_passes_through_later_tabs() {
+    let mut keys = Keys::new(|| Some(OfferExit::Superseded));
+    assert_eq!(keys.poll(Duration::ZERO), Some(Pick::Interrupted));
+    assert!(!keys.intercept(Pick::Primary, Duration::from_secs(1)));
+}
+
+#[test]
+fn a_current_marker_intercepts_one_acceptance_and_keeps_the_demo_time_limit() {
+    let mut keys = Keys::new(|| None);
+    assert!(keys.intercept(Pick::Primary, Duration::from_secs(14)));
+    assert!(!keys.intercept(Pick::Primary, Duration::from_secs(14)));
+    assert_eq!(keys.poll(Duration::from_secs(15)), Some(Pick::Primary));
+    let mut keys = Keys::new(|| None);
+    assert!(!keys.intercept(Pick::All, Duration::from_secs(15)));
+    assert_eq!(keys.poll(Duration::from_secs(15)), Some(Pick::TimedOut));
+}
 
 #[derive(Default)]
 struct Memory(HashMap<String, String>);

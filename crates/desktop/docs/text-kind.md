@@ -10,7 +10,7 @@ Carry fills one or more labelled text fields in place. Before the user accepts, 
 | `Text<F>`: label matching, `current`, `apply`, `holds` | [`crates/agent/src/text.rs`](../../agent/src/text.rs) | any |
 | `Form` trait: `slots()` reads `{label, value, secure}`, `write(label, value)` sets one field | same file | any |
 | `Accessibility`: a `Form` over one app's window, plus `locate` | [`src/macos/text.rs`](../src/macos/text.rs) | macOS |
-| Ghost text panels | [`src/macos/ui/text.rs`](../src/macos/ui/text.rs) | macOS |
+| Ghost text panels | [`src/macos/ui/ghost.rs`](../src/macos/ui/ghost.rs) | macOS |
 | `--offer <scenario.json>`: model-free harness for any kind | [`src/macos/offer.rs`](../src/macos/offer.rs) | macOS |
 
 `Text<F>` holds all of the logic, so it is tested offline against an in-memory form in [`crates/agent/tests/text.rs`](../../agent/tests/text.rs), through the shared executor. The macOS form only reads and writes.

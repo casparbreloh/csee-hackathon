@@ -1,6 +1,7 @@
+pub mod json;
 mod responses;
 
-pub use responses::completed_openai_text;
+pub use responses::{Output, Response, respond};
 pub use rig_core::providers::openai::OpenAI;
 use rig_core::providers::openai::OpenAIConfig;
 use std::{env, error::Error, path::Path, process::Command};

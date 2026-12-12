@@ -105,6 +105,8 @@ Use the one-based `ordinal` to locate a fixture. The input’s supported targets
 
 `carry_agent::live` turns a workflow trigger from observation's `LiveSource` into a routine offer. A `RoutineTemplate` per workflow says how to build the `Routine` from the host's `Desk` reads, and the `Coordinator` owns the lifecycle: pending candidate, deadline, item switches, dedup, decision, fresh reads and Tab. See the [live loop guide](../desktop/docs/live-loop.md).
 
+A live decision tries exact matching first. Only a miss can use an enabled description matcher. Both attempts share one measurement. If the fresh read fails or changes before display, `Trace::superseded()` is true and the offer receives no acceptance score. A new item or an interruption while the marker is visible also ends the offer without scoring it.
+
 ## Learn from repetition
 
 `carry_agent::learn` turns the user's own repeated edits into routines, without a workflow file or a routine template. Two consistent examples on different items are enough. The third similar item gets an offer.
@@ -130,7 +132,7 @@ Use the one-based `ordinal` to locate a fixture. The input’s supported targets
   - When several rules fit but predict different values for the new item, the snapshot is marked incomplete, so the decision is Wait.
   - A new item that already holds the values stays quiet, because nothing would change.
   - Forms and files learn constants only. Their examples cannot be reread.
-- **Offer:** `Coordinator::record(edit)` stores an edit. `Coordinator::land(landing)` starts the same pending decision as a workflow trigger: `due`, `decide`, `settle` and `accept` run unchanged. That keeps the fresh reads before display and on Tab, the generation checks, the deadline and (item, session, revision) dedup, where the revision is a hash of the built routine. Learned routines never call a model. `Coordinator::evidence(trace_id)` names the last two example items, in process. `Coordinator::forget()` clears the history, for example when a new capture session starts.
+- **Offers.** `Coordinator::record(edit)` stores an edit. `Coordinator::land(landing)` follows the same [live lifecycle](../desktop/docs/live-loop.md#lifecycle) as workflow triggers. Call `present` after layout to check the foreground app, generation and deadline before display. Tab repeats these checks around a fresh read. Deduplication uses the item, session and a hash of the built routine. Learned routines never call a model. `Coordinator::evidence(trace_id)` names the last two example items in process. `Coordinator::forget()` clears the history, for example when a new capture session starts.
 - **Privacy:** the edit values stay in process. The trace exports the same kinds, counts and scores as any routine offer.
 
 ### From live capture
@@ -147,7 +149,7 @@ The host does not build `ObservedEdit`s or `Landing`s itself. It passes what [ch
   - A selected file gives `Place::Folder` of its parent.
   - A focused field lands only when a text shape is already learned for that app and the window is not the one already pending. Then one `desk.fields` read supplies `Place::Form(labels)`; secure fields are left out.
   - A presence on another item in the same app ends the learned offer that is pending, prepared, deciding or showing. A form offer read in one window can't write into the next.
-- **Carry's own writes are not examples.** After a Tab, `accept(offered, desk, now_ms, adapters)` leaves one mark per written cell, field or file move: app, target, before → after. A captured change that matches a mark within 60 s consumes it and returns `Own`. The same value on another item, a different value, or a match after 60 s is recorded as usual.
+- **Carry's own writes are not examples.** After a Tab, `accept(offered, desk, sync, adapters)` marks the app, target and before and after values for each written cell, field or file move. The first clock reading from `sync` starts the window. A captured change that matches a mark within 60 s consumes it and returns `Own`. The same value on another item, a different value, or a match after 60 s is recorded as usual.
 - **Sessions.** A change or presence from a new capture session calls `forget()` first. `forget()` also drops the marks.
 
 ## Langfuse

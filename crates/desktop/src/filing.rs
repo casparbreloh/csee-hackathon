@@ -242,8 +242,8 @@ impl Move {
         self.located(&self.destination, &self.source)
     }
 
-    fn rename(&self) -> Result<bool> {
-        if !self.ready()? {
+    fn rename(&self, current: &mut dyn FnMut() -> bool) -> Result<bool> {
+        if !self.ready()? || !current() {
             return Ok(false);
         }
         match renameat_with(
@@ -269,8 +269,12 @@ impl Adapter for Move {
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool> {
+        self.apply_if(change, &mut || true)
+    }
+
+    fn apply_if(&mut self, change: &Change, current: &mut dyn FnMut() -> bool) -> Result<bool> {
         self.bound(change)?;
-        self.rename()
+        self.rename(current)
     }
 
     fn holds(&mut self, change: &Change) -> Result<bool> {

@@ -18,6 +18,7 @@ use std::{
     hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
+    sync::{Arc, Weak},
 };
 
 const REMEMBERED: usize = 256;
@@ -242,7 +243,7 @@ impl RoutineTemplate {
             .any(|slot| matches!(slot, SlotTemplate::Text { .. }))
     }
 
-    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Vec<u8>, u64)> {
+    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Routine, u64)> {
         let History {
             app,
             table,
@@ -279,10 +280,8 @@ impl RoutineTemplate {
         let (Some(row), None) = (current.next(), current.next()) else {
             return None;
         };
-        let lookup = |row: &[String]| {
-            let header = header.to_vec();
-            let row = row.to_vec();
-            move |name: &str| position(&header, name).map_or_else(String::new, |at| text(&row, at))
+        let lookup = |row: &[String], name: &str| {
+            position(header, name).map_or_else(String::new, |at| text(row, at))
         };
         let examples = rows
             .iter()
@@ -299,7 +298,7 @@ impl RoutineTemplate {
                     "item": key,
                     "facts": map(other, &facts),
                     "values": map(other, &values),
-                    "changes": self.slots.iter().map(|slot| slot.example(table, &key, lookup(other))).collect::<Vec<_>>(),
+                    "changes": self.slots.iter().map(|slot| slot.example(table, &key, |name| lookup(other, name))).collect::<Vec<_>>(),
                 })
             })
             .collect::<Vec<_>>();
@@ -312,7 +311,7 @@ impl RoutineTemplate {
                     "item": item,
                     "handle": format!("slot-{index}"),
                     "app": slot.app(),
-                    "target": slot.current(table, item, lookup(row), desk)?,
+                    "target": slot.current(table, item, |name| lookup(row, name), desk)?,
                 }))
             })
             .collect::<Option<Vec<_>>>()?;
@@ -323,9 +322,7 @@ impl RoutineTemplate {
                 "facts": map(row, &facts), "values": map(row, &values), "slots": slots,
             },
         });
-        let bytes = serde_json::to_vec(&routine).ok()?;
-        Routine::from_json(&bytes).ok()?;
-        Some((bytes, revision(row)))
+        Some((serde_json::from_value(routine).ok()?, revision(row)))
     }
 }
 
@@ -357,7 +354,7 @@ impl Source {
         }
     }
 
-    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Vec<u8>, u64)> {
+    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Routine, u64)> {
         match self {
             Self::Workflow(template) => template.build(item, session, desk),
             Self::Learned(learned) => learned.build(item, session, desk),
@@ -365,7 +362,7 @@ impl Source {
     }
 
     fn fresh<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<Routine> {
-        Routine::from_json(&self.build(item, session, desk)?.0).ok()
+        Some(self.build(item, session, desk)?.0)
     }
 }
 
@@ -377,10 +374,28 @@ pub struct Evidence {
     pub evidence_event_ids: [String; 2],
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Identity {
     item: String,
     session: String,
+}
+
+impl Identity {
+    fn at(presence: &Presence) -> Option<Self> {
+        let item = match &presence.at {
+            Spot::Row { row_key, .. } => row_key.clone(),
+            Spot::Field { .. } => presence
+                .window
+                .as_ref()
+                .filter(|w| !w.trim().is_empty())?
+                .clone(),
+            Spot::File { name, .. } => learn::stem(name)?,
+        };
+        Some(Self {
+            item,
+            session: presence.session_id.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -406,33 +421,60 @@ struct Context {
     deadline_ms: u64,
 }
 
+impl Context {
+    fn retirement(&self, generation: u64, now_ms: u64) -> Option<OfferExit> {
+        if self.generation != generation {
+            Some(OfferExit::Superseded)
+        } else if now_ms > self.deadline_ms {
+            Some(OfferExit::TimedOut)
+        } else {
+            None
+        }
+    }
+
+    fn valid(&self, generation: u64, now_ms: u64) -> bool {
+        self.retirement(generation, now_ms).is_none()
+    }
+}
+
 enum Work {
-    Build(Vec<u8>),
+    Build(Routine),
     Prepared(Box<(Prepared, Trace)>),
 }
 
 pub struct Ready {
-    context: Context,
+    context: Arc<Context>,
     key: Key,
     work: Work,
 }
 
 pub struct Decided {
-    context: Context,
+    context: Arc<Context>,
     key: Key,
     prepared: Option<Prepared>,
     trace: Option<Trace>,
 }
 
 struct Warm {
-    context: Context,
+    context: Arc<Context>,
     key: Key,
     prepared: Prepared,
     trace: Trace,
 }
 
+pub struct Staged {
+    key: Key,
+    offered: Offered,
+}
+
+impl Staged {
+    pub fn changes(&self) -> &[Change] {
+        self.offered.changes()
+    }
+}
+
 pub struct Offered {
-    context: Context,
+    context: Arc<Context>,
     offer: RoutineOffer,
     trace: Trace,
 }
@@ -603,8 +645,7 @@ pub struct Coordinator {
     templates: Vec<RoutineTemplate>,
     pending: Option<Pending>,
     warm: Option<Warm>,
-    in_flight: Option<Identity>,
-    showing: Option<Identity>,
+    in_flight: Weak<Context>,
     generation: u64,
     decided: HashSet<Key>,
     order: VecDeque<Key>,
@@ -612,12 +653,11 @@ pub struct Coordinator {
     history: learn::History,
     session: Option<String>,
     echoes: Vec<Echo>,
-    subject: Option<(String, Identity)>,
 }
 
-fn revision(row: &[String]) -> u64 {
+pub(crate) fn revision(value: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
-    row.hash(&mut hasher);
+    value.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -718,18 +758,8 @@ impl Coordinator {
     pub fn arrive<D: Desk>(&mut self, presence: &Presence, desk: &mut D) -> bool {
         self.session(&presence.session_id);
         let app = presence.app.name.as_str();
-        let window = presence.window.as_deref().filter(|w| !w.trim().is_empty());
-        let item = match &presence.at {
-            Spot::Row { row_key, .. } => Some(row_key.clone()),
-            Spot::Field { .. } => window.map(str::to_owned),
-            Spot::File { name, .. } => learn::stem(name),
-        };
-        let Some(item) = item else {
+        let Some(identity) = Identity::at(presence) else {
             return false;
-        };
-        let identity = Identity {
-            item: item.clone(),
-            session: presence.session_id.clone(),
         };
         self.leave(app, &identity);
         let place = match &presence.at {
@@ -757,35 +787,32 @@ impl Coordinator {
         self.land(Landing {
             app: app.to_owned(),
             place,
-            item: ItemKey::new(item),
+            item: ItemKey::new(identity.item),
             session_id: presence.session_id.clone(),
             at_ms: presence.at_ms,
             expires_at_ms: presence.at_ms.saturating_add(LANDING_MS),
         })
     }
 
-    fn leave(&mut self, app: &str, here: &Identity) {
-        let Some((subject_app, subject)) = self.subject.take() else {
-            return;
-        };
-        if subject_app != app || subject == *here {
-            self.subject = Some((subject_app, subject));
-            return;
+    pub fn check_presence(&mut self, presence: &Presence) {
+        if let Some(identity) = Identity::at(presence) {
+            self.leave(&presence.app.name, &identity);
         }
-        let current = self.in_flight.as_ref() == Some(&subject)
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.identity == subject)
-            || self
-                .warm
-                .as_ref()
-                .is_some_and(|warm| warm.context.identity == subject);
-        if current {
+    }
+
+    fn leave(&mut self, app: &str, here: &Identity) {
+        let left = |source: &Source, identity: &Identity| {
+            matches!(source, Source::Learned(_)) && source.anchor() == app && identity != here
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| left(&p.source, &p.identity))
+            || self.in_flight.upgrade().is_some_and(|context| {
+                context.generation == self.generation && left(&context.source, &context.identity)
+            })
+        {
             self.interrupt();
-        } else if self.showing.as_ref() == Some(&subject) {
-            self.showing = None;
-            self.generation += 1;
         }
     }
 
@@ -815,7 +842,6 @@ impl Coordinator {
         if self.keeps(&identity, landing.at_ms) {
             return true;
         }
-        self.subject = Some((landing.app.clone(), identity.clone()));
         let evidence = Evidence {
             workflow_id: LEARNED.to_owned(),
             session_id: landing.session_id,
@@ -833,20 +859,17 @@ impl Coordinator {
     }
 
     fn keeps(&self, identity: &Identity, at_ms: u64) -> bool {
-        self.in_flight.as_ref() == Some(identity)
-            || self.showing.as_ref() == Some(identity)
-            || self.pending.as_ref().is_some_and(|pending| {
-                pending.identity == *identity && pending.deadline_ms >= at_ms
-            })
-            || self.warm.as_ref().is_some_and(|warm| {
-                warm.context.identity == *identity && warm.context.deadline_ms >= at_ms
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.identity == *identity && pending.deadline_ms >= at_ms)
+            || self.in_flight.upgrade().is_some_and(|context| {
+                context.identity == *identity && context.valid(self.generation, at_ms)
             })
     }
 
     fn start(&mut self, pending: Pending) {
         self.generation += 1;
         self.warm = None;
-        self.showing = None;
         self.pending = Some(pending);
     }
 
@@ -864,9 +887,6 @@ impl Coordinator {
     pub fn interrupt(&mut self) {
         self.pending = None;
         self.warm = None;
-        self.in_flight = None;
-        self.showing = None;
-        self.subject = None;
         self.generation += 1;
     }
 
@@ -879,7 +899,7 @@ impl Coordinator {
 
     pub fn due<D: Desk>(&mut self, desk: &mut D, now_ms: u64) -> Option<Ready> {
         if let Some(warm) = &self.warm {
-            if now_ms > warm.context.deadline_ms || warm.context.generation != self.generation {
+            if !warm.context.valid(self.generation, now_ms) {
                 self.warm = None;
             } else if !desk.frontmost(warm.context.source.anchor()) {
                 return None;
@@ -890,7 +910,6 @@ impl Coordinator {
                     prepared,
                     trace,
                 } = self.warm.take()?;
-                self.in_flight = Some(context.identity.clone());
                 return Some(Ready {
                     context,
                     key,
@@ -911,7 +930,7 @@ impl Coordinator {
             pending.tried = true;
         }
         let Identity { item, session, .. } = &pending.identity;
-        let (routine, revision) = pending.source.build(item, session, desk)?;
+        let (routine, revision) = source.build(item, session, desk)?;
         let key = Key {
             item: item.clone(),
             session: session.clone(),
@@ -921,15 +940,16 @@ impl Coordinator {
         if self.decided.contains(&key) {
             return None;
         }
-        self.in_flight = Some(pending.identity.clone());
+        let context = Arc::new(Context {
+            generation: self.generation,
+            source: pending.source,
+            identity: pending.identity,
+            evidence: pending.evidence,
+            deadline_ms: pending.deadline_ms,
+        });
+        self.in_flight = Arc::downgrade(&context);
         Some(Ready {
-            context: Context {
-                generation: self.generation,
-                source: pending.source,
-                identity: pending.identity,
-                evidence: pending.evidence,
-                deadline_ms: pending.deadline_ms,
-            },
+            context,
             key,
             work: Work::Build(routine),
         })
@@ -937,45 +957,22 @@ impl Coordinator {
 
     pub async fn decide(ready: Ready, model: Option<Matcher<'_>>) -> Decided {
         let Ready { context, key, work } = ready;
-        let routine = match work {
+        let (result, trace) = match work {
             Work::Prepared(warm) => {
                 let (prepared, trace) = *warm;
-                return Decided {
-                    context,
-                    key,
-                    prepared: Some(prepared),
-                    trace: Some(trace),
-                };
+                (Ok(Some(prepared)), trace)
             }
-            Work::Build(routine) => routine,
+            Work::Build(routine) => {
+                let fallback = model
+                    .filter(|m| context.source.model() && matches!(m, Matcher::Description { .. }));
+                Trace::prepare_with_fallback(Matcher::Identity, fallback, routine).await
+            }
         };
-        let attempts = [
-            Some(Matcher::Identity),
-            model.filter(|_| context.source.model()),
-        ];
-        let mut outcome = (None, None);
-        for matcher in attempts.into_iter().flatten() {
-            let Ok(parsed) = Routine::from_json(&routine) else {
-                break;
-            };
-            let (result, trace) = Trace::prepare_routine(matcher, parsed).await;
-            match result {
-                Ok(Some(prepared)) => {
-                    outcome = (Some(prepared), Some(trace));
-                    break;
-                }
-                Ok(None) => outcome = (None, Some(trace)),
-                Err(_) => {
-                    outcome = (None, None);
-                    break;
-                }
-            }
-        }
         Decided {
             context,
             key,
-            prepared: outcome.0,
-            trace: outcome.1,
+            trace: result.is_ok().then_some(trace),
+            prepared: result.ok().flatten(),
         }
     }
 
@@ -994,17 +991,15 @@ impl Coordinator {
         &mut self,
         decided: Decided,
         desk: &mut D,
-        now_ms: u64,
-    ) -> Option<Offered> {
+        mut sync: impl FnMut(&mut Self) -> u64,
+    ) -> Option<Staged> {
         let Decided {
             context,
             key,
             prepared,
             trace,
         } = decided;
-        if self.in_flight.as_ref() == Some(&context.identity) {
-            self.in_flight = None;
-        }
+        let now_ms = sync(self);
         let mut trace = trace?;
         let Some(prepared) = prepared else {
             if context.generation == self.generation {
@@ -1012,7 +1007,7 @@ impl Coordinator {
             }
             return None;
         };
-        if context.generation != self.generation || now_ms > context.deadline_ms {
+        if !context.valid(self.generation, now_ms) {
             return None;
         }
         let anchor = context.source.anchor();
@@ -1026,11 +1021,13 @@ impl Coordinator {
             return None;
         }
         let Identity { item, session, .. } = &context.identity;
-        let Some(current) = context.source.fresh(item, session, desk) else {
-            self.remember(key);
+        let current = context.source.fresh(item, session, desk);
+        let lost_focus = current.is_some() && !desk.frontmost(anchor);
+        let now_ms = sync(self);
+        if !context.valid(self.generation, now_ms) {
             return None;
-        };
-        if !desk.frontmost(anchor) {
+        }
+        if lost_focus {
             self.warm = Some(Warm {
                 context,
                 key,
@@ -1039,58 +1036,94 @@ impl Coordinator {
             });
             return None;
         }
-        let Some(offer) = trace.confirm(prepared, current) else {
-            self.remember(key);
-            return None;
-        };
-        self.remember(key);
-        self.showing = Some(context.identity.clone());
-        self.links
-            .push_back((trace.id().to_owned(), context.evidence.clone()));
-        if self.links.len() > REMEMBERED {
-            self.links.pop_front();
-        }
-        Some(Offered {
-            context,
-            offer,
-            trace,
+        let offer = trace.confirm(prepared, current)?;
+        Some(Staged {
+            key,
+            offered: Offered {
+                context,
+                offer,
+                trace,
+            },
         })
     }
 
-    pub fn end(&mut self, offered: Offered, exit: OfferExit) -> Trace {
-        self.close(&offered);
-        offered.end(exit)
+    fn current(
+        &mut self,
+        context: &Context,
+        desk: &mut impl Desk,
+        sync: impl FnOnce(&mut Self) -> u64,
+    ) -> Option<u64> {
+        let focused = desk.frontmost(context.source.anchor());
+        let now_ms = sync(self);
+        (focused && context.valid(self.generation, now_ms)).then_some(now_ms)
     }
 
-    fn close(&mut self, offered: &Offered) {
-        if self.showing.as_ref() == Some(&offered.context.identity) {
-            self.showing = None;
+    pub fn present(
+        &mut self,
+        staged: Staged,
+        desk: &mut impl Desk,
+        sync: impl FnOnce(&mut Self) -> u64,
+    ) -> Option<Offered> {
+        let Staged { key, offered } = staged;
+        self.current(&offered.context, desk, sync)?;
+        self.remember(key);
+        self.links.push_back((
+            offered.trace_id().to_owned(),
+            offered.context.evidence.clone(),
+        ));
+        if self.links.len() > REMEMBERED {
+            self.links.pop_front();
         }
+        Some(offered)
+    }
+
+    pub fn retirement(
+        &mut self,
+        offered: &Offered,
+        sync: impl FnOnce(&mut Self) -> u64,
+    ) -> Option<OfferExit> {
+        let now_ms = sync(self);
+        offered.context.retirement(self.generation, now_ms)
+    }
+
+    pub fn end(&mut self, offered: Offered, exit: OfferExit) -> Trace {
+        if self.in_flight.ptr_eq(&Arc::downgrade(&offered.context)) {
+            self.in_flight = Weak::new();
+        }
+        offered.end(exit)
     }
 
     pub fn accept<'s, D: Desk, E: 's>(
         &mut self,
         offered: Offered,
         desk: &mut D,
-        now_ms: u64,
+        mut sync: impl FnMut(&mut Self) -> u64,
         adapter: impl FnMut(&Change) -> Result<Box<dyn crate::Adapter<Error = E> + 's>, E>,
     ) -> (Result<Executed<E>, Declined>, Trace) {
-        self.close(&offered);
         let Offered {
             context,
             offer,
             trace,
         } = offered;
-        if context.generation != self.generation {
+        let Some(now_ms) = self.current(&context, desk, &mut sync) else {
+            offer.end(OfferExit::ContextChanged);
+            return (Err(Declined::Changed), trace);
+        };
+        let Identity { item, session, .. } = &context.identity;
+        let current = context.source.fresh(item, session, desk);
+        if self.current(&context, desk, &mut sync).is_none() {
             offer.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
         }
-        let Identity { item, session, .. } = &context.identity;
-        let Some(current) = context.source.fresh(item, session, desk) else {
+        let Some(current) = current else {
             offer.end(OfferExit::RefreshError);
             return (Err(Declined::Unread), trace);
         };
-        let result = offer.accept(&current, adapter).ok_or(Declined::Changed);
+        let result = offer
+            .accept_if(&current, adapter, &mut || {
+                self.current(&context, desk, &mut sync).is_some()
+            })
+            .ok_or(Declined::Changed);
         if let Ok(done) = &result {
             self.written(done, now_ms);
         }

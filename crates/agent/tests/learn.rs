@@ -1,3 +1,7 @@
+#[path = "support/adapter.rs"]
+mod adapter;
+
+use adapter::Spoken;
 use axum::{Json, Router, http::StatusCode, routing::post};
 use carry_agent::{
     Adapter, Applied, Cell, Change, Executed, Field, Langfuse, Matcher, OfferExit, Outcome, Target,
@@ -253,27 +257,6 @@ impl Adapter for Folders {
     }
 }
 
-struct Spoken<A>(A);
-
-impl<A: Adapter> Adapter for Spoken<A>
-where
-    A::Error: ToString,
-{
-    type Error = String;
-
-    fn current(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.current(change).map_err(|e| e.to_string())
-    }
-
-    fn apply(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.apply(change).map_err(|e| e.to_string())
-    }
-
-    fn holds(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.holds(change).map_err(|e| e.to_string())
-    }
-}
-
 type Made = Result<Box<dyn Adapter<Error = String>>, String>;
 
 fn adapters(bench: &Shared) -> impl FnMut(&Change) -> Made + use<> {
@@ -383,7 +366,8 @@ async fn offered(
 ) -> Option<Offered> {
     let ready = coordinator.due(bench, now_ms)?;
     let decided = Coordinator::decide(ready, None).await;
-    coordinator.settle(decided, bench, now_ms)
+    let staged = coordinator.settle(decided, bench, |_| now_ms)?;
+    coordinator.present(staged, bench, |_| now_ms)
 }
 
 async fn decided_quietly(coordinator: &mut Coordinator, bench: &mut Shared, now_ms: u64) {
@@ -391,7 +375,7 @@ async fn decided_quietly(coordinator: &mut Coordinator, bench: &mut Shared, now_
         .due(bench, now_ms)
         .expect("the routine is built and decided");
     let decided = Coordinator::decide(ready, None).await;
-    assert!(coordinator.settle(decided, bench, now_ms).is_none());
+    assert!(coordinator.settle(decided, bench, |_| now_ms).is_none());
     assert!(
         coordinator.due(bench, now_ms + 100).is_none(),
         "a quiet decision is remembered"
@@ -404,7 +388,7 @@ fn tab(
     bench: &mut Shared,
 ) -> (Result<Executed<String>, Declined>, Trace) {
     let made = adapters(bench);
-    coordinator.accept(offer, bench, 0, made)
+    coordinator.accept(offer, bench, |_| 3_200, made)
 }
 
 #[tokio::test]
@@ -588,6 +572,32 @@ async fn an_item_the_user_already_filled_stays_quiet() {
     assert!(coordinator.land(on_row("R-3", 3_000)));
     decided_quietly(&mut coordinator, &mut bench, 3_100).await;
     assert!(bench.log().is_empty());
+}
+
+#[tokio::test]
+async fn expiry_during_the_last_read_blocks_both_learned_cells() {
+    let mut bench = bench();
+    bench.front(LEDGER);
+    let mut coordinator = learned_rows([triage(1_000, "R-1", "B2"), triage(2_000, "R-2", "B5")]);
+    let landing = on_row("R-3", 3_000);
+    let deadline = landing.expires_at_ms;
+    assert!(coordinator.land(landing));
+    let offer = offered(&mut coordinator, &mut bench, 3_100).await.unwrap();
+    let clock = bench.clone();
+    let last_read = clock.reads() + 3;
+    let (done, _) = coordinator.accept(
+        offer,
+        &mut bench,
+        |_| deadline + u64::from(clock.reads() >= last_read),
+        adapters(&clock),
+    );
+    assert!(bench.log().is_empty());
+    assert_eq!(bench.cell("R-3", "Status"), "New");
+    assert_eq!(bench.cell("R-3", "Shelf"), "");
+    assert_eq!(
+        done.unwrap().applied,
+        [Applied::Outcome(Outcome::ContextChanged)]
+    );
 }
 
 #[tokio::test]

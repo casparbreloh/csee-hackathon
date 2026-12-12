@@ -1,6 +1,42 @@
-use rig_core::completion::{CompletionResponse, message::StopReason};
+use crate::OpenAI;
+use rig_core::completion::{CompletionRequest, CompletionResponse, message::StopReason};
 
-pub fn completed_openai_text(reply: &CompletionResponse) -> Option<String> {
+pub enum Output {
+    Structured(schemars::Schema),
+    Text { max_tokens: u64 },
+}
+
+pub struct Response {
+    pub text: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+pub async fn respond(
+    client: &OpenAI,
+    model: &str,
+    instructions: &str,
+    input: String,
+    output: Output,
+) -> Result<Response, Option<http::StatusCode>> {
+    let request = CompletionRequest::new(input).preamble(instructions);
+    let request = match output {
+        Output::Structured(schema) => request.output_schema(schema),
+        Output::Text { max_tokens } => request.max_tokens(max_tokens),
+    };
+    let reply = client
+        .completion(model)
+        .call(request)
+        .await
+        .map_err(|error| error.provider_response_status())?;
+    Ok(Response {
+        text: completed_openai_text(&reply),
+        input_tokens: reply.usage.input_tokens,
+        output_tokens: reply.usage.output_tokens,
+    })
+}
+
+fn completed_openai_text(reply: &CompletionResponse) -> Option<String> {
     (reply.stop() == StopReason::Stop && completed_answer(&reply.raw)).then(|| reply.text())
 }
 
