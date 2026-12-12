@@ -191,6 +191,12 @@ impl Workflow {
             .any(|gate| matches!(gate.check, GateCheck::Decide { .. }))
     }
 
+    pub(crate) fn wait_signals(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.bind_signal.as_str())
+            .chain(self.gates.iter().map(|gate| gate.signal.as_str()))
+            .chain(std::iter::once(self.match_signal.as_str()))
+    }
+
     pub(crate) fn require_signals(&self, bind: &str, matching: &str) -> io::Result<()> {
         if self.bind_signal != bind || self.match_signal != matching || !self.gates.is_empty() {
             return Err(invalid(format!(
