@@ -203,8 +203,8 @@ name = "carry-agent"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "carry-model",
  "carry-observation",
- "dotenvy",
  "icu_normalizer",
  "icu_properties",
  "reqwest",
@@ -239,12 +239,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "carry-model"
+version = "0.1.0"
+dependencies = [
+ "dotenvy",
+ "rig-core",
+ "serde_json",
+]
+
+[[package]]
 name = "carry-observation"
 version = "0.1.0"
 dependencies = [
  "async-stream",
  "axum",
+ "carry-model",
  "http-body-util",
+ "rig-core",
+ "rig-http",
  "serde",
  "serde_json",
  "tempfile",

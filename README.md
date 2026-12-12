@@ -4,9 +4,21 @@ A native macOS assistant for CSEE × OpenAI, designed to recognize recurring tas
 
 [Vision and architecture](VISION.md) · [Contributor guide](AGENTS.md) · [Live observation inspector](crates/observation/docs/inspector.md)
 
+## Shared model settings
+
+For live model calls, copy [.env.example](.env.example) to the main checkout’s ignored `.env`. Linked Git worktrees use that same file. To override the connection in your shell, export `OPENAI_API_KEY` and, for a custom endpoint, `OPENAI_BASE_URL` together. Carry never mixes a key from one source with an endpoint from another.
+
+| Variable | Purpose / default |
+| --- | --- |
+| `OPENAI_API_KEY` | Required for live model calls. No default. |
+| `OPENAI_BASE_URL` | Optional custom API endpoint. Defaults to the OpenAI API. |
+| `CARRY_MODEL` | Model ID. Defaults to `gpt-6-luna`. The shell value takes precedence. |
+
+Offline workflows do not read credentials or call a model. See [observation decision replay](crates/observation/docs/decision-step.md) for the opt-in workflow command.
+
 ## Try Carry on macOS
 
-`--numbers` and `--both` run without an OpenAI key. For Finder alone, set `OPENAI_API_KEY` in your shell or in the main checkout’s ignored `.env`. Carry reads that key from linked Git worktrees too. The shell takes precedence. Set `CARRY_MODEL` in your shell to override `gpt-6-luna`. A custom `OPENAI_BASE_URL` requires an explicit shell key.
+`--numbers` and `--both` run without an OpenAI key. The standalone Finder demo uses the [shared model settings](#shared-model-settings).
 
 Use a dedicated Mac desktop session for interactive tests. Grant Accessibility to the app launching Carry. The [agent evaluation](crates/agent/README.md) runs without focusing apps or sending input.
 

@@ -3,16 +3,14 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
+use carry_model::completed_openai_text;
 use carry_observation::Activity;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::{
     CodePointMapData, CodePointSetData,
     props::{DefaultIgnorableCodePoint, GeneralCategory, JoinControl, VariationSelector},
 };
-use rig_core::{
-    completion::{CompletionRequest, message::StopReason},
-    providers::openai::OpenAI,
-};
+use rig_core::{completion::CompletionRequest, providers::openai::OpenAI};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -221,34 +219,6 @@ impl From<serde_json::Error> for DecisionError {
     }
 }
 
-fn completed_answer(raw: &serde_json::Value) -> bool {
-    let Some((message, prior)) = raw["output"]
-        .as_array()
-        .and_then(|items| items.split_last())
-    else {
-        return false;
-    };
-    raw["status"] == "completed"
-        && raw["error"].is_null()
-        && raw["incomplete_details"].is_null()
-        && prior.iter().all(|item| {
-            item["type"] == "reasoning"
-                && (item["status"].is_null() || item["status"] == "completed")
-        })
-        && message["type"] == "message"
-        && message["role"] == "assistant"
-        && message["status"] == "completed"
-        && (message["phase"].is_null() || message["phase"] == "final_answer")
-        && message["content"].as_array().is_some_and(|parts| {
-            !parts.is_empty()
-                && parts.iter().all(|part| {
-                    part["type"] == "output_text"
-                        && part["text"].is_string()
-                        && part["refusal"].is_null()
-                })
-        })
-}
-
 pub(crate) async fn complete<T: DeserializeOwned + JsonSchema>(
     client: &OpenAI,
     model: &str,
@@ -272,10 +242,7 @@ pub(crate) async fn complete<T: DeserializeOwned + JsonSchema>(
         .map_err(|error| DecisionError::Model(error.provider_response_status()))?;
     usage.input = reply.usage.input_tokens;
     usage.output = reply.usage.output_tokens;
-    if reply.stop() != StopReason::Stop || !completed_answer(&reply.raw) {
-        return Err(DecisionError::Incomplete);
-    }
-    let text = reply.text();
+    let text = completed_openai_text(&reply).ok_or(DecisionError::Incomplete)?;
     let mut json = serde_json::Deserializer::from_str(&text);
     let answer = crate::plan::object(&mut json)?;
     json.end()?;

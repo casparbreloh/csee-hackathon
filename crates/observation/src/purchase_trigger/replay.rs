@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     capture::Observation,
-    event_workflow::{Workflow, WorkflowEngine},
+    decision_step::OpenAiDecisionProvider,
+    event_workflow::{DecisionMode, Workflow, WorkflowEngine},
     request_profiles::RequestProfiles,
 };
 
@@ -38,16 +39,50 @@ pub fn run(
                 .map_err(|error| invalid_workflow(path, error))?;
             replay_observations(trigger, input, output)
         }
-        [mode, flag, path] if mode == "--signals" && flag == "--workflow" => {
-            let mut engine = WorkflowEngine::new(load_workflow(Path::new(path))?);
-            replay(input, output, |_, line| {
-                Ok(engine.ingest(&serde_json::from_str(line)?)?)
-            })
+        [mode, flag, path, options @ ..] if mode == "--signals" && flag == "--workflow" => {
+            let workflow = load_workflow(Path::new(path))?;
+            let decisions = decision_mode(options, &workflow)?;
+            let engine = WorkflowEngine::new(workflow).with_decisions(decisions);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(replay_signals(engine, input, output))
         }
-        _ => Err(
-            "usage: purchase_trigger [[--signals] --workflow <path.json>] < input.ndjson".into(),
-        ),
+        _ => Err(USAGE.into()),
     }
+}
+
+const USAGE: &str = "usage: purchase_trigger [--workflow <path.json> | --signals --workflow <path.json> [--decision-record <path.json> | --live-decisions]] < input.ndjson";
+
+fn decision_mode(
+    options: &[OsString],
+    workflow: &Workflow,
+) -> Result<DecisionMode, Box<dyn Error>> {
+    match options {
+        [] => Ok(DecisionMode::Disabled),
+        [flag, path] if flag == "--decision-record" && workflow.has_decisions() => {
+            let record = serde_json::from_reader(fs::File::open(path)?)?;
+            Ok(DecisionMode::Recorded(record))
+        }
+        [flag] if flag == "--live-decisions" && workflow.has_decisions() => Ok(DecisionMode::Live(
+            Box::new(OpenAiDecisionProvider::from_env()?),
+        )),
+        _ => Err(USAGE.into()),
+    }
+}
+
+async fn replay_signals(
+    mut engine: WorkflowEngine,
+    input: impl BufRead,
+    mut output: impl Write,
+) -> Result<(), Box<dyn Error>> {
+    for line in input.lines() {
+        let frame = serde_json::from_str(&line?)?;
+        if let Some(candidate) = engine.ingest(&frame).await? {
+            write_decision(&mut output, &candidate)?;
+        }
+    }
+    Ok(())
 }
 
 fn replay_observations(
@@ -89,11 +124,19 @@ fn replay<O: Serialize>(
 ) -> Result<(), Box<dyn Error>> {
     for (index, line) in input.lines().enumerate() {
         if let Some(decision) = ingest(index, &line?)? {
-            serde_json::to_writer(&mut output, &decision)?;
-            output.write_all(b"\n")?;
-            output.flush()?;
+            write_decision(&mut output, &decision)?;
         }
     }
+    Ok(())
+}
+
+fn write_decision(
+    output: &mut impl Write,
+    decision: &impl Serialize,
+) -> Result<(), Box<dyn Error>> {
+    serde_json::to_writer(&mut *output, decision)?;
+    output.write_all(b"\n")?;
+    output.flush()?;
     Ok(())
 }
 
