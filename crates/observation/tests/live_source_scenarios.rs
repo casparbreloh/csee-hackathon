@@ -10,6 +10,8 @@ use carry_observation::{
 
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAIL_NUMBERS: &str = include_str!("../workflows/mail-numbers.json");
+const INTERLEAVED: &str = include_str!("../workflows/mail-numbers-interleaved.json");
+const INTERLEAVED_ID: &str = "mail-to-numbers-interleaved";
 const NUMBERS_FINDER: &str = include_str!("../workflows/numbers-finder.json");
 const AMBIGUOUS: &str = include_str!("../workflows/ambiguous-archive.json");
 const STAGED: &str = include_str!("../workflows/staged-archive.json");
@@ -196,9 +198,11 @@ impl Run {
         let trigger = self
             .triggers
             .iter()
-            .find(|trigger| trigger.candidate.workflow_id == workflow)
-            .unwrap();
-        assert_eq!(format!("{}:{}", trigger.session_id, trigger.cursor), cursor);
+            .find(|trigger| {
+                trigger.candidate.workflow_id == workflow
+                    && format!("{}:{}", trigger.session_id, trigger.cursor) == cursor
+            })
+            .unwrap_or_else(|| panic!("missing {workflow} trigger at {cursor}"));
         let facts: Vec<_> = trigger
             .facts
             .iter()
@@ -214,6 +218,35 @@ impl Run {
             })
             .collect();
         assert_eq!(facts, expected);
+    }
+
+    #[track_caller]
+    fn should_detect_mail_matches(&self, workflow: &str, expected: &[(&str, &str, &str)]) {
+        let actual: Vec<_> = self
+            .triggers
+            .iter()
+            .map(|trigger| {
+                let candidate = &trigger.candidate;
+                assert_eq!(candidate.workflow_id, workflow);
+                let [mail, numbers] = candidate.evidence_event_ids.each_ref();
+                (
+                    candidate.request_id.as_str(),
+                    mail.as_str(),
+                    numbers.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected);
+        for (request, mail, numbers) in expected {
+            self.should_carry_facts(
+                workflow,
+                numbers,
+                &[
+                    ("mail.request_id", request, mail),
+                    ("numbers.request_id", request, numbers),
+                ],
+            );
+        }
     }
 
     #[track_caller]
@@ -375,6 +408,84 @@ fn switching_items_mid_run_carries_only_the_new_items_facts() {
             ("finder.request_id", "P-104", &finder),
         ],
     );
+}
+
+#[test]
+fn interleaved_mail_requests_match_only_their_own_numbers_rows() {
+    let mut desk = Desk::start();
+    desk.open_mail("Carry Purchase Request P-104");
+    let first_mail = desk.last_event();
+    desk.open_mail("Carry Purchase Request P-105");
+    let second_mail = desk.last_event();
+    Run::observations(config(&[INTERLEAVED]), desk.ndjson()).should_stay_quiet();
+
+    desk.select_in_numbers("P-104");
+    let first_row = desk.last_event();
+    Run::observations(config(&[INTERLEAVED]), desk.ndjson())
+        .should_detect_mail_matches(INTERLEAVED_ID, &[("P-104", &first_mail, &first_row)]);
+
+    desk.select_in_numbers("P-105");
+    let second_row = desk.last_event();
+    Run::observations(config(&[MAIL_NUMBERS]), desk.ndjson())
+        .should_detect_mail_matches("mail-to-numbers", &[("P-105", &second_mail, &second_row)]);
+    Run::observations(config(&[INTERLEAVED]), desk.ndjson()).should_detect_mail_matches(
+        INTERLEAVED_ID,
+        &[
+            ("P-104", &first_mail, &first_row),
+            ("P-105", &second_mail, &second_row),
+        ],
+    );
+}
+
+#[test]
+fn a_numbers_row_without_mail_evidence_does_not_match_another_request() {
+    let mut desk = Desk::start();
+    desk.open_mail("Carry Purchase Request P-105");
+    let mail = desk.last_event();
+
+    desk.select_in_numbers("P-104");
+    Run::observations(config(&[INTERLEAVED]), desk.ndjson()).should_stay_quiet();
+
+    desk.select_in_numbers("P-105");
+    let row = desk.last_event();
+    Run::observations(config(&[INTERLEAVED]), desk.ndjson())
+        .should_detect_mail_matches(INTERLEAVED_ID, &[("P-105", &mail, &row)]);
+}
+
+#[test]
+fn expiring_one_mail_request_preserves_the_other_requests_original_deadline() {
+    let mut desk = Desk::start();
+    desk.open_mail("Carry Purchase Request P-104");
+    desk.wait(500);
+    desk.open_mail("Carry Purchase Request P-105");
+    let mail = desk.last_event();
+    desk.wait(29_500);
+
+    desk.select_in_numbers("P-104");
+    Run::observations(config(&[INTERLEAVED]), desk.ndjson()).should_stay_quiet();
+
+    desk.select_in_numbers("P-105");
+    let row = desk.last_event();
+    desk.select_in_numbers("P-105");
+    Run::observations(config(&[INTERLEAVED]), desk.ndjson())
+        .should_detect_mail_matches(INTERLEAVED_ID, &[("P-105", &mail, &row)]);
+
+    desk.wait(500);
+    desk.select_in_numbers("P-105");
+    Run::observations(config(&[INTERLEAVED]), desk.ndjson()).should_stay_quiet();
+}
+
+#[test]
+fn an_unrelated_app_clears_all_pending_interleaved_requests() {
+    let mut desk = Desk::start();
+    desk.open_mail("Carry Purchase Request P-104");
+    desk.open_mail("Carry Purchase Request P-105");
+
+    desk.switch_to("Notes");
+    desk.select_in_numbers("P-104");
+    desk.select_in_numbers("P-105");
+
+    Run::observations(config(&[INTERLEAVED]), desk.ndjson()).should_stay_quiet();
 }
 
 #[test]
