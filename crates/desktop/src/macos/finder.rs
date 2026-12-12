@@ -4,46 +4,18 @@ use agent_desktop_core::{
 };
 use agent_desktop_macos::MacOSAdapter;
 use carry_agent::{Change, Context, PurchaseDesk, Request};
+use carry_desktop::filing::{CONTENT, FILE, PurchaseFile};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSPoint, NSURL};
-use rustix::fs::{RenameFlags, renameat_with};
 use std::{
     error::Error,
-    fs::{self, File},
-    io::{ErrorKind, Write},
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
 
-const FILE: &str = "P-104.txt";
-const CONTENT: &str = "Purchase request P-104\n\nNorthstar Print is a new vendor.";
-
-fn same_file(path: &Path, original: &File) -> Result<bool> {
-    let expected = original.metadata()?;
-    Ok(path
-        .symlink_metadata()
-        .is_ok_and(|entry| entry.dev() == expected.dev() && entry.ino() == expected.ino()))
-}
-
-struct Folder {
-    path: PathBuf,
-    dir: File,
-}
-
-impl Folder {
-    fn create(path: PathBuf) -> Result<Self> {
-        fs::create_dir(&path)?;
-        let dir = File::open(&path)?;
-        Ok(Self { path, dir })
-    }
-}
-
 pub(super) struct Finder {
-    intake: Folder,
-    destination: Folder,
-    file: File,
+    file: PurchaseFile,
     selected: bool,
 }
 
@@ -57,44 +29,27 @@ impl Finder {
     }
 
     fn create(selected: bool) -> Result<Self> {
-        let root = tempfile::Builder::new().prefix("Carry-").tempdir()?.keep();
-        let session = root.file_name().unwrap().to_string_lossy();
-        let intake = root.join(format!("Intake · {session}"));
-        let destination = root.join(format!("Vendor review · {session}"));
-        let finder = Self::prepare(intake, destination, selected)?;
-        let intake = &finder.intake.path;
+        let root = tempfile::Builder::new().prefix("Carry-").tempdir()?;
+        let session = root.path().file_name().unwrap().to_string_lossy();
+        let file = PurchaseFile::create(
+            root.path().join(format!("Intake · {session}")),
+            root.path().join(format!("Vendor review · {session}")),
+        )?;
+        let intake = file.intake();
+        if !NSWorkspace::sharedWorkspace().openURL(&NSURL::from_directory_path(intake).unwrap()) {
+            return Err("Could not open the demo folder in Finder".into());
+        }
+        let _ = root.keep();
         if selected {
             println!("Select {FILE} in {}", intake.display());
         } else {
             println!("Carry will move {FILE} from {}", intake.display());
         }
-        if !NSWorkspace::sharedWorkspace().openURL(&NSURL::from_directory_path(intake).unwrap()) {
-            return Err("Could not open the demo folder in Finder".into());
-        }
-        Ok(finder)
+        Ok(Self { file, selected })
     }
 
-    pub(super) fn prepare(intake: PathBuf, destination: PathBuf, selected: bool) -> Result<Self> {
-        let intake = Folder::create(intake)?;
-        let destination = Folder::create(destination)?;
-        let mut file = File::create_new(intake.path.join(FILE))?;
-        file.write_all(CONTENT.as_bytes())?;
-        Ok(Self {
-            intake,
-            destination,
-            file,
-            selected,
-        })
-    }
-
-    fn located_in(&self, here: &Folder, empty: &Folder) -> Result<bool> {
-        let path = here.path.join(FILE);
-        Ok(same_file(&here.path, &here.dir)?
-            && same_file(&empty.path, &empty.dir)?
-            && fs::symlink_metadata(empty.path.join(FILE))
-                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
-            && same_file(&path, &self.file)?
-            && fs::read(path)? == CONTENT.as_bytes())
+    fn active(&self) -> Result<bool> {
+        Ok(!self.selected || Self::selected_in(self.file.intake())?.is_some())
     }
 
     fn selected_in(folder: &Path) -> Result<Option<Rect>> {
@@ -119,10 +74,10 @@ impl Demo for Finder {
     const APP: &'static str = "com.apple.finder";
 
     fn observe(&self) -> Result<Option<(NSPoint, Context)>> {
-        let Some(window) = Self::selected_in(&self.intake.path)? else {
+        let Some(window) = Self::selected_in(self.file.intake())? else {
             return Ok(None);
         };
-        if !self.located_in(&self.intake, &self.destination)? {
+        if !self.file.ready()? {
             return Ok(None);
         }
         let anchor = NSPoint::new(window.x + window.width / 2., window.y + 148.);
@@ -169,10 +124,7 @@ impl Target for Finder {
     }
 
     fn ready(&self) -> Result<bool> {
-        if self.selected {
-            return Ok(self.observe()?.is_some());
-        }
-        self.located_in(&self.intake, &self.destination)
+        Ok(self.active()? && self.file.ready()?)
     }
 }
 
@@ -183,22 +135,13 @@ impl PurchaseDesk for Finder {
         if expected.id != "P-104"
             || expected.queue != "Intake"
             || destination != "Vendor review"
-            || !self.ready()?
+            || !self.active()?
+            || !self.file.apply()?
         {
             return Ok(false);
         }
-        match renameat_with(
-            &self.intake.dir,
-            FILE,
-            &self.destination.dir,
-            FILE,
-            RenameFlags::NOREPLACE,
-        ) {
-            Err(rustix::io::Errno::EXIST) => return Ok(false),
-            result => result?,
-        }
         if self.selected {
-            let url = NSURL::from_file_path(self.destination.path.join(FILE)).unwrap();
+            let url = NSURL::from_file_path(self.file.destination().join(FILE)).unwrap();
             NSWorkspace::sharedWorkspace()
                 .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
         }
@@ -206,15 +149,17 @@ impl PurchaseDesk for Finder {
     }
 
     fn read_request(&mut self, id: &str) -> Result<Option<Request>> {
+        if id != "P-104" {
+            return Ok(None);
+        }
         let start = Instant::now();
-        while self.selected && Self::selected_in(&self.destination.path)?.is_none() {
+        while self.selected && Self::selected_in(self.file.destination())?.is_none() {
             if start.elapsed() >= Duration::from_secs(3) {
                 return Ok(None);
             }
             thread::sleep(Duration::from_millis(100));
         }
-        let confirmed = id == "P-104" && self.located_in(&self.destination, &self.intake)?;
-        Ok(confirmed.then(|| Request {
+        Ok(self.file.verified()?.then(|| Request {
             id: id.into(),
             queue: "Vendor review".into(),
         }))
