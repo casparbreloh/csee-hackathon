@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "workflow_id": "demo-purchase",
+  "workflow_version": 1,
+  "labels": { "title": "Purchase request → branch" },
+  "steps": [
+    { "op": "wait", "signal": "numbers.request_id" },
+    { "op": "bind_item_id" },
+    { "op": "expire", "window_ms": 60000 },
+    { "op": "wait", "signal": "finder.request_id" },
+    { "op": "match_item_id" },
+    { "op": "emit" }
+  ]
+}
