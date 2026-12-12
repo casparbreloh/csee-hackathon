@@ -1,6 +1,8 @@
 use super::{
     super::{
-        Result, Settled, demonstrations,
+        Result, Settled,
+        background::vm_status,
+        demonstrations,
         island::Shared,
         keyframes::WindowShots,
         numbers::Numbers,
@@ -15,14 +17,14 @@ use super::{
 };
 use carry_agent::{
     Change, OfferExit, Receipt,
-    live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
+    live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Situation, Staged},
     memory::Memory,
-    request::{Focus, Said, asks, parse},
+    request::{Focus, Said, answers, commands, parse},
     table::Sheet,
     text::{Form, Slot},
 };
 use carry_desktop::{
-    island::{Asked, Miss, answer, clarify, forgotten, recalls, remembered, remembers},
+    island::{Asked, Miss, Turn, answer, clarify, forgotten, recalls, remembered, remembers},
     locate::Locator,
     marker::last_marker,
     preview::{CHANGED, Placement, UNREAD, items},
@@ -228,6 +230,18 @@ pub(super) struct Live {
     forgetting: bool,
     recorder: Option<Recorder<WindowShots>>,
     operating: Option<String>,
+    learns: bool,
+}
+
+fn said(turn: &Turn) -> String {
+    match turn {
+        Turn::You(text) => format!("you: {text}"),
+        Turn::Answer(lines) => format!("carry: {}", lines.join(" ")),
+        Turn::Question { question, .. } => format!("carry asked: {question}"),
+        Turn::Reply(text) => format!("carry: {text}"),
+        Turn::Missed(miss) => format!("carry missed: {}", miss.word()),
+        Turn::Done { line, .. } => format!("carry: {line}"),
+    }
 }
 
 fn now_ms() -> u64 {
@@ -312,6 +326,7 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         forgetting: false,
         recorder,
         operating: None,
+        learns,
     })
 }
 
@@ -501,7 +516,27 @@ impl Live {
         }
     }
 
+    fn situate(&mut self) {
+        let (active, chat) = {
+            let front = self.front.borrow();
+            (
+                front.island.active(),
+                front.island.history().turns().map(said).collect(),
+            )
+        };
+        self.coordinator.situate(Situation {
+            model: self.talk.model_name().to_owned(),
+            learning: self.learns,
+            vm: vm_status().to_owned(),
+            active,
+            chat,
+        });
+    }
+
     fn submit(&mut self, text: &str, initial: Option<FocusedField>, mtm: MainThreadMarker) {
+        if !commands(text) {
+            self.situate();
+        }
         self.question = None;
         self.forgetting = false;
         if let Said::Operate { goal } = parse(text) {
@@ -520,7 +555,7 @@ impl Live {
                 self.talk.quiet_reply(Some(reply), mtm);
                 return;
             }
-            if asks(text) {
+            if answers(text, self.talk.model().is_some()) {
                 self.asking |= self.talk.question(&mut self.coordinator, text);
                 return;
             }

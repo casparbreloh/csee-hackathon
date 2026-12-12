@@ -1,9 +1,9 @@
 use carry_agent::{
     Matcher, OfferExit, Target,
     learn::{ItemKey, Landing, Place},
-    live::{Coordinator, Desk},
+    live::{Coordinator, Desk, Situation},
     memory::{Memory, Origin, Rule, When},
-    request::{Focus, Request, asks},
+    request::{Focus, Request, answers, asks},
     text::Slot,
 };
 use carry_observation::changes::{ChangeApp, ChangeEvent, Edit, Presence, Spot};
@@ -516,4 +516,129 @@ async fn a_spoken_request_gets_the_same_context_so_like_the_others_resolves() {
             "{needed} is missing from the context"
         );
     }
+}
+
+#[tokio::test]
+async fn free_text_that_is_no_command_gets_one_context_answer_from_the_model() {
+    let mut office = office();
+    let mut coordinator = Coordinator::new(Vec::new());
+    coordinator.notice(&edited("K-210", 1_000));
+    for text in [
+        "summarise what I did today",
+        "can you help with the invoices",
+        "what's in this sheet",
+    ] {
+        assert!(!asks(text), "{text}");
+        assert!(answers(text, true), "{text}");
+        assert!(!answers(text, false), "{text}");
+    }
+    for command in [
+        "set Queue to Vendor review",
+        "no, Purchasing",
+        "stop",
+        "never suggest Vendor review here",
+        "Carry, do file the invoices",
+        "hey carry",
+    ] {
+        assert!(!answers(command, true), "{command}");
+    }
+
+    let (http, client) = model();
+    let matcher = Matcher::Description {
+        client: &client,
+        model: "test-model",
+        identity: &[],
+    };
+    assert!(coordinator.question("summarise what I did today", SESSION, 2_000));
+    let ready = coordinator.due(&mut office, 2_000).unwrap();
+    let decided = Coordinator::decide(ready, Some(matcher)).await;
+    assert!(
+        coordinator
+            .settle(decided, &mut office, |_| 2_000)
+            .is_none()
+    );
+    assert_eq!(coordinator.reply().as_deref(), Some(ANSWER));
+    let requests = http.requests();
+    assert_eq!(requests.len(), 1, "one model call");
+    let sent = String::from_utf8(requests[0].body.to_vec()).unwrap();
+    assert!(sent.contains("summarise what I did today"));
+    assert!(sent.contains("K-210"));
+}
+
+#[tokio::test]
+async fn a_clear_command_still_becomes_do_and_free_text_without_a_model_misses() {
+    let mut office = office();
+    let mut coordinator = Coordinator::new(Vec::new());
+    assert!(coordinator.request(question("set Queue to Vendor review", 1_000)));
+    let ready = coordinator.due(&mut office, 1_000).unwrap();
+    let decided = Coordinator::decide(ready, None).await;
+    let staged = coordinator.settle(decided, &mut office, |_| 1_000).unwrap();
+    let shown = coordinator.present(staged, &mut office, |_| 1_000).unwrap();
+    let Target::Cells { row, values, .. } = &shown.changes()[0].target else {
+        panic!("a cells change");
+    };
+    assert_eq!(
+        (row.as_str(), values[0].value.as_str()),
+        ("K-212", "Vendor review")
+    );
+    coordinator.end(shown, OfferExit::Dismissed);
+
+    assert!(coordinator.request(question("can you help with the invoices", 2_000)));
+    let ready = coordinator.due(&mut office, 2_000).unwrap();
+    let decided = Coordinator::decide(ready, None).await;
+    assert!(
+        coordinator
+            .settle(decided, &mut office, |_| 2_000)
+            .is_none()
+    );
+    assert_eq!(coordinator.reply(), None, "no model keeps the old miss");
+}
+
+#[tokio::test]
+async fn the_answer_sees_what_carry_is_its_status_and_the_recent_chat() {
+    let mut office = office();
+    let mut coordinator = Coordinator::new(Vec::new());
+    coordinator.situate(Situation {
+        model: "test-model-7".into(),
+        learning: true,
+        vm: "configured, starts on the first task".into(),
+        active: true,
+        chat: (1..=8).map(|turn| format!("you: turn {turn}")).collect(),
+    });
+    let (http, client) = model();
+    let matcher = Matcher::Description {
+        client: &client,
+        model: "test-model",
+        identity: &[],
+    };
+    assert!(coordinator.question("can you do computer use already", SESSION, 1_000));
+    let ready = coordinator.due(&mut office, 1_000).unwrap();
+    let decided = Coordinator::decide(ready, Some(matcher)).await;
+    assert!(
+        coordinator
+            .settle(decided, &mut office, |_| 1_000)
+            .is_none()
+    );
+    assert_eq!(coordinator.reply().as_deref(), Some(ANSWER));
+    let sent = String::from_utf8(http.requests()[0].body.to_vec()).unwrap();
+    for needed in [
+        "about Carry",
+        "After 2 matching examples",
+        "Carry, do: …",
+        "pauses for Approve before Send, Delete or Pay",
+        "Hold right ⌥ to talk",
+        "model: test-model-7",
+        "learning: on",
+        "background VM: configured, starts on the first task",
+        "Carry is active",
+        "memory rules: 0",
+        "you: turn 3",
+        "you: turn 8",
+    ] {
+        assert!(
+            sent.contains(needed),
+            "{needed} is missing from the context"
+        );
+    }
+    assert!(!sent.contains("you: turn 2"), "only the last 6 chat turns");
 }

@@ -152,6 +152,17 @@ pub(super) fn goal(text: &str) -> Result<String> {
     }
 }
 
+pub(super) fn vm_status() -> &'static str {
+    let Ok(layout) = Layout::home() else {
+        return "not configured";
+    };
+    match Vm::new(System, layout.root().to_owned(), lock_path()).running() {
+        Ok(true) => "configured, running",
+        Ok(false) => "configured, starts on the first task",
+        Err(_) => "not configured",
+    }
+}
+
 pub(super) struct Timing {
     pub(super) warm: Duration,
     pub(super) restarted: bool,
