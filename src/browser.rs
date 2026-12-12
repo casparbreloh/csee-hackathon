@@ -14,7 +14,7 @@ pub struct Browser {
     session: String,
     origin: Option<String>,
     focused: Option<String>,
-    approval: Option<(String, String)>,
+
     item: Option<String>,
     facts: Vec<String>,
     demonstrated: Vec<String>,
@@ -52,7 +52,7 @@ impl Browser {
             facts,
             origin: None,
             focused: None,
-            approval: None,
+
             committed: None,
             demonstrated: Vec::new(),
         })
@@ -132,24 +132,14 @@ impl Browser {
     pub fn hint(&mut self, before: &Observation, changes: &[Change], timeout: Duration) -> Key {
         let request = json!({"before":before,"suggest":changes,
             "timeout":timeout.as_millis()});
-        let key = self
-            .evaluate(request)
+        self.evaluate(request)
             .ok()
             .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or(Key::Hidden);
-        self.approval = if let (Key::Tab(n), [first, ..]) = (&key, changes)
-            && *n == changes.len()
-        {
-            Some((first.field.clone(), changes[n - 1].field.clone()))
-        } else {
-            None
-        };
-        key
+            .unwrap_or(Key::Hidden)
     }
 
     fn evaluate(&self, mut input: Value) -> io::Result<Value> {
         input["origin"] = json!(self.origin);
-        input["focus"] = json!(self.approval.as_ref().map(|(anchor, _)| anchor));
         input["item"] = json!(self.item);
         input["facts"] = json!(self.facts);
         input["sensitive"] = json!({"parts":text::SENSITIVE_PARTS, "words":text::SENSITIVE_WORDS});
@@ -183,11 +173,8 @@ impl Surface for Browser {
             .any(|change| Some(change.field.as_str()) == self.focused())
     }
     fn read(&mut self) -> io::Result<Observation> {
-        let snapshot: Snapshot =
-            serde_json::from_value(self.evaluate(json!({}))?).map_err(|_| {
-                self.approval = None;
-                io::ErrorKind::NotFound
-            })?;
+        let snapshot: Snapshot = serde_json::from_value(self.evaluate(json!({}))?)
+            .map_err(|_| io::ErrorKind::NotFound)?;
         self.focused = snapshot.focused;
         self.committed = snapshot.committed;
         self.origin = Some(snapshot.origin);
@@ -209,17 +196,12 @@ impl Surface for Browser {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_millis();
+        let focus = approved.focus();
         let change = approved.authorize()?;
         let written = self.origin.is_some()
-            && self.evaluate(json!({"before":before,"edit":change,"expires":expires}))? == true;
-        if !written
-            || self
-                .approval
-                .as_ref()
-                .is_some_and(|(_, last)| last == &change.field)
-        {
-            self.approval = None;
-        }
+            && self
+                .evaluate(json!({"before":before,"edit":change,"expires":expires,"focus":focus}))?
+                == true;
         if written {
             Ok(())
         } else {

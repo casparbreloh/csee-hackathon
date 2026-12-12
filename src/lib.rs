@@ -44,6 +44,7 @@ struct Turn {
 pub struct Approved<'a> {
     before: &'a Observation,
     change: &'a Change,
+    focus: Option<&'a str>,
     active: &'a Weak<Turn>,
     deadline: Instant,
 }
@@ -51,6 +52,9 @@ pub struct Approved<'a> {
 impl<'a> Approved<'a> {
     pub fn before(&self) -> &'a Observation {
         self.before
+    }
+    pub fn focus(&self) -> Option<&'a str> {
+        self.focus
     }
     pub fn field(&self) -> &str {
         &self.change.field
@@ -146,6 +150,7 @@ pub struct Agent {
 
 pub struct Review<S> {
     surface: S,
+    focus: Option<String>,
     before: Observation,
     changes: Vec<Change>,
     active: Weak<Turn>,
@@ -322,6 +327,7 @@ impl Agent {
             trace.model(elapsed, input, output)
         }
         Decision::Offer(Box::new(Review {
+            focus: surface.focused().map(str::to_owned),
             surface,
             before,
             trace,
@@ -362,6 +368,7 @@ impl<S: Surface> Shown<S> {
         self.0.active.strong_count() > 0
             && Instant::now() < self.0.deadline
             && self.0.surface.read().as_ref().ok() == Some(&self.0.before)
+            && self.0.surface.focused() == self.0.focus.as_deref()
             && self.0.surface.can_present(&self.0.changes)
             && self.0.active.strong_count() > 0
             && Instant::now() < self.0.deadline
@@ -384,6 +391,7 @@ impl<S: Surface> Shown<S> {
     pub fn accept(self) -> Receipt {
         let Review {
             mut surface,
+            focus,
             before,
             changes,
             active,
@@ -412,6 +420,7 @@ impl<S: Surface> Shown<S> {
         let start = Instant::now();
         let authorized = || active.strong_count() > 0 && Instant::now() < deadline;
         let current = surface.read().as_ref().ok() == Some(before)
+            && surface.focused() == focus.as_deref()
             && surface.can_present(&receipt.changes)
             && authorized();
         trace.record(Phase::Preflight, start.elapsed(), current);
@@ -420,7 +429,7 @@ impl<S: Surface> Shown<S> {
             return receipt;
         }
         for change in &receipt.changes {
-            if !authorized() {
+            if !authorized() || surface.focused() != focus.as_deref() {
                 trace.finish(Outcome::ContextChanged);
                 return receipt;
             }
@@ -428,6 +437,7 @@ impl<S: Surface> Shown<S> {
             let start = Instant::now();
             let written = surface
                 .write(Approved {
+                    focus: focus.as_deref(),
                     before,
                     change,
                     active: &active,

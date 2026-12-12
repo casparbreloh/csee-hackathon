@@ -212,3 +212,25 @@ async fn returning_to_an_unchanged_form_preserves_manual_edits_and_corrections_o
         }
     }
 }
+
+#[tokio::test]
+async fn tab_is_bound_to_the_initial_field_even_if_the_new_focus_is_also_in_the_offer() {
+    let mut agent = Agent::default();
+    let mut form = ticket(7);
+    let changes = ["Queue", "Reference"].map(|field| Change {
+        field: field.into(),
+        value: "Check".into(),
+    });
+    let Decision::Offer(review) = agent
+        .consider(&mut form, carry::Cue::Fill(changes.to_vec()))
+        .await
+    else {
+        panic!()
+    };
+    let trace = review.present(|form, _, _, _| {
+        form.focus = "Reference".into();
+        carry::Key::Tab(2)
+    });
+    assert_eq!(trace.json()["outcome"], "context_changed");
+    assert_eq!(trace.json()["write"]["calls"], 0);
+}
