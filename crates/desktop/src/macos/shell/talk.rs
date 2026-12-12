@@ -109,6 +109,10 @@ impl Talking {
             .map_or("none", |(_, name)| name.as_str())
     }
 
+    pub(super) fn client(&self) -> Option<(OpenAI, String)> {
+        self.model.clone()
+    }
+
     pub(super) fn model(&self) -> Option<Matcher<'_>> {
         self.model
             .as_ref()

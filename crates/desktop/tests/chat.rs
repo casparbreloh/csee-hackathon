@@ -1,6 +1,18 @@
-use carry_desktop::island::{
-    DONE_MS, Entry, Hint, History, Island, Miss, Pane, SAID_MS, TURNS, Turn, View, language,
+use carry_desktop::{
+    island::{
+        DONE_MS, Entry, Hint, History, Island, Miss, Pane, SAID_MS, TURNS, Turn, View, language,
+    },
+    notch::{Below, face},
+    shell::{Answer, Answers},
 };
+use std::{
+    sync::mpsc::{Receiver, channel},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+const SLOW: Duration = Duration::from_millis(500);
+const BOUND: Duration = Duration::from_secs(5);
 
 fn you(text: &str) -> Turn {
     Turn::You(text.into())
@@ -8,6 +20,27 @@ fn you(text: &str) -> Turn {
 
 fn turns(island: &Island) -> Vec<Turn> {
     island.history().turns().cloned().collect()
+}
+
+fn drawn(island: &Island) -> Vec<Turn> {
+    match face(island, 0).below {
+        Below::Chat { turns, .. } => turns,
+        _ => Vec::new(),
+    }
+}
+
+fn slow_model(answers: &mut Answers<String>, asked: String, delay: Duration) -> Receiver<()> {
+    let (woke, wakes) = channel();
+    answers.ask(
+        move || {
+            sleep(delay);
+            format!("You asked: {asked}")
+        },
+        move || {
+            let _ = woke.send(());
+        },
+    );
+    wakes
 }
 
 #[test]
@@ -259,4 +292,82 @@ fn an_open_chat_is_not_collapsed_under_the_typing() {
     assert!(island.chatting());
     island.escape();
     assert_eq!(island.view(), &View::Compact);
+}
+
+#[test]
+fn a_sent_question_shows_pending_at_once_and_the_slow_answer_replaces_it() {
+    let mut island = Island::new(true);
+    island.enter(Entry::Menu);
+    let mut answers = Answers::default();
+    let asked = island.send("what is on my screen?").expect("a question");
+    let began = Instant::now();
+    let wakes = slow_model(&mut answers, asked, SLOW);
+    assert!(
+        began.elapsed() < SLOW,
+        "asking returns before the model answers"
+    );
+    assert_eq!(
+        drawn(&island),
+        vec![you("what is on my screen?"), Turn::Pending],
+        "the question and the dots show before the answer"
+    );
+    assert!(answers.waiting());
+    assert_eq!(answers.take(), None, "nothing has arrived yet");
+    wakes
+        .recv_timeout(BOUND)
+        .expect("the answer wakes the shell");
+    let Some(Answer::Current(reply)) = answers.take() else {
+        panic!("the awaited answer is current");
+    };
+    assert!(!answers.waiting());
+    island.reply(&reply, 0);
+    assert_eq!(
+        drawn(&island),
+        vec![
+            you("what is on my screen?"),
+            Turn::Reply("You asked: what is on my screen?".into())
+        ],
+        "the answer replaces the dots"
+    );
+}
+
+#[test]
+fn a_cleared_chat_drops_a_late_answer() {
+    let mut island = Island::new(true);
+    island.enter(Entry::Menu);
+    let mut answers = Answers::default();
+    let asked = island.send("what is on my screen?").expect("a question");
+    let wakes = slow_model(&mut answers, asked, SLOW);
+    island.clear();
+    answers.forget();
+    assert_eq!(drawn(&island), Vec::new(), "Clear also removes the dots");
+    assert!(island.chatting(), "Clear keeps the chat open");
+    wakes
+        .recv_timeout(BOUND)
+        .expect("the late answer still arrives");
+    assert!(matches!(answers.take(), Some(Answer::Stale(_))));
+    assert!(island.history().is_empty());
+}
+
+#[test]
+fn a_newer_question_replaces_the_one_still_waiting() {
+    let mut island = Island::new(true);
+    island.enter(Entry::Menu);
+    let mut answers = Answers::default();
+    let first = island.send("first question").expect("a question");
+    let older = slow_model(&mut answers, first, SLOW);
+    let second = island.send("second question").expect("a question");
+    let newer = slow_model(&mut answers, second, Duration::ZERO);
+    newer.recv_timeout(BOUND).expect("the newer answer arrives");
+    assert_eq!(
+        answers.take(),
+        Some(Answer::Current("You asked: second question".into()))
+    );
+    older.recv_timeout(BOUND).expect("the older answer arrives");
+    assert_eq!(
+        answers.take(),
+        Some(Answer::Stale("You asked: first question".into())),
+        "the older answer no longer counts"
+    );
+    assert!(!answers.waiting());
 }
