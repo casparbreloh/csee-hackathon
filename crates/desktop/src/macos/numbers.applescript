@@ -52,6 +52,10 @@ tell application id "com.apple.Numbers"
         if (count of found) > 1 then return "error:More than one table named " & tableName
         tell item 1 of found
             if operation is "layout" then
+                set kept to missing value
+                try
+                    set kept to name of selection range
+                end try
                 set {tableLeft, tableTop} to position
                 set columnWidths to width of every column
                 set rowHeights to height of every row
@@ -66,6 +70,11 @@ tell application id "com.apple.Numbers"
                 set AppleScript's text item delimiters to ","
                 set widths to widths as text
                 set heights to heights as text
+                if kept is not missing value then
+                    try
+                        set selection range to range kept
+                    end try
+                end if
                 set AppleScript's text item delimiters to (character id 31)
                 return "layout:" & ({round (tableLeft * 100), round (tableTop * 100), widths, heights} as text)
             end if
@@ -85,25 +94,25 @@ tell application id "com.apple.Numbers"
                 return marker & (character id 31) & across & (character id 31) & (texts as text)
             end if
             if operation is not "write" then return "error:Unknown operation " & operation
-            set {expectedRows, expectedColumns} to shape
+            set {expectedRows, expectedColumns} to tableShape
             if row count is not expectedRows or column count is not expectedColumns then return "changed"
             set keys to value of every cell of column 1
             considering case
                 repeat with edit in edits
-                    set {r, c, rowKey, header, oldValue, newValue} to contents of edit
+                    set {r, c, rowKey, headerText, oldValue, newValue} to contents of edit
                     set matches to 0
                     repeat with entry in keys
                         if my cellText(contents of entry) is rowKey then set matches to matches + 1
                     end repeat
                     if matches is not 1 then return "changed"
                     if my cellText(value of cell 1 of row r) is not rowKey then return "changed"
-                    if my cellText(value of cell c of row 1) is not header then return "changed"
+                    if my cellText(value of cell c of row 1) is not headerText then return "changed"
                     if my cellText(value of cell c of row r) is not oldValue then return "changed"
                     if formula of cell c of row r is not missing value then return "changed"
                 end repeat
             end considering
             repeat with edit in edits
-                set {r, c, rowKey, header, oldValue, newValue} to contents of edit
+                set {r, c, rowKey, headerText, oldValue, newValue} to contents of edit
                 set value of cell c of row r to newValue
             end repeat
             try

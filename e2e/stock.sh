@@ -44,8 +44,9 @@ tell application id "$NUMBERS_ID"
         end repeat
         set selection range to range "A1"
     end tell
-    set archive to make new sheet at end of sheets of book with properties {name:"Archive"}
-    tell table 1 of archive
+    tell book to make new sheet
+    set name of last sheet of book to "Archive"
+    tell table 1 of sheet "Archive" of book
         set name to "Archive"
         set header column count to 0
         set column count to 2

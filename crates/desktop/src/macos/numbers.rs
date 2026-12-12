@@ -41,7 +41,7 @@ fn run(operation: &str, id: &str, table: &str, settings: &[(&str, String)]) -> R
         .map(|(name, value)| format!("set {name} to {value}\n"))
         .collect::<String>();
     let source = format!(
-        "set operation to {}\nset bookID to {}\nset tableName to {}\nset edits to {{}}\nset shape to {{0, 0}}\n{settings}{}",
+        "set operation to {}\nset bookID to {}\nset tableName to {}\nset edits to {{}}\nset tableShape to {{0, 0}}\n{settings}{}",
         quoted(operation),
         quoted(id),
         quoted(table),
@@ -159,7 +159,7 @@ impl Sheet for Numbers {
         let settings = [
             ("edits", list(edits)),
             (
-                "shape",
+                "tableShape",
                 list([grid.len().to_string(), headers.len().to_string()]),
             ),
         ];
