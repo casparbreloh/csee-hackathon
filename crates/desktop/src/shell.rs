@@ -1,0 +1,176 @@
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+pub const RECENT: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Watching,
+    Offering,
+    Paused,
+    NeedsPermission,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recent {
+    pub title: String,
+    pub summary: String,
+    pub lines: Vec<String>,
+    pub verified: bool,
+    pub at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pause {
+    Indefinite,
+    Until(Instant),
+}
+
+#[derive(Debug)]
+pub struct Shell {
+    permitted: bool,
+    offering: bool,
+    pause: Option<Pause>,
+    failure: Option<String>,
+    recent: VecDeque<Recent>,
+}
+
+impl Shell {
+    pub fn new(permitted: bool) -> Self {
+        Self {
+            permitted,
+            offering: false,
+            pause: None,
+            failure: None,
+            recent: VecDeque::with_capacity(RECENT),
+        }
+    }
+
+    pub fn paused(&self, now: Instant) -> bool {
+        match self.pause {
+            None => false,
+            Some(Pause::Indefinite) => true,
+            Some(Pause::Until(until)) => now < until,
+        }
+    }
+
+    pub fn status(&self, now: Instant) -> Status {
+        if !self.permitted {
+            Status::NeedsPermission
+        } else if self.offering {
+            Status::Offering
+        } else if self.paused(now) {
+            Status::Paused
+        } else if self.failure.is_some() {
+            Status::Error
+        } else {
+            Status::Watching
+        }
+    }
+
+    pub fn headline(&self, now: Instant) -> String {
+        match self.status(now) {
+            Status::Watching => "Watching for an offer".into(),
+            Status::Offering => "Offer showing".into(),
+            Status::Paused => match self.pause {
+                Some(Pause::Until(until)) => {
+                    let minutes = until.saturating_duration_since(now).as_secs().div_ceil(60);
+                    format!("Paused · resumes in {minutes} min")
+                }
+                _ => "Paused".into(),
+            },
+            Status::NeedsPermission => "Needs permission".into(),
+            Status::Error => format!("Error: {}", self.failure.as_deref().unwrap_or_default()),
+        }
+    }
+
+    pub fn may_offer(&self, now: Instant) -> bool {
+        self.permitted && !self.offering && !self.paused(now)
+    }
+
+    pub fn offering(&mut self, offering: bool) {
+        self.offering = offering;
+    }
+
+    pub fn permit(&mut self, permitted: bool) {
+        self.permitted = permitted;
+    }
+
+    pub fn pause(&mut self) {
+        self.pause = Some(Pause::Indefinite);
+    }
+
+    pub fn pause_for(&mut self, now: Instant, length: Duration) {
+        self.pause = Some(Pause::Until(now + length));
+    }
+
+    pub fn resume(&mut self) -> bool {
+        self.pause.take().is_some()
+    }
+
+    pub fn tick(&mut self, now: Instant) -> bool {
+        match self.pause {
+            Some(Pause::Until(until)) if now >= until => self.resume(),
+            _ => false,
+        }
+    }
+
+    pub fn fail(&mut self, message: impl Into<String>) {
+        self.failure = Some(message.into());
+    }
+
+    pub fn healthy(&mut self) {
+        self.failure = None;
+    }
+
+    pub fn record(&mut self, entry: Recent) {
+        self.recent.push_front(entry);
+        self.recent.truncate(RECENT);
+    }
+
+    pub fn recent(&self) -> impl Iterator<Item = &Recent> {
+        self.recent.iter()
+    }
+
+    pub fn recent_at(&self, index: usize) -> Option<&Recent> {
+        self.recent.get(index)
+    }
+}
+
+pub fn ago(then: Instant, now: Instant) -> String {
+    let seconds = now.saturating_duration_since(then).as_secs();
+    match seconds {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..86400 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} d ago", seconds / 86400),
+    }
+}
+
+#[derive(Debug)]
+pub struct Trigger<C> {
+    last: Option<C>,
+}
+
+impl<C> Default for Trigger<C> {
+    fn default() -> Self {
+        Self { last: None }
+    }
+}
+
+impl<C: Clone + PartialEq> Trigger<C> {
+    pub fn due(&mut self, seen: Option<C>) -> Option<C> {
+        if seen == self.last {
+            return None;
+        }
+        self.last.clone_from(&seen);
+        seen
+    }
+
+    pub fn rearm(&mut self) {
+        self.last = None;
+    }
+}
