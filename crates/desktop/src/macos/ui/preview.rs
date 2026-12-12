@@ -24,7 +24,7 @@ pub(crate) fn anchored_at(x: f64, y: f64, mtm: MainThreadMarker) -> Offer {
 }
 
 pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::Result<()> {
-    let read = || std::fs::read(path);
+    let read = || tokio::fs::read(path);
     let Some(Suggestion {
         items,
         offer,
@@ -47,7 +47,8 @@ pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::
             let built = |change: &_| {
                 adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
             };
-            let verified = match preview::accept(offer, read, built) {
+            let current = read().await;
+            let verified = match preview::accept(offer, || current, built) {
                 Ok(done) => {
                     for (change, result) in done.changes.iter().zip(&done.applied) {
                         println!("{}: {} · {result:?}", change.app, change.summary);

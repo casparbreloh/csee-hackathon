@@ -26,7 +26,7 @@ fn bound(root: &Root, change: &Change) -> io::Result<Box<dyn Adapter<Error = io:
 async fn a_routine_file_move_is_applied_and_read_back_by_the_generic_adapter() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = desk(dir.path())?;
-    let shown = suggest(|| Ok(ROUTINE.as_bytes().to_vec()), |_| true)
+    let shown = suggest(async || Ok(ROUTINE.as_bytes().to_vec()), |_| true)
         .await
         .unwrap()
         .unwrap();
@@ -55,7 +55,7 @@ async fn a_routine_file_move_into_an_occupied_name_moves_nothing() -> io::Result
     let dir = tempfile::tempdir()?;
     let root = desk(dir.path())?;
     fs::write(dir.path().join("Voices/Take-23.wav"), b"occupied")?;
-    let shown = suggest(|| Ok(ROUTINE.as_bytes().to_vec()), |_| true)
+    let shown = suggest(async || Ok(ROUTINE.as_bytes().to_vec()), |_| true)
         .await
         .unwrap()
         .unwrap();

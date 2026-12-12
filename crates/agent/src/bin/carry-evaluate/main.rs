@@ -7,7 +7,8 @@ use carry_agent::{
 use cases::{Action, Case, cases};
 use serde::Serialize;
 use serde_json::json;
-use std::{env, error::Error, fs};
+use std::{env, error::Error};
+use tokio::fs;
 
 #[derive(Serialize)]
 struct Assessment {
@@ -145,20 +146,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
     {
         return Err(USAGE.into());
     }
-    let fixtures = files
-        .iter()
-        .enumerate()
-        .map(|(i, path)| {
-            let data =
-                fs::read(path).map_err(|_| format!("cannot read routine fixture {}", i + 1))?;
-            let case = RoutineCase::from_json(&data)
-                .ok_or_else(|| format!("invalid routine fixture {}", i + 1))?;
-            if !case.context.supports_identity(&identity) {
-                return Err(format!("invalid identity for routine fixture {}", i + 1));
-            }
-            Ok(case)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut fixtures = Vec::with_capacity(files.len());
+    for (i, path) in files.iter().enumerate() {
+        let data = fs::read(path)
+            .await
+            .map_err(|_| format!("cannot read routine fixture {}", i + 1))?;
+        let case = RoutineCase::from_json(&data)
+            .ok_or_else(|| format!("invalid routine fixture {}", i + 1))?;
+        if !case.context.supports_identity(&identity) {
+            return Err(format!("invalid identity for routine fixture {}", i + 1).into());
+        }
+        fixtures.push(case);
+    }
     let provider = live.then(openai).transpose()?;
     let (matcher, model) = match &provider {
         Some((client, model)) => (

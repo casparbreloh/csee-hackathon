@@ -194,12 +194,15 @@ fn parse(bytes: std::io::Result<Vec<u8>>) -> Option<Routine> {
 }
 
 pub async fn suggest(
-    mut read: impl FnMut() -> std::io::Result<Vec<u8>>,
+    mut read: impl AsyncFnMut() -> std::io::Result<Vec<u8>>,
     fits: impl Fn(&str) -> bool,
 ) -> Result<Option<Suggestion>, Box<dyn std::error::Error>> {
-    let routine = Routine::from_json(&read()?).map_err(|_| "Invalid routine JSON")?;
-    let (offer, trace) = Trace::offer_routine(Matcher::Identity, routine, || parse(read())).await;
-    let Some(offer) = offer? else {
+    let routine = Routine::from_json(&read().await?).map_err(|_| "Invalid routine JSON")?;
+    let (prepared, mut trace) = Trace::prepare_routine(Matcher::Identity, routine).await;
+    let Some(prepared) = prepared? else {
+        return Ok(None);
+    };
+    let Some(offer) = trace.confirm(prepared, parse(read().await)) else {
         return Ok(None);
     };
     Ok(items(offer.changes(), fits).map(|items| Suggestion {

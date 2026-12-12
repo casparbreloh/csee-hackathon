@@ -205,7 +205,7 @@ async fn run_demo<E: Eq, D: Demo<E>>(
         if start.elapsed() >= Duration::from_secs(90) {
             return Err("Selection timed out. Check Accessibility and the demo selection.".into());
         }
-        thread::sleep(Duration::from_millis(300));
+        tokio::time::sleep(Duration::from_millis(300)).await;
     };
     let Some((decision, trace)) = decide(&context).await else {
         return Ok(());
