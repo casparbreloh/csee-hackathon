@@ -1,11 +1,17 @@
+use crate::marker::{CURSOR, Rect};
 use carry_agent::{
     Adapter, Cell, Change, Executed, Matcher, OfferExit, Plan, Routine, RoutineOffer, Target, Trace,
 };
-use std::{collections::VecDeque, io, ops::Range};
+use std::{
+    collections::{HashSet, VecDeque},
+    io,
+    ops::Range,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const LINE_CHARS: usize = 64;
 const PREVIEW_ROWS: usize = 12;
+const DETAIL_BYTES: usize = PREVIEW_ROWS * LINE_CHARS * char::MAX.len_utf8();
 
 fn visible(text: &str) -> String {
     let mut result = String::new();
@@ -48,7 +54,7 @@ fn display_units(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn detail(text: &str) -> Option<String> {
-    (text.len() <= PREVIEW_ROWS * LINE_CHARS * char::MAX.len_utf8()).then(|| visible(text))
+    (text.len() <= DETAIL_BYTES).then(|| visible(text))
 }
 
 fn component(text: &str) -> Option<String> {
@@ -65,10 +71,11 @@ fn row_end(
     start: usize,
     keep: &Range<usize>,
     fits: &impl Fn(&str) -> bool,
+    limit: usize,
     prefer_words: bool,
 ) -> Option<usize> {
     let text = &line[start..];
-    if text.chars().nth(LINE_CHARS).is_none() && fits(text) {
+    if text.chars().nth(limit).is_none() && fits(text) {
         return Some(text.len());
     }
     let mut ends = Vec::new();
@@ -76,7 +83,7 @@ fn row_end(
     let mut end = 0;
     for unit in display_units(text) {
         count += unit.chars().count();
-        if count > LINE_CHARS {
+        if count > limit {
             break;
         }
         end += unit.len();
@@ -108,19 +115,137 @@ fn row_end(
 }
 
 pub fn items(changes: &[Change], fits: impl Fn(&str) -> bool) -> Option<Vec<String>> {
-    layout(changes, &fits, true).or_else(|| layout(changes, &fits, false))
+    item_rows(changes, fits, LINE_CHARS)
+}
+
+fn item_rows(changes: &[Change], fits: impl Fn(&str) -> bool, limit: usize) -> Option<Vec<String>> {
+    layout(changes, &fits, limit, true).or_else(|| layout(changes, &fits, limit, false))
+}
+
+pub struct Workflow {
+    pub frame: Rect,
+    pub rows: Vec<(Rect, String)>,
+}
+
+fn handoff(changes: &[Change]) -> bool {
+    let Some((first, files)) = changes.split_first() else {
+        return false;
+    };
+    let mut paths = HashSet::new();
+    let valid = |value: &str| value.len() <= DETAIL_BYTES && !value.trim().is_empty();
+    if files.is_empty() || changes.len() > PREVIEW_ROWS || !valid(&first.app) {
+        return false;
+    }
+    let moves = match &first.target {
+        Target::Cells { table, row, values } => {
+            let mut columns = HashSet::new();
+            if values.is_empty()
+                || values.len() + files.len() > PREVIEW_ROWS
+                || !valid(table)
+                || !valid(row)
+                || !values.iter().all(|cell| {
+                    valid(&cell.column)
+                        && valid(&cell.value)
+                        && columns.insert(cell.column.trim().to_lowercase())
+                })
+            {
+                return false;
+            }
+            files
+        }
+        Target::File { .. } => changes,
+        Target::Text { .. } => return false,
+    };
+    moves.iter().all(|change| {
+        let Target::File { name, from, to } = &change.target else {
+            return false;
+        };
+        valid(&change.app)
+            && valid(name)
+            && [from, to].iter().all(|folder| {
+                valid(folder)
+                    && paths.insert((folder.trim().to_lowercase(), name.trim().to_lowercase()))
+            })
+    })
+}
+
+pub fn workflow(
+    changes: &[Change],
+    visible: Rect,
+    key_width: f64,
+    measure: impl Fn(&str) -> (f64, f64),
+) -> Option<Workflow> {
+    const PAD: f64 = 16.;
+    const LINE: f64 = CURSOR + 2.;
+    const MARGIN: f64 = 20.;
+    if !handoff(changes)
+        || ![
+            visible.x,
+            visible.y,
+            visible.width,
+            visible.height,
+            key_width,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        || key_width <= 0.
+    {
+        return None;
+    }
+    let reserve = CURSOR + key_width + 8.;
+    let room = (visible.width - 2. * MARGIN).min(660.) - 2. * PAD - reserve;
+    let fits =
+        |(width, height): (f64, f64)| width > 0. && width <= room && height > 0. && height <= LINE;
+    let lines = item_rows(changes, |text| fits(measure(text)), 96)?;
+    let height = 2. * PAD + LINE * lines.len() as f64;
+    if height + 2. * MARGIN > visible.height {
+        return None;
+    }
+    let mut rows = Vec::with_capacity(lines.len());
+    let mut widest = 0_f64;
+    let mut y = visible.y + MARGIN + PAD;
+    for line in lines {
+        let size = measure(&line);
+        if !fits(size) || line.trim().is_empty() {
+            return None;
+        }
+        let width = size.0;
+        widest = widest.max(width);
+        rows.push((
+            Rect {
+                x: 0.,
+                y,
+                width,
+                height: LINE,
+            },
+            line,
+        ));
+        y += LINE;
+    }
+    let width = (widest.max(rows.last()?.0.width + reserve) + 2. * PAD).ceil();
+    let frame = Rect {
+        x: (visible.x + (visible.width - width) / 2.).round(),
+        y: visible.y + MARGIN,
+        width,
+        height,
+    };
+    for (row, _) in &mut rows {
+        row.x = frame.x + PAD;
+    }
+    Some(Workflow { frame, rows })
 }
 
 fn layout(
     changes: &[Change],
     fits: &impl Fn(&str) -> bool,
+    limit: usize,
     prefer_words: bool,
 ) -> Option<Vec<String>> {
     let mut rows = Vec::new();
     let mut push = |line: String, keep: Range<usize>| {
         if line
             .chars()
-            .nth((PREVIEW_ROWS - rows.len()) * LINE_CHARS)
+            .nth((PREVIEW_ROWS - rows.len()) * limit)
             .is_some()
         {
             return None;
@@ -130,7 +255,7 @@ fn layout(
             if rows.len() == PREVIEW_ROWS {
                 return None;
             }
-            let end = start + row_end(&line, start, &keep, fits, prefer_words)?;
+            let end = start + row_end(&line, start, &keep, fits, limit, prefer_words)?;
             rows.push(line[start..end].to_owned());
             start = end;
         }

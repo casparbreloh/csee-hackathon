@@ -1,5 +1,129 @@
 use carry_agent::{Change, Field, Proposal, Target};
-use carry_desktop::preview::items;
+use carry_desktop::{
+    marker::{CURSOR, Rect, Spot, place},
+    preview::{Workflow, items, workflow},
+};
+
+fn handoff() -> Vec<Change> {
+    let Proposal::Offer(plan) = Proposal::from_json(include_bytes!(
+        "../../agent/tests/fixtures/p104-two-changes.json"
+    ))
+    .unwrap() else {
+        unreachable!()
+    };
+    plan.changes
+}
+
+fn display(width: f64, height: f64) -> Rect {
+    Rect {
+        x: -1100.,
+        y: 58.,
+        width,
+        height,
+    }
+}
+
+fn card(changes: &[Change], screen: Rect) -> Option<Workflow> {
+    workflow(changes, screen, 58., |s| {
+        (s.chars().count() as f64 * 8., 17.)
+    })
+}
+
+#[test]
+fn a_workflow_shows_every_edit_and_file_move_with_one_key_after_the_destination() {
+    let mut changes = handoff();
+    let mut second = changes[1].clone();
+    let Target::File { name, .. } = &mut second.target else {
+        unreachable!()
+    };
+    *name = "P-104 (copy).txt".into();
+    changes.push(second);
+    let screen = display(860., 550.);
+    let shown = card(&changes, screen).unwrap();
+    let frame = shown.frame;
+    assert!(frame.y > screen.y && frame.y + frame.height < screen.y + screen.height);
+    assert!((frame.x + frame.width / 2. - (screen.x + screen.width / 2.)).abs() <= 1.);
+    let mut lines = String::new();
+    let mut bottom = frame.y;
+    for (row, line) in &shown.rows {
+        assert!(row.x >= frame.x && row.x + row.width <= frame.x + frame.width);
+        assert!(row.y >= bottom && row.y + row.height <= frame.y + frame.height);
+        bottom = row.y + row.height;
+        lines.push_str(line);
+    }
+    assert_eq!(lines, items(&changes, |_| true).unwrap().concat());
+    assert!(lines.ends_with(r#"Finder · "P-104 (copy).txt" · "Intake" → "Vendor review""#));
+    let last = shown.rows.last().unwrap().0;
+    let marker = place(Spot::Field, last, &[screen]).unwrap();
+    let pill = marker.pill(screen, 58., CURSOR);
+    assert!(marker.tip().0 > last.x + last.width);
+    assert!(pill.x + pill.width <= frame.x + frame.width);
+    assert!(pill.y + pill.height <= frame.y + frame.height);
+}
+
+#[test]
+fn a_multi_file_request_lists_every_move_but_never_an_overlapping_destination() {
+    let first = handoff().pop().unwrap();
+    let mut second = first.clone();
+    let Target::File { name, .. } = &mut second.target else {
+        unreachable!()
+    };
+    *name = "P-105.txt".into();
+    let screen = display(860., 550.);
+    let shown = card(&[first.clone(), second], screen).unwrap();
+    assert_eq!(shown.rows.len(), 2);
+    assert!(shown.rows[0].1.contains("P-104.txt"));
+    assert!(shown.rows[1].1.contains("P-105.txt"));
+    let mut overlap = first.clone();
+    let Target::File { from, .. } = &mut overlap.target else {
+        unreachable!()
+    };
+    *from = "Other folder".into();
+    assert!(card(&[first, overlap], screen).is_none());
+}
+
+#[test]
+fn each_short_action_fits_on_one_measured_line() {
+    let changes = handoff();
+    let shown = card(&changes, display(860., 550.)).unwrap();
+    assert_eq!(shown.rows.len(), 2);
+    assert!(shown.rows[0].1.ends_with(r#"Queue → "Vendor review""#));
+    assert!(shown.rows[1].1.starts_with("Finder ·"));
+}
+
+#[test]
+fn a_clipped_or_unmeasurable_handoff_cannot_be_offered() {
+    let changes = handoff();
+    assert!(card(&changes, display(860., 50.)).is_none());
+    assert!(card(&changes, display(120., 600.)).is_none());
+    let screen = display(860., 550.);
+    assert!(workflow(&changes, screen, 58., |_| (f64::NAN, 17.)).is_none());
+    assert!(workflow(&changes, screen, 58., |_| (90., 60.)).is_none());
+    let mut huge = changes;
+    let Target::File { to, .. } = &mut huge[1].target else {
+        unreachable!()
+    };
+    *to = "Long folder name ".repeat(80);
+    assert!(card(&huge, screen).is_none());
+}
+
+#[test]
+fn ambiguous_or_unrelated_actions_never_get_a_workflow_card() {
+    let screen = display(860., 550.);
+    let mut changes = handoff();
+    assert!(card(&changes[..1], screen).is_none());
+    assert!(card(&changes[1..], screen).is_none());
+    changes.push(draft("Mail", "Reply"));
+    assert!(card(&changes, screen).is_none());
+    changes[2] = changes[1].clone();
+    assert!(card(&changes, screen).is_none());
+    changes.pop();
+    let Target::Cells { values, .. } = &mut changes[0].target else {
+        unreachable!()
+    };
+    values.push(values[0].clone());
+    assert!(card(&changes, screen).is_none());
+}
 
 fn draft(app: &str, label: &str) -> Change {
     Change {

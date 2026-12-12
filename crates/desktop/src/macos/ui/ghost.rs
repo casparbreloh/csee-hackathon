@@ -1,8 +1,11 @@
-use super::draw::{displays, frame, hex, overlay, text_field};
-use carry_agent::{Cell, Field};
-use carry_desktop::marker::{INSET, Placed, Rect, SINGLE_LINE, Spot, fits_inline, lines, place};
+use super::draw::{displays, frame, hex, overlay, screen_height, text_field, width};
+use carry_agent::{Cell, Change, Field};
+use carry_desktop::{
+    marker::{INSET, Placed, Rect, SINGLE_LINE, Spot, TAB_LABEL, fits_inline, lines, place},
+    preview,
+};
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
-use objc2_app_kit::{NSColor, NSFont, NSPanel, NSTextField, NSView};
+use objc2_app_kit::{NSColor, NSFont, NSPanel, NSScreen, NSTextField, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 const GHOST: u32 = 0x80829c;
@@ -54,6 +57,47 @@ fn fitted(
         probe.setStringValue(&NSString::from_str(text));
         measured(&probe)
     })
+}
+
+pub(crate) fn workflow(changes: &[Change], mtm: MainThreadMarker) -> Option<Ghost> {
+    let safe = NSScreen::mainScreen(mtm)?.visibleFrame();
+    let visible = Rect {
+        x: safe.origin.x,
+        y: safe.origin.y,
+        width: safe.size.width,
+        height: safe.size.height,
+    }
+    .flipped(screen_height(mtm));
+    let font = NSFont::systemFontOfSize_weight(BODY_FONT, 0.12);
+    let key = NSFont::systemFontOfSize_weight(13., 0.42);
+    let key_width = width(TAB_LABEL, &key, mtm) + 14.;
+    let probe = text_field("", &font, mtm);
+    let card = preview::workflow(changes, visible, key_width, |line| {
+        probe.setStringValue(&NSString::from_str(line));
+        (measured(&probe), probe.frame().size.height)
+    })?;
+    let area = card.frame;
+    let last = card.rows.last()?.0;
+    let panel = overlay(frame(area.x, area.y, area.width, area.height, mtm), mtm);
+    panel.setHasShadow(true);
+    let view = panel.contentView()?;
+    let layer = view.layer()?;
+    layer.setCornerRadius(16.);
+    layer.setBackgroundColor(Some(&hex(0x1d1d25).CGColor()));
+    layer.setBorderColor(Some(&hex(0x41414b).CGColor()));
+    layer.setBorderWidth(0.75);
+    let ink = hex(0xf5f5fc);
+    for (row, line) in card.rows {
+        let label = text_field(&line, &font, mtm);
+        label.setTextColor(Some(&ink));
+        if measured(&label) != row.width || label.frame().size.height > row.height {
+            return None;
+        }
+        let y = area.height - (row.y - area.y) - row.height;
+        centre(&label, row.x - area.x, y, row.height);
+        view.addSubview(&label);
+    }
+    Ghost::new(panel, Spot::Field, last, mtm)
 }
 
 pub(crate) fn cell(area: &Rect, cell: &Cell, mtm: MainThreadMarker) -> Option<Ghost> {

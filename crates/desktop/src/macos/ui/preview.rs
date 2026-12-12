@@ -1,5 +1,5 @@
 use super::{Offer, Pick, draw::screen, ghost};
-use crate::macos::offer::{adapter, bundle, retained, staged};
+use crate::macos::offer::{adapter, bundle, drawn, retained};
 use carry_agent::{OfferExit, Proposal};
 use carry_desktop::{
     marker::{CURSOR, Placed, Rect},
@@ -42,7 +42,8 @@ pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::
     for item in &items {
         println!("Offer · {item}");
     }
-    let mut shown = staged(&first, &areas, mtm).ok_or("Could not show the entire change")?;
+    let mut shown =
+        drawn(offer.changes(), &[areas], mtm).ok_or("Could not show the entire change")?;
     match shown.hold(&app, false, mtm)? {
         Pick::Primary => {
             let verified = match preview::accept_file(offer, path, retained(targets)).await {

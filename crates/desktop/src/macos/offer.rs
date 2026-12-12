@@ -187,6 +187,9 @@ pub(super) fn drawn(
     placed: &[Vec<Option<Area>>],
     mtm: MainThreadMarker,
 ) -> Option<Offer> {
+    if changes.len() > 1 && placed.len() == 1 {
+        return Offer::new(vec![ui::workflow(changes, mtm)?], 0, mtm);
+    }
     if changes.len() != placed.len() {
         return None;
     }
