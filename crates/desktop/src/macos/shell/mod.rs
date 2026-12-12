@@ -58,6 +58,12 @@ pub(super) trait Watch {
     fn asking(&self) -> bool {
         false
     }
+
+    fn remembered(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn forget(&mut self, _index: Option<usize>) {}
 }
 
 fn island_woke() {
@@ -172,7 +178,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             shown.show(mtm);
         }
         let drawing = front.borrow().overlay.is_some();
-        if let Some(status) = bar.render(&shell, drawing, now, mtm) {
+        if let Some(status) = bar.render(&shell, drawing, source.remembered(), now, mtm) {
             println!("Status: {}", status::word(status));
         }
         if !placed
@@ -242,6 +248,8 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
                     shell.pause_for(now, HOUR);
                     source.pause();
                 }
+                target::Action::Forget(index) => source.forget(Some(index)),
+                target::Action::ForgetAll => source.forget(None),
                 target::Action::Draw => {
                     let mut shown = front.borrow_mut();
                     let on = shown.overlay.is_none();
@@ -310,7 +318,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             continue;
         };
         shell.offering(true);
-        bar.render(&shell, drawing, Instant::now(), mtm);
+        bar.render(&shell, drawing, source.remembered(), Instant::now(), mtm);
         println!("Status: {}", status::word(Status::Offering));
         let result = source.offer(due, mtm).await;
         shell.offering(false);

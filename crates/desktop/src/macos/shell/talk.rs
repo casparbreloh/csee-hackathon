@@ -264,6 +264,7 @@ pub(super) fn describe(focus: &Focus) -> String {
                 .unwrap_or_default()
         ),
         Focus::Form { app, labels, .. } => format!("{app} · {} fields", labels.len()),
+        Focus::Files { app, names, .. } => format!("{app} · {} files", names.len()),
         Focus::Suggestion { changes } => format!("the suggestion · {} changes", changes.len()),
     }
 }

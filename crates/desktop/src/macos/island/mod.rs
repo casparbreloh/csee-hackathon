@@ -4,7 +4,7 @@ pub(crate) use self::keys::{Mode, Pressed, mode, pressed, watch};
 
 use super::{
     draw::Overlay,
-    ui::{colour, cursor_colour},
+    ui::{colour, cursor_colour, draws},
 };
 use carry_agent::Question;
 use carry_desktop::{
@@ -72,6 +72,7 @@ struct Shown {
     chat: bool,
     caption: &'static str,
     accent: u32,
+    draws: bool,
 }
 
 pub(crate) struct Panel {
@@ -264,6 +265,7 @@ impl Panel {
             chat: island.chatting(),
             caption: island.caption(),
             accent: accent(cursor_colour()),
+            draws: draws(),
         };
         if self.shown.as_ref() == Some(&shown) {
             return false;
@@ -322,11 +324,13 @@ impl Panel {
                 (11.5, 0.3, &muted),
                 mtm,
             );
-            let x = right(view, "✎ Draw", 10., 11.5, &ink, mtm);
-            self.rows.push((
-                NSRect::new(NSPoint::new(x - 6., 86. - 30.), NSSize::new(width - x, 30.)),
-                Input::Draw,
-            ));
+            if shown.draws {
+                let x = right(view, "✎ Draw", 10., 11.5, &ink, mtm);
+                self.rows.push((
+                    NSRect::new(NSPoint::new(x - 6., 86. - 30.), NSSize::new(width - x, 30.)),
+                    Input::Draw,
+                ));
+            }
             self.field
                 .setFrame(NSRect::new(NSPoint::new(PAD, 26.), NSSize::new(inner, 22.)));
             view.addSubview(&self.field);
@@ -627,6 +631,10 @@ impl Front {
     }
 
     pub(crate) fn draw(&mut self, on: bool, mtm: MainThreadMarker) {
+        if on && !draws() {
+            println!("Draw: hidden; set the CarryDraw default to turn it on");
+            return;
+        }
         match (on, self.overlay.take()) {
             (true, None) => {
                 println!("Draw: on");

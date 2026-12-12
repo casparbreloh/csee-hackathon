@@ -32,7 +32,9 @@ The Permissions window lists **Microphone** and **Speech Recognition** and reads
 
 ## Intent and the coordinator
 
-On release Carry reads the focus: names only. For Numbers this means the table, its column names, the selected row keys and, when the selection spans one column, that column. For other apps it means the field labels. The desktop then calls `Coordinator::request(Request { transcript, focus, session_id, at_ms })`. See [the agent README](../../agent/README.md#explicit-requests) for the model call, the grammar and binding.
+On release Carry reads the focus: names only. For Numbers this means the table, its column names, the selected row keys and, when the selection spans one column, that column. For Finder it means the selected file names and their folder relative to `CARRY_FILE_ROOT` (`carry_desktop::talk::files`). A selection outside the root, across folders or of a folder is no focus. For other apps it means the field labels.
+
+"remember: <when> go to <then>" and "never suggest <value>" become rules in [memory](../../agent/README.md#memory) after Tab confirms them in the [island](island.md#remember-and-forget). A correction that Tab verifies can become a rule too. The desktop then calls `Coordinator::request(Request { transcript, focus, session_id, at_ms })`. See [the agent README](../../agent/README.md#explicit-requests) for the model call, the grammar and binding.
 
 Set `CARRY_TALK_MODEL=1` to let the configured model (`CARRY_MODEL`, default `gpt-6-luna`) interpret free speech. Otherwise the offline grammar runs.
 

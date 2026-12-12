@@ -1,7 +1,8 @@
 use super::super::{Result, numbers::apple_script, text::Accessibility};
 use carry_agent::{request::Focus, text::Form};
-use carry_desktop::talk::selection;
+use carry_desktop::talk::{files, selection};
 use objc2_app_kit::NSWorkspace;
+use std::{env, fs, path::PathBuf};
 
 const SEPARATOR: char = '\u{1f}';
 const SCRIPT: &str = r#"tell application id "com.apple.Numbers"
@@ -34,6 +35,30 @@ const SCRIPT: &str = r#"tell application id "com.apple.Numbers"
     end tell
     return ""
 end tell"#;
+
+const FINDER: &str = r#"tell application "Finder"
+    set picked to selection
+    set out to ""
+    repeat with entry in picked
+        set out to out & (POSIX path of (entry as alias)) & linefeed
+    end repeat
+    return out
+end tell"#;
+
+fn finder() -> Result<Option<Focus>> {
+    let reply = apple_script(FINDER).map_err(|reason| format!("Finder focus failed: {reason}"))?;
+    let picked = reply
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let root = env::var_os("CARRY_FILE_ROOT")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+        .ok_or("Set CARRY_FILE_ROOT to the folder Carry may move files in")?;
+    let real = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    Ok(files(&real, &picked).or_else(|| files(&root, &picked)))
+}
 
 pub(in crate::macos) fn front_app() -> Option<String> {
     NSWorkspace::sharedWorkspace()
@@ -76,6 +101,9 @@ pub(in crate::macos) fn focus() -> Result<Option<Focus>> {
     };
     if app == "Numbers" {
         return numbers();
+    }
+    if app == "Finder" {
+        return finder();
     }
     let labels = Form::slots(&mut Accessibility::of(Some(&app))?)?
         .into_iter()

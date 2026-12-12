@@ -1,6 +1,7 @@
 use crate::{marker::Rect, talk::Key};
 use carry_agent::{
     Change, Target,
+    memory::Rule,
     request::{Focus, Request, Said, parse},
 };
 
@@ -11,6 +12,16 @@ pub const SECONDARY: u32 = 0x9aa0b2;
 pub const DONE_MS: u64 = 2_400;
 pub const UNCLEAR_MS: u64 = 1_800;
 pub const CHOICES: usize = 9;
+pub const FORGET_ALL: &str = "Forget all";
+const FORGET: &str = "✕ ";
+const RECALLS: [&str; 6] = [
+    "what do you remember",
+    "carry remembers",
+    "show memory",
+    "what have you remembered",
+    "forget",
+    "vergiss",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Display {
@@ -268,6 +279,43 @@ pub fn answer(changes: &[Change]) -> Vec<String> {
     } else {
         vec![format!("{line} and {} more", changes.len() - 1), app]
     }
+}
+
+pub fn remembered(rule: &Rule) -> Vec<String> {
+    let place = match rule {
+        Rule::Cells { app, table, .. } | Rule::Never { app, table, .. } => {
+            format!("{table} · {app}")
+        }
+        other => other.app().to_owned(),
+    };
+    vec![format!("Remember: {}", rule.describe()), place]
+}
+
+pub fn recalls(text: &str) -> bool {
+    let text = folded(text);
+    let text = text.trim_end_matches(['?', '.', '!']);
+    RECALLS.iter().any(|phrase| text.starts_with(phrase))
+}
+
+pub fn remembers(rules: &[String]) -> (String, Vec<String>) {
+    if rules.is_empty() {
+        return ("Carry remembers nothing yet".into(), Vec::new());
+    }
+    let mut options = rules
+        .iter()
+        .take(CHOICES - 1)
+        .map(|rule| format!("{FORGET}{rule}"))
+        .collect::<Vec<_>>();
+    options.push(FORGET_ALL.into());
+    ("Carry remembers · pick one to forget".into(), options)
+}
+
+pub fn forgotten(option: &str, rules: &[String]) -> Option<Option<usize>> {
+    if option == FORGET_ALL {
+        return Some(None);
+    }
+    let rule = option.strip_prefix(FORGET)?;
+    rules.iter().position(|kept| kept == rule).map(Some)
 }
 
 pub fn ask(text: &str, focus: Focus, session: &str, at_ms: u64) -> Request {

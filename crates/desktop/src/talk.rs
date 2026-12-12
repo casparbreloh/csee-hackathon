@@ -1,3 +1,6 @@
+use carry_agent::request::Focus;
+use std::path::{Component, Path};
+
 pub const HOLD_MS: u64 = 250;
 pub const KEY_SETTING: &str = "TalkKey";
 
@@ -154,4 +157,33 @@ pub fn selection(grid: &[Vec<String>], range: &str) -> Option<(Vec<String>, Opti
     }
     let column = (left == right).then(|| header[left].trim().to_owned());
     Some((rows, column))
+}
+
+pub fn files(root: &Path, picked: &[String]) -> Option<Focus> {
+    let mut folder = None;
+    let mut names = Vec::new();
+    for path in picked {
+        if path.ends_with('/') {
+            return None;
+        }
+        let relative = Path::new(path).strip_prefix(root).ok()?;
+        let mut parts = Vec::new();
+        for component in relative.components() {
+            let Component::Normal(part) = component else {
+                return None;
+            };
+            parts.push(part.to_str()?.to_owned());
+        }
+        let name = parts.pop()?;
+        let here = parts.join("/");
+        if folder.get_or_insert_with(|| here.clone()) != &here || names.contains(&name) {
+            return None;
+        }
+        names.push(name);
+    }
+    Some(Focus::Files {
+        app: "Finder".into(),
+        folder: folder?,
+        names,
+    })
 }
