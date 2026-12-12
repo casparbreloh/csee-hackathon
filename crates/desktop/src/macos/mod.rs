@@ -20,13 +20,16 @@ use carry_agent::{
     Adapter, Change, Context, Decision, DecisionError, Demonstration, OfferExit, Proposal, Receipt,
     Request, Step, Trace, openai, receipt,
 };
+use carry_desktop::shell::launch::Launch;
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::NSPoint;
 use std::{
     error::Error,
-    fs, thread,
+    fs,
+    path::Path,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -100,8 +103,8 @@ enum Mode {
     Suggest(String),
     Offer(Proposal),
     Operator { path: String, real_mouse: bool },
-    Shell(Vec<String>),
-    Live(Option<String>),
+    Scenarios(Vec<String>),
+    Live(Launch),
     Background(String),
     Hear(String),
     NotchPreview(String),
@@ -119,9 +122,10 @@ fn proposal(path: &str) -> Result<Proposal> {
 }
 
 const USAGE: &str = "Usage: carry-desktop [OPTION]
-  --shell                            Start all bundled workflows, learning and the Inspector
-  --shell --live <config.json>       Watch for workflows and enabled learning
-  --shell <scenario.json | folder>... Watch for scenarios
+  (no arguments)                     Start all bundled workflows, learning and the Inspector
+  --help                             Print this help
+  --live <config.json>               Watch the selected workflows and enabled learning
+  --scenarios <scenario.json | folder>... Watch for fixture scenarios
   --numbers | --both                 Run a local purchase demo
   --finder                           Run the Finder demo with a model
   --probe-d6 | --text-probe          Check marker placement
@@ -140,7 +144,7 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
 pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let mode = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] | ["--help"] => {
+        ["--help"] => {
             println!("{USAGE}");
             return Ok(());
         }
@@ -160,8 +164,8 @@ pub(super) async fn run() -> Result<()> {
             path: path.into(),
             real_mouse: true,
         },
-        ["--shell"] => Mode::Live(None),
-        ["--shell", "--live", config] => Mode::Live(Some(config.into())),
+        [] => Mode::Live(Launch::from_env(None)?),
+        ["--live", config] => Mode::Live(Launch::from_env(Some(Path::new(config)))?),
         ["--background-job", dir] => return background::guest(dir).await,
         ["--background", task, "--dry-run"] => return background::dry_run(task),
         ["--background-apply", dir] => return background::confirm_in_terminal(dir),
@@ -173,8 +177,8 @@ pub(super) async fn run() -> Result<()> {
         ["--record-demonstrations", seconds] => Mode::Record(seconds.parse().map_err(|_| USAGE)?),
         ["--demonstrations"] => Mode::Demonstrations { log: false },
         ["--demonstrations", "--log"] => Mode::Demonstrations { log: true },
-        ["--shell", ref paths @ ..] if !paths.is_empty() => {
-            Mode::Shell(paths.iter().map(|path| (*path).to_owned()).collect())
+        ["--scenarios", ref paths @ ..] if !paths.is_empty() => {
+            Mode::Scenarios(paths.iter().map(|path| (*path).to_owned()).collect())
         }
         _ => return Err(USAGE.into()),
     };
@@ -196,8 +200,8 @@ pub(super) async fn run() -> Result<()> {
             let (client, model) = openai()?;
             operator::run(&path, real_mouse, client, model, mtm).await
         }
-        Mode::Shell(paths) => shell::scenarios(&paths, mtm).await,
-        Mode::Live(config) => shell::live(config.as_deref(), mtm).await,
+        Mode::Scenarios(paths) => shell::scenarios(&paths, mtm).await,
+        Mode::Live(launch) => shell::live(launch, mtm).await,
         Mode::Background(task) => background::offer_once(&task, mtm),
         Mode::Hear(path) => talk::hear(path.as_ref()),
         Mode::NotchPreview(dir) => island::preview(dir.as_ref(), mtm),

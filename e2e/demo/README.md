@@ -48,7 +48,7 @@ Size follows the amount: Small is below 1,000 EUR, Standard is up to 9,999 EUR, 
 
 ## Run the demo in the VM
 
-`e2e/demo.sh` follows the [live checks](../README.md#run). It copies the kit to `~/Documents/carry-demo` because Numbers can't open documents on the VM share. It opens the table in Numbers (left) and `Intake` in Finder (right), hides other apps, and starts `carry-desktop --shell --live e2e/demo/live/demo.json` with `CARRY_FILE_ROOT` set to that copy. For each open request:
+`e2e/demo.sh` follows the [live checks](../README.md#run). It copies the kit to `~/Documents/carry-demo` because Numbers can't open documents on the VM share. It opens the table in Numbers (left) and `Intake` in Finder (right), hides other apps, and starts `carry-desktop --live e2e/demo/live/demo.json` with `CARRY_FILE_ROOT` set to that copy. For each open request:
 
 1. Bring `Intake` to the front with nothing selected, select the row, then type Category, Tab, Size and Return with real key events. Check that Carry stays quiet.
 2. Select the row's ID again. In Finder, type the file name so that type-select picks it. Check the trigger, then bring Numbers to the front. A selection made by AppleScript alone didn't reliably reach capture, but typing does.
@@ -77,7 +77,7 @@ Generate the kit, then open it the way the demo does:
 python3 e2e/demo/generate.py
 open -b com.apple.Numbers "$HOME/CarryWork/demo/Purchase requests.csv"   # rename the table to "Purchase requests"
 open "$HOME/CarryWork/demo/Intake"                                        # list view
-CARRY_FILE_ROOT=$HOME/CarryWork/demo cargo run --locked -p carry-desktop -- --shell --live e2e/demo/live/demo.json
+CARRY_FILE_ROOT=$HOME/CarryWork/demo cargo run --locked -p carry-desktop -- --live e2e/demo/live/demo.json
 ```
 
 Then do the prefix by hand. In Numbers, select P-241's ID, then type `New vendor` and `Standard` into Category and Size. Select the ID again, then `P-241.txt` in the `Intake` window, and switch back to Numbers. The ghost shows `Vendor review`, `Sam` and `Vendor review`, and Tab also files the request. Numbers must be at 125% zoom and unscrolled. The open rows are on top so they stay visible. Run `generate.py` again to reset.

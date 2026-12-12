@@ -104,7 +104,7 @@ Compare the `crates/desktop/src/macos/` records in the two reports. Both scenari
 
 ## What `shell` proves
 
-`e2e/shell.sh` starts `carry-desktop --shell` once with a table scenario (`numbers-orders.json`) and a text scenario (`textedit-reminder.json`), then runs every step against that one process. It opens the menu with a real click on the status item and finds menu items through System Events.
+`e2e/shell.sh` starts `carry-desktop --scenarios` once with a table scenario (`numbers-orders.json`) and a text scenario (`textedit-reminder.json`), then runs every step against that one process. It opens the menu with a real click on the status item and finds menu items through System Events.
 
 | Step | Proves |
 | --- | --- |
@@ -129,7 +129,7 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 
 ## What `live-loop` proves
 
-`e2e/live-loop.sh` starts `carry-desktop --shell --live crates/desktop/live/purchase.json` with live capture. It opens a fictional `Carry Observation Requests.csv` in Numbers (table renamed to `Purchase requests`) and a `Carry Observation Intake` folder with `P-104.txt` to `P-106.txt` under a fresh `CARRY_FILE_ROOT`. Selections are made with AppleScript. Nothing clicks the target cell, and the scenario never focuses an app on Carry's behalf. It needs the capture helper at the path baked into the binary.
+`e2e/live-loop.sh` starts `carry-desktop --live crates/desktop/live/purchase.json` with live capture. It opens a fictional `Carry Observation Requests.csv` in Numbers (table renamed to `Purchase requests`) and a `Carry Observation Intake` folder with `P-104.txt` to `P-106.txt` under a fresh `CARRY_FILE_ROOT`. Selections are made with AppleScript. Nothing clicks the target cell, and the scenario never focuses an app on Carry's behalf. It needs the capture helper at the path baked into the binary.
 
 | Step | Proves |
 | --- | --- |
@@ -143,7 +143,7 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 
 - On a dedicated Mac or VM, `bash e2e/learn.sh fast` enters two same-row copy examples without the usual wait between rows. It checks that Carry captures both edits, offers the third row’s own value without writing, and verifies the write on Tab.
 
-`e2e/learn.sh` starts `carry-desktop --shell --live crates/desktop/live/learn.json`. That runs the two purchase workflows and learning from repeated edits in one shell, with no workflow or template for any case below. Edits are typed with real key events (`input type`, `return`, `tab`, `key 8 cmd`). Numbers cells and Finder files are selected with AppleScript, and form fields with real clicks. A Numbers selection is read back and retried up to three times, because AppleScript sometimes doesn't apply it. The data is fictional: a new `Workshop` table, a `Returns` table, the fictional form app [`requests.swift`](requests.swift) (built into `target/e2e/Carry Requests.app`, bundle `com.example.carry-requests`) with three request windows, and `Scan-01.pdf` to `Scan-05.pdf` in `Inbox` under a fresh `CARRY_FILE_ROOT`.
+`e2e/learn.sh` starts `carry-desktop --live crates/desktop/live/learn.json`. That runs the two purchase workflows and learning from repeated edits in one shell, with no workflow or template for any case below. Edits are typed with real key events (`input type`, `return`, `tab`, `key 8 cmd`). Numbers cells and Finder files are selected with AppleScript, and form fields with real clicks. A Numbers selection is read back and retried up to three times, because AppleScript sometimes doesn't apply it. The data is fictional: a new `Workshop` table, a `Returns` table, the fictional form app [`requests.swift`](requests.swift) (built into `target/e2e/Carry Requests.app`, bundle `com.example.carry-requests`) with three request windows, and `Scan-01.pdf` to `Scan-05.pdf` in `Inbox` under a fresh `CARRY_FILE_ROOT`.
 
 | Step | Proves |
 | --- | --- |

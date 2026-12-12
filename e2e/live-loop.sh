@@ -123,7 +123,7 @@ printf '%s\n' "$CONFIG_FILES" | jq -s \
     --arg binary_sha256 "${BIN_SHA%% *}" --slurpfile config "$CONFIG" \
     '{checkout_revision: $revision, binary_sha256: $binary_sha256, live_config: $config[0], config_files: .}' \
     > "$RUN_DIR/run.json" || die "could not write run metadata"
-app_start --shell --live "$CONFIG"
+app_start --live "$CONFIG"
 wait_for '^Status item at ' 15
 read -r ITEM_X ITEM_Y ITEM_W ITEM_H <<< "$(system_events "get {position, size} of $(menu_path)" | tr -d ',')"
 [ -n "${ITEM_H:-}" ] && [ "$ITEM_H" -gt 0 ]

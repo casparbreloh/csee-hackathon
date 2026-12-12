@@ -186,7 +186,7 @@ numbers_window
 info "numbers window" "$WIN_X $WIN_Y $WIN_W $WIN_H"
 
 export CARRY_FILE_ROOT=$DEMO
-app_start --shell --live "$CONFIG"
+app_start --live "$CONFIG"
 wait_for '^Status item at ' 15
 read -r ITEM_X ITEM_Y ITEM_W ITEM_H <<< "$(system_events "get {position, size} of $(menu_path)" | tr -d ',')"
 wait_for '^Status: watching' 10

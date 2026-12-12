@@ -1,6 +1,6 @@
 # Live event inspector
 
-- Launch Carry with `--shell` to use **Events** and **Carry Trace** live in one Inspector. For an explicit live config, enable it with `CARRY_TRACE_INSPECTOR_PORT`. Switch tabs to see the same capture from two perspectives. Build comparisons belong to the evaluator.
+- Launch Carry with no arguments to use **Events** and **Carry Trace** live in one Inspector. For an explicit live config, enable it with `CARRY_TRACE_INSPECTOR_PORT`. Switch tabs to see the same capture from two perspectives. Build comparisons belong to the evaluator.
 
 - Standalone developer tool: one Rust process uses `MacosCapture`, serves built React + Mantine assets and streams normalized `Observation` JSON over server-sent events. Capture does not invoke Desktop, Agent, or a model.
 - Build the frontend with a compatible Node.js version (22.12+ on the Node 22 line): `npm --prefix crates/observation/inspector ci && npm --prefix crates/observation/inspector run build`.

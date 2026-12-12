@@ -60,24 +60,24 @@ Offline workflows do not read credentials or call a model. See [observation deci
 ## Try Carry on macOS
 
 ```sh
-cargo run --locked -p carry-desktop -- --shell
+cargo run --locked -p carry-desktop
 ```
 
-This starts the [live shell](crates/desktop/docs/live-loop.md) with the bundled workflows, learning, and the loopback Inspector. Build the [Inspector UI](crates/observation/docs/inspector.md) once to view it in a browser. Carry prints its URL and file root. Without arguments or with `--help`, Carry prints usage and exits. The standalone `--finder` demo uses the [shared model settings](#shared-model-settings).
+This starts the [live shell](crates/desktop/docs/live-loop.md) with the bundled workflows, learning, and the loopback Inspector. Build the [Inspector UI](crates/observation/docs/inspector.md) once to view it in a browser. Carry prints its URL and file root. Use `--help` to print usage without starting Carry. The standalone `--finder` demo uses the [shared model settings](#shared-model-settings).
 
 Use a dedicated Mac desktop session for interactive tests. Grant Accessibility to the app launching Carry. The [agent evaluation](crates/agent/README.md) runs without focusing apps or sending input.
 
 ### Learn from repeated edits
 
 ```sh
-CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
+CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --live crates/desktop/live/learn.json
 ```
 
 With [learning enabled](crates/desktop/docs/live-loop.md#learned-routines), repeat the same edit on two different rows, forms or files. Move to a third matching item. Carry can show a [Tab marker](crates/desktop/docs/marker.md) without a written workflow. Press **Tab** once to recheck the item and apply the visible changes together. **Esc** dismisses the suggestion. Carry ignores matching echoes of its own writes for 60 seconds. Pausing clears the examples.
 
 Carry also keeps a small [memory](crates/agent/README.md#memory) of rules in `~/Library/Application Support/Carry/memory.json` (set `CARRY_MEMORY` to move it). A correction you accept, "remember: new vendors go to Vendor review" typed in the [island](crates/desktop/docs/island.md) or said, and a learned offer you accept become rules that survive a restart. **Carry remembers** in the menu lists them, with ✕ to forget one.
 
-The sample also watches the purchase workflows. Use `--shell --live crates/desktop/live/purchase.json` to watch just those workflows. See the [fictional learning scenarios](e2e/README.md#what-learn-proves) for setup.
+The sample also watches the purchase workflows. Use `--live crates/desktop/live/purchase.json` to watch just those workflows. See the [fictional learning scenarios](e2e/README.md#what-learn-proves) for setup.
 
 ### Numbers
 
@@ -114,7 +114,7 @@ These demos run once. **Esc**, another key, a click or scrolling dismisses the s
 ### Menu bar
 
 ```sh
-cargo run --locked -p carry-desktop -- --shell crates/agent/tests/fixtures/numbers-orders.json crates/agent/tests/fixtures/textedit-reminder.json
+cargo run --locked -p carry-desktop -- --scenarios crates/agent/tests/fixtures/numbers-orders.json crates/agent/tests/fixtures/textedit-reminder.json
 ```
 
 Carry stays in the menu bar and offers each scenario whenever its app is frontmost and the change still applies. After Tab or Esc it keeps watching. Pause, Recent receipts and Permissions are in the menu. See [the menu-bar shell](crates/desktop/docs/shell.md).

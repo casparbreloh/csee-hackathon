@@ -143,7 +143,7 @@ memory_has() { [ -f "$CARRY_MEMORY" ] && grep -q "$1" "$CARRY_MEMORY"; }
 
 start_carry() {
     cat "$LOG" >> "$RUN_DIR/carry-all.log" 2>/dev/null
-    app_start --shell --live "$CONFIG"
+    app_start --live "$CONFIG"
     wait_for '^Status item at ' 15 || return 1
     read -r ITEM_X ITEM_Y ITEM_W ITEM_H <<< "$(system_events "get {position, size} of $(menu_path)" | tr -d ',')"
     wait_for '^Status: watching' 10

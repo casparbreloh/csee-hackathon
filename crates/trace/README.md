@@ -12,7 +12,7 @@ Enable the loopback Inspector stream and/or a local recording on the configured 
 
 ```sh
 CARRY_TRACE_INSPECTOR_PORT=8787 CARRY_TRACE_RECORDING=carry.ndjson \
-  cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/purchase.json
+  cargo run --locked -p carry-desktop -- --live crates/desktop/live/purchase.json
 curl -N http://127.0.0.1:8787/api/carry-trace
 ```
 

@@ -7,7 +7,7 @@
 
 ```sh
 CARRY_TRACE_INSPECTOR_PORT=8042 CARRY_MEMORY="$(mktemp -d)/memory.json" \
-  cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/inventory-recount.json
+  cargo run --locked -p carry-desktop -- --live crates/desktop/live/inventory-recount.json
 ```
 
 ## Session

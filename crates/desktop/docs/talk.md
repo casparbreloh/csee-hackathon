@@ -13,7 +13,7 @@ Hold a key, speak, and let go. Carry answers the way it always does: grey ghosts
 - **Tab hold vs tap.** Tab held for at least `HOLD_MS` (250 ms) talks. A shorter press accepts, as before. Carry swallows the Tab down and decides on release or when the threshold passes, so a held Tab never reaches the app. Auto-repeat is ignored. The rule lives in `carry_desktop::talk::Press` and is covered by `tests/talk.rs`.
 - **Talk key setting.** The default is right ⌥. Set `TalkKey` in the user defaults of `carry-desktop` to `right-option`, `right-command`, `right-control` or `fn`. A listen-only event tap watches the key's device-specific modifier bit, so the left ⌥ never talks.
 - **Right ⌥ tap vs hold.** A press shorter than `HOLD_MS` opens or closes the [island](island.md) chat. A longer one talks.
-- Talk runs only in the menu-bar shell's live loop (`--shell --live`). It keeps working while Carry is inactive, because it is an explicit request.
+- Talk runs only in the menu-bar shell's live loop (the default or `--live <config.json>`). It keeps working while Carry is inactive, because it is an explicit request.
 
 ## Marker states
 

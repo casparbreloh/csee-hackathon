@@ -125,7 +125,7 @@ nap 1
 numbers_window
 
 export CARRY_FILE_ROOT=$DEMO
-app_start --shell --live "$CONFIG"
+app_start --live "$CONFIG"
 wait_for '^Talk: tap ' 15
 check "talk is ready" $? "$(grep -E '^Talk' "$LOG" | paste -sd ';' -)" || finish
 if [ "${E2E_SPEECH:-audio}" = audio ]; then

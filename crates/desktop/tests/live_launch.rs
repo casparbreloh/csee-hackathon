@@ -3,18 +3,56 @@
 use carry_desktop::shell::launch::Launch;
 use std::{fs, path::Path, process::Command};
 
+fn with_invalid_inspector_port() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_carry-desktop"));
+    command.env("CARRY_TRACE_INSPECTOR_PORT", "not-a-port");
+    command
+}
+
 #[test]
-fn help_advertises_the_single_command_for_the_live_shell() {
-    let help = Command::new(env!("CARGO_BIN_EXE_carry-desktop"))
+fn help_prints_usage_without_starting_carry() {
+    let help = with_invalid_inspector_port()
         .arg("--help")
         .output()
         .unwrap();
 
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.starts_with("Usage: carry-desktop"), "{help}");
+    assert!(help.contains("Start all bundled workflows"), "{help}");
+}
+
+#[test]
+fn no_arguments_start_validating_live_settings_instead_of_printing_help() {
+    let start = with_invalid_inspector_port().output().unwrap();
+
     assert!(
-        help.lines().any(|line| line.starts_with("  --shell  ")),
-        "{help}"
+        !start.status.success(),
+        "bare launch did not validate the port"
+    );
+    assert!(start.stdout.is_empty());
+    let error = String::from_utf8(start.stderr).unwrap();
+    assert!(
+        error.contains("CARRY_TRACE_INSPECTOR_PORT must be a port number"),
+        "{error}"
+    );
+}
+
+#[test]
+fn live_accepts_a_workflow_config_without_a_shell_flag() {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("live/inventory-recount.json");
+
+    let start = with_invalid_inspector_port()
+        .arg("--live")
+        .arg(config)
+        .output()
+        .unwrap();
+
+    assert!(!start.status.success());
+    let error = String::from_utf8(start.stderr).unwrap();
+    assert!(
+        error.contains("CARRY_TRACE_INSPECTOR_PORT must be a port number"),
+        "{error}"
     );
 }
 

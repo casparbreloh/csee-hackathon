@@ -258,7 +258,7 @@ nap 0.5
 numbers_window
 
 export CARRY_FILE_ROOT=$DEMO
-app_start --shell --live "$CONFIG"
+app_start --live "$CONFIG"
 wait_for '^Status: watching' 60
 [ "$(count_of '^Watching workflow ')" = 1 ]
 check "live shell watches the demo workflow" $? "$(grep -a '^Watching workflow' "$LOG" | paste -sd ';' -)" || finish

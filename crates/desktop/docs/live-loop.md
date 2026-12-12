@@ -1,8 +1,8 @@
 # Live loop
 
-`carry-desktop --shell` runs the live loop in one menu-bar shell: capture → workflow trigger → routine → offer → Tab. The [bundled config](../live/all.json) watches Numbers → Finder, Finder → Numbers, Mail → Numbers, and Inventory Recount together, enables repeated-edit learning, and serves the Inspector on loopback port `8787`. It does not open or stage workflow fixtures.
+`carry-desktop` with no arguments runs the live loop in one menu-bar shell: capture → workflow trigger → routine → offer → Tab. The [bundled config](../live/all.json) watches Numbers → Finder, Finder → Numbers, Mail → Numbers, and Inventory Recount together, enables repeated-edit learning, and serves the Inspector on loopback port `8787`. It does not open or stage workflow fixtures.
 
-- Use `--shell --live <config.json>` to choose a different workflow list. For example, [purchase.json](../live/purchase.json) watches just the two Finder handoffs.
+- Use `--live <config.json>` to choose a different workflow list. For example, [purchase.json](../live/purchase.json) watches just the two Finder handoffs.
 - If `CARRY_FILE_ROOT` is unset, each live launch creates and prints a fresh temporary folder for workflow files. Put fictional Finder inputs and destination folders there. Carry leaves it behind for inspection after exit. Set `CARRY_FILE_ROOT` to an existing directory to reuse files between runs.
 
 | Layer | Owner | Code |
@@ -30,7 +30,7 @@ The live config names the [request profiles](../../observation/docs/request-prof
 Add `"learn": true` to also learn from repeated edits, next to the workflows. With learning on, `workflows` may be empty. [`learn.json`](../live/learn.json) runs the two purchase workflows and learning together:
 
 ```sh
-CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
+CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --live crates/desktop/live/learn.json
 ```
 
 ### Inventory Recount

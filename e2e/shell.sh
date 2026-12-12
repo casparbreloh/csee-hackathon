@@ -132,7 +132,7 @@ e2e_start "shell-$MODE"
 numbers_close_all
 textedit 'close every document saving no' > /dev/null
 record_start
-app_start --shell "$TABLE_FIXTURE" "$TEXT_FIXTURE"
+app_start --scenarios "$TABLE_FIXTURE" "$TEXT_FIXTURE"
 
 wait_for '^Status item at ' 15
 line=$(grep -m1 '^Status item at ' "$LOG")

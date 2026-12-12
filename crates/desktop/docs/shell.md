@@ -1,9 +1,9 @@
 # Menu-bar shell
 
-`carry-desktop --shell <scenario.json | folder>...` runs Carry as a long-running menu-bar app. It watches for offers, shows each one with the same ghost, keys and shared executor as `--offer`, and then goes back to watching. It doesn't exit after Tab, Esc or expiry.
+`carry-desktop --scenarios <scenario.json | folder>...` runs Carry as a long-running menu-bar app. It watches for offers, shows each one with the same ghost, keys and shared executor as `--offer`, and then goes back to watching. It doesn't exit after Tab, Esc or expiry.
 
 ```sh
-cargo run --locked -p carry-desktop -- --shell \
+cargo run --locked -p carry-desktop -- --scenarios \
     crates/agent/tests/fixtures/numbers-orders.json \
     crates/agent/tests/fixtures/textedit-reminder.json
 ```
@@ -46,7 +46,7 @@ offer(Due) -> Option<Settled>   present it; Some(receipt) after Tab
 
 The current source, [`src/macos/shell/source.rs`](../src/macos/shell/source.rs), watches the scenarios given on the command line. A scenario is due when its app is frontmost, its first in-place change is still current (the adapter's `current` read matches the `before` values) and the change can be placed on screen. Each appearance fires once: `carry_desktop::shell::Trigger` waits for the scenario to stop being due before it fires again.
 
-`--shell --live <config.json>` uses the [live loop](live-loop.md) source in [`src/macos/shell/live.rs`](../src/macos/shell/live.rs) instead: observation's `LiveSource` plus Agent's coordinator. Pause stops capture there, and the state line shows workflow progress. The shell, menu and state are the same for both sources.
+`--live <config.json>` uses the [live loop](live-loop.md) source in [`src/macos/shell/live.rs`](../src/macos/shell/live.rs) instead: observation's `LiveSource` plus Agent's coordinator. Pause stops capture there, and the state line shows workflow progress. The shell, menu and state are the same for both sources.
 
 ## State
 

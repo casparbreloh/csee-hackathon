@@ -150,7 +150,7 @@ nap 1
 numbers_window
 
 export CARRY_FILE_ROOT=$DEMO
-app_start --shell --live "$CONFIG"
+app_start --live "$CONFIG"
 wait_for '^Status item at ' 15
 read -r ITEM_X ITEM_Y ITEM_W ITEM_H <<< "$(system_events "get {position, size} of $(menu_path)" | tr -d ',')"
 [ -n "${ITEM_H:-}" ] && [ "$ITEM_H" -gt 0 ]

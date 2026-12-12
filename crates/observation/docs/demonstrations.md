@@ -45,7 +45,7 @@ A step joins the most recently updated case whose item it **names** as a whole t
 
 ## Storage and privacy
 
-- **Opt-in.** Nothing is recorded unless the host builds a `Recorder`. In the desktop that means `--record-demonstrations <seconds>` or `CARRY_DEMONSTRATIONS=1` with `--shell --live`.
+- **Opt-in.** Nothing is recorded unless the host builds a `Recorder`. In the desktop that means `--record-demonstrations <seconds>` or `CARRY_DEMONSTRATIONS=1` with `--live`.
 - **Local.** The default folder is `~/Library/Application Support/Carry/demonstrations`, or `CARRY_DEMONSTRATIONS_DIR`. It holds `changes.ndjson` (the same `ChangeEvent`/`Presence` lines that `LiveSource::replay_changes` reads) and `keyframes/<session>-<sequence>.jpg`. Folders are `0700` and files `0600`. Nothing is sent to Langfuse or a model. A case leaves the process only as optional operator input when the user runs computer use.
 - **Never recorded:** changes in denylisted apps (the same `ChangeConfig` list as change capture, plus `deny`), `AXSecureTextField` fields, and presences in denied apps. They are dropped before anything is written or captured, so they also never get a keyframe.
 

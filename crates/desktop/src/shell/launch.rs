@@ -1,6 +1,6 @@
 use carry_agent::live::LiveConfig;
 use std::{
-    fs, io,
+    env, fs, io,
     path::{Path, PathBuf},
 };
 
@@ -11,6 +11,24 @@ pub struct Launch {
 }
 
 impl Launch {
+    pub fn from_env(config: Option<&Path>) -> io::Result<Self> {
+        let port = env::var_os("CARRY_TRACE_INSPECTOR_PORT")
+            .map(|value| {
+                value
+                    .to_str()
+                    .and_then(|port| port.parse().ok())
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "CARRY_TRACE_INSPECTOR_PORT must be a port number (0–65535)",
+                        )
+                    })
+            })
+            .transpose()?;
+        let root = env::var_os("CARRY_FILE_ROOT");
+        Self::load(config, root.as_deref().map(Path::new), port)
+    }
+
     pub fn load(
         config: Option<&Path>,
         file_root: Option<&Path>,

@@ -139,7 +139,7 @@ run_correction() {
     e2e_cleanup
     APP_PID=
     LOG=$RUN_DIR/correction.log
-    app_start --shell --live "$FIXTURE/corrected-live.json"
+    app_start --live "$FIXTURE/corrected-live.json"
     wait_for '^Status: watching$' 20
     check 'Carry started watching for the corrected receipt' $? || finish
     cp "$FIXTURE/correction.eml" "$RUN_DIR/mail/" && open -b com.apple.mail "$RUN_DIR/mail/correction.eml"
@@ -188,7 +188,7 @@ cp "$RUN_DIR/distractor.txt" "$CARRY_FILE_ROOT/Intake/$DISTRACTOR.txt" || die 'c
 stage_numbers
 check 'staged Numbers workbook with both orders' $? || finish
 DISTRACTOR_BEFORE=$(row A5:E5) || die 'could not read distractor row'
-app_start --shell --live "$FIXTURE/live.json"
+app_start --live "$FIXTURE/live.json"
 wait_for '^Status: watching$' 20
 check 'Carry started watching' $? || finish
 open -R "$RUN_DIR/mail/invoice.eml" && open -b com.apple.mail "$RUN_DIR/mail/invoice.eml"
