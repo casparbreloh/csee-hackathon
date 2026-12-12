@@ -162,6 +162,12 @@ async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
         |c| c.recent.clear(),
         |c| c.recent.reverse(),
         |c| c.recent.last_mut().unwrap().item = "P-105".into(),
+        |c| {
+            c.selected.as_mut().unwrap().id = "Café".into();
+            c.recent[0].item = "Cafe\u{301}".into();
+            c.recent[0].activity = "Withdrawn by the requester".into();
+            c.recent[1].item = "Café".into();
+        },
         |c| c.recent[0].item = "\u{2800}".into(),
         |c| c.recent[1].activity = " \u{200b}\t".into(),
         |c| c.demonstrations[0].events[0].app = "Ma\u{200b}il".into(),
@@ -233,7 +239,11 @@ async fn routing_preserves_raw_names_and_requires_exact_permission() {
     assert_eq!(offer.destination(), queue);
     input.destinations[0] = "Café".into();
     input.demonstrations[1].result.queue = "Purchasing".into();
-    assert!(matches!(decision(&input, cite).await, Decision::Wait));
+    let http = RecordingHttpClient::new(response(cite).to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let result = decide(&client, "test", &input).await.unwrap();
+    assert_eq!(http.requests().len(), 1);
+    assert!(matches!(result, Decision::Wait));
 }
 
 #[tokio::test]

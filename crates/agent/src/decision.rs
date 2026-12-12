@@ -45,7 +45,13 @@ fn valid_events(events: &[Activity]) -> bool {
 impl Context {
     fn eligible_selection(&self) -> Option<&Request> {
         let selected = self.selected.as_ref()?;
-        if self.recent.last()?.item != selected.id || !valid_events(&self.recent) {
+        if self.recent.last()?.item != selected.id
+            || !valid_events(&self.recent)
+            || self
+                .recent
+                .iter()
+                .any(|event| event.item != selected.id && same_identity(&event.item, &selected.id))
+        {
             return None;
         }
         let ids = self
@@ -130,6 +136,10 @@ fn has_text(text: &str) -> bool {
 
 pub(crate) fn visible(text: &str) -> bool {
     safe_text(text) && has_text(text)
+}
+
+pub(crate) fn same_identity(left: &str, right: &str) -> bool {
+    NFC.normalize(left) == NFC.normalize(right)
 }
 
 pub(crate) fn canonical_keys<'a>(

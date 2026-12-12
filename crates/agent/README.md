@@ -4,7 +4,7 @@ A demonstration pairs one request’s ordered events with its observed final que
 
 Keep `kind` first in every variant of the response schema. In live Luna replays, putting a citation before the decision led to missed offers. The offer cites a demonstrated request with `source_id`.
 
-Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each example must have a unique ID, nonempty events for that ID, and a final result. The latest recent event must describe the selection. Treat a demonstrated final queue as terminal for this single-step workflow. Invalid context yields `Wait` before the model call. Invalid model output is an error.
+Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each example needs a distinct request ID, visible events for that ID and a final result. The latest event must name the selection exactly. Use one spelling of the selected ID throughout the activity and omit the current queue from the destinations. Carry rejects duplicate request IDs or destinations, including canonically equivalent Unicode spellings. Citations and queue permissions still require exact strings. Treat a demonstrated final queue as terminal for this single-step workflow. Invalid context yields `Wait` before the model call. Invalid model output is an error.
 
 A confirmed move requires an exact match on both ID and queue from a fresh read. A stale selection stops before the move. A missing, failed or mismatched read after a move means `Unverified`. Never automatically repeat a move to fix missing evidence.
 
