@@ -195,10 +195,9 @@ fn idle(island: &Island) -> Face {
 }
 
 pub fn face(island: &Island, listened_ms: u64) -> Face {
-    let cursor = Some(Mark::Glyph(Glyph::Cursor));
     if island.chatting() {
         return Face {
-            left: cursor,
+            left: None,
             right: None,
             below: Below::Chat {
                 turns: island
@@ -212,7 +211,7 @@ pub fn face(island: &Island, listened_ms: u64) -> Face {
         };
     }
     let dropped = |below| Face {
-        left: Some(Mark::Glyph(Glyph::Cursor)),
+        left: None,
         right: None,
         below,
     };
@@ -231,7 +230,7 @@ pub fn face(island: &Island, listened_ms: u64) -> Face {
             },
         },
         View::Thinking { .. } => Face {
-            left: cursor,
+            left: Some(Mark::Glyph(Glyph::Cursor)),
             right: Some(Mark::Glyph(Glyph::Dots)),
             below: Below::Nothing,
         },
