@@ -18,6 +18,8 @@ pub(super) enum Action {
     Draw,
     Permissions,
     Quit,
+    Chat,
+    Allow,
     Colour(usize),
     Settings(usize),
 }
@@ -33,6 +35,8 @@ impl Action {
             Self::Draw => 3,
             Self::Permissions => 4,
             Self::Quit => 5,
+            Self::Chat => 6,
+            Self::Allow => 7,
             Self::Colour(index) => COLOUR + index as isize,
             Self::Settings(index) => SETTINGS + index as isize,
         }
@@ -45,6 +49,8 @@ impl Action {
             3 => Self::Draw,
             4 => Self::Permissions,
             5 => Self::Quit,
+            6 => Self::Chat,
+            7 => Self::Allow,
             COLOUR..SETTINGS => Self::Colour((tag - COLOUR) as usize),
             SETTINGS.. => Self::Settings((tag - SETTINGS) as usize),
             _ => return None,

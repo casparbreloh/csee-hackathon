@@ -5,5 +5,5 @@ mod speech;
 pub(super) use self::{
     focus::focus,
     keys::{pressed, tab_ups, talk_down, watch},
-    speech::{Engine, Grant, microphone, recognition},
+    speech::{Engine, Grant, Offline, microphone, recognition},
 };

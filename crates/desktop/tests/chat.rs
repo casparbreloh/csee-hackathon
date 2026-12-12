@@ -1,0 +1,238 @@
+use carry_desktop::island::{
+    DONE_MS, Entry, Hint, History, Island, Miss, Pane, SAID_MS, TURNS, Turn, View, language,
+};
+
+fn you(text: &str) -> Turn {
+    Turn::You(text.into())
+}
+
+fn turns(island: &Island) -> Vec<Turn> {
+    island.history().turns().cloned().collect()
+}
+
+#[test]
+fn the_history_keeps_order_caps_the_turns_and_clears() {
+    let mut history = History::default();
+    assert!(history.is_empty());
+    for at in 1..=TURNS + 2 {
+        history.push(you(&format!("request {at}")));
+    }
+    let kept = history.turns().cloned().collect::<Vec<_>>();
+    assert_eq!(kept.len(), TURNS);
+    assert_eq!(kept.first(), Some(&you("request 3")), "the oldest turns go");
+    assert_eq!(
+        kept.last(),
+        Some(&you(&format!("request {}", TURNS + 2))),
+        "the newest turn is at the bottom"
+    );
+    history.clear();
+    assert!(history.is_empty());
+    assert_eq!(history.turns().count(), 0);
+}
+
+#[test]
+fn typed_and_spoken_requests_become_you_turns_in_one_history() {
+    let mut island = Island::new(true);
+    island.enter(Entry::Menu);
+    assert_eq!(
+        island.send("  set these to Vendor review "),
+        Some("set these to Vendor review".into())
+    );
+    island.answer(vec![
+        "Set 3 rows to Vendor review".into(),
+        "Queue · Numbers".into(),
+    ]);
+    island.settled("All 3 changes verified", true, 1_000);
+    island.listen();
+    island.partial("set these");
+    assert_eq!(
+        turns(&island).len(),
+        3,
+        "a partial transcript is not a turn yet"
+    );
+    island.heard("set these to Purchasing");
+    island.miss(Miss::Unknown("set these to Purchasing".into()), 2_000);
+    assert_eq!(
+        turns(&island),
+        vec![
+            you("set these to Vendor review"),
+            Turn::Answer(vec![
+                "Set 3 rows to Vendor review".into(),
+                "Queue · Numbers".into()
+            ]),
+            Turn::Done {
+                line: "All 3 changes verified".into(),
+                verified: true
+            },
+            you("set these to Purchasing"),
+            Turn::Missed(Miss::Unknown("set these to Purchasing".into())),
+        ]
+    );
+    assert!(!turns(&island)[0].carry() && turns(&island)[1].carry());
+    assert_eq!(island.send("   "), None);
+    assert_eq!(turns(&island).len(), 5, "an empty message is not a turn");
+}
+
+#[test]
+fn the_history_outlives_collapsing_and_clear_empties_it() {
+    let mut island = Island::new(true);
+    island.enter(Entry::Tap);
+    island.send("hello");
+    island.reply("Yes, I hear you.", 500);
+    assert_eq!(island.view(), &View::Replied("Yes, I hear you.".into()));
+    assert!(!island.tick(500 + SAID_MS - 1));
+    assert!(island.tick(500 + SAID_MS));
+    assert_eq!(island.view(), &View::Compact);
+    island.enter(Entry::Click);
+    assert!(island.chatting());
+    assert_eq!(
+        turns(&island),
+        vec![you("hello"), Turn::Reply("Yes, I hear you.".into())]
+    );
+    island.clear();
+    assert!(island.history().is_empty());
+    assert!(island.chatting(), "Clear keeps the chat open");
+}
+
+#[test]
+fn a_question_sits_inline_and_its_choice_continues_the_request() {
+    let mut island = Island::new(true);
+    island.enter(Entry::Menu);
+    island.send("set these to Hold");
+    island.ask(
+        "Which column gets Hold?",
+        vec!["Supplier".into(), "Category".into(), "Queue".into()],
+    );
+    assert_eq!(
+        turns(&island).last(),
+        Some(&Turn::Question {
+            question: "Which column gets Hold?".into(),
+            options: vec!["Supplier".into(), "Category".into(), "Queue".into()],
+        })
+    );
+    assert_eq!(island.key('3'), Some("Queue".into()));
+    assert_eq!(
+        island.view(),
+        &View::Thinking {
+            asked: "Queue".into()
+        }
+    );
+    assert_eq!(turns(&island).last(), Some(&you("Queue")));
+    island.answer(vec!["Set 2 rows to Hold".into()]);
+    assert_eq!(turns(&island).len(), 4);
+}
+
+#[test]
+fn the_menu_item_and_a_click_on_the_island_open_the_chat() {
+    let mut island = Island::new(false);
+    island.enter(Entry::Menu);
+    assert!(island.chatting());
+    island.enter(Entry::Menu);
+    assert!(island.chatting(), "the menu item never closes the chat");
+    island.escape();
+
+    island.enter(Entry::Click);
+    assert!(island.chatting(), "a click on the compact island opens it");
+    island.escape();
+    assert!(!island.chatting());
+
+    island.enter(Entry::Tap);
+    assert!(island.chatting());
+    island.enter(Entry::Tap);
+    assert!(!island.chatting(), "a tap still toggles");
+
+    island.listen();
+    island.enter(Entry::Click);
+    assert!(!island.chatting(), "a click while listening does nothing");
+    island.heard("set these to Hold");
+    island.enter(Entry::Menu);
+    assert!(!island.chatting(), "nothing to type while Carry thinks");
+    island.ask("Which column gets Hold?", vec!["Queue".into()]);
+    island.enter(Entry::Click);
+    assert!(
+        island.chatting(),
+        "a click beside the choices starts typing"
+    );
+}
+
+#[test]
+fn an_unheard_key_shows_the_input_monitoring_hint() {
+    let mut island = Island::new(true);
+    assert_eq!(island.hint(), Hint::Talk("hold right ⌥ to talk".into()));
+    island.hear_key(false, "right ⌥");
+    assert_eq!(
+        island.hint(),
+        Hint::Allow("Allow Input Monitoring to use right ⌥".into())
+    );
+    assert_eq!(island.hint().pane(), Some(Pane::InputMonitoring));
+    assert!(
+        Pane::InputMonitoring.url().ends_with("Privacy_ListenEvent"),
+        "{}",
+        Pane::InputMonitoring.url()
+    );
+    island.hear_key(true, "right ⌘");
+    assert_eq!(island.hint(), Hint::Talk("hold right ⌘ to talk".into()));
+    assert_eq!(island.hint().pane(), None);
+}
+
+#[test]
+fn each_miss_says_what_went_wrong() {
+    assert_eq!(
+        Miss::Silence.line(),
+        "I didn’t hear anything — check Microphone, Speech Recognition and Dictation language"
+    );
+    assert_eq!(Miss::Silence.pane(), Some(Pane::Microphone));
+    assert_eq!(
+        Miss::Unknown("paint it blue".into()).line(),
+        "I heard “paint it blue” but don’t know what to do — try “set Queue to Vendor review”"
+    );
+    assert_eq!(Miss::Unselected.line(), "Select rows first");
+    assert_eq!(
+        Miss::Failed("Speech took too long".into()).line(),
+        "Speech took too long"
+    );
+    assert_eq!(
+        Miss::Offline(language("en-US")).line(),
+        "Download English (US) under Keyboard → Dictation"
+    );
+    assert_eq!(
+        Miss::Offline(language("de-DE")).pane(),
+        Some(Pane::Dictation)
+    );
+    assert_eq!(language("fr-CA"), "fr-CA");
+    for miss in [
+        Miss::Unselected,
+        Miss::Unknown("x".into()),
+        Miss::Failed("x".into()),
+    ] {
+        assert_eq!(miss.pane(), None, "{miss:?}");
+    }
+}
+
+#[test]
+fn misses_and_replies_collapse_but_done_keeps_its_time() {
+    let mut island = Island::new(true);
+    island.miss(Miss::Silence, 100);
+    assert_eq!(island.view(), &View::Missed(Miss::Silence));
+    assert!(!island.tick(100 + SAID_MS - 1));
+    assert!(island.tick(100 + SAID_MS));
+    island.settled("All 3 changes verified", true, 0);
+    assert!(island.tick(DONE_MS));
+    assert_eq!(turns(&island).len(), 2);
+}
+
+#[test]
+fn a_tap_after_a_reply_or_miss_opens_the_chat_to_answer_it() {
+    let mut island = Island::new(true);
+    island.send("hello");
+    island.reply("Yes, I hear you.", 0);
+    island.enter(Entry::Tap);
+    assert!(island.chatting(), "a tap on a reply opens the chat");
+    island.send("paint it blue");
+    island.miss(Miss::Unknown("paint it blue".into()), 0);
+    island.enter(Entry::Tap);
+    assert!(island.chatting(), "a tap on a miss opens the chat");
+    island.enter(Entry::Tap);
+    assert!(!island.chatting());
+    assert_eq!(island.view(), &View::Compact);
+}

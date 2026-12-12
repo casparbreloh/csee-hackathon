@@ -15,12 +15,12 @@ use super::{
 use carry_agent::{
     Change, OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
-    request::Focus,
+    request::{Focus, Said, parse},
     table::Sheet,
     text::{Form, Slot},
 };
 use carry_desktop::{
-    island::{Asked, View, answer, clarify},
+    island::{Asked, Miss, answer, clarify},
     locate::Locator,
     preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, progress},
@@ -319,8 +319,12 @@ impl Live {
     fn submit(&mut self, text: &str, mtm: MainThreadMarker) {
         self.question = None;
         let Some(focus) = self.focus(mtm) else {
+            if let Said::Reply { text: reply } = parse(text) {
+                self.talk.quiet_reply(Some(reply), mtm);
+                return;
+            }
             println!("Talk: nothing is selected");
-            self.talk.unclear(mtm);
+            self.talk.miss(Miss::Unselected, mtm);
             return;
         };
         let grid = match &focus {
@@ -377,10 +381,8 @@ impl Live {
     }
 
     fn quiet(&mut self, mtm: MainThreadMarker) {
-        let thinking = matches!(self.front.borrow().island.view(), View::Thinking { .. });
-        if thinking {
-            self.talk.unclear(mtm);
-        }
+        let reply = self.coordinator.reply();
+        self.talk.quiet_reply(reply, mtm);
         self.talk.quiet();
     }
 }
@@ -511,6 +513,10 @@ impl Watch for Live {
         self.asking
     }
 
+    fn recheck(&mut self) {
+        self.talk.retry();
+    }
+
     async fn offer(
         &mut self,
         mut candidate: Staged,
@@ -572,6 +578,7 @@ impl Watch for Live {
                     continue;
                 };
                 let Some(Some(next)) = self.settled().await else {
+                    self.coordinator.reply();
                     println!("Carry stays quiet");
                     shown.ready(mtm);
                     continue;

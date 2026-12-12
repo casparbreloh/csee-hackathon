@@ -126,7 +126,7 @@ numbers_window
 
 export CARRY_FILE_ROOT=$DEMO
 app_start --shell --live "$CONFIG"
-wait_for '^Talk: hold ' 15
+wait_for '^Talk: tap ' 15
 check "talk is ready" $? "$(grep -E '^Talk' "$LOG" | paste -sd ';' -)" || finish
 grep -q "^Talk model: $([ "$MODE" = model ] && echo "${CARRY_MODEL:-gpt}" || echo none)" "$LOG"
 check "talk uses the $MODE" $? "$(grep '^Talk model' "$LOG")"

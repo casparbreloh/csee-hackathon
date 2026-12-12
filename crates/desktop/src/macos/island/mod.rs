@@ -8,7 +8,7 @@ use super::{
 };
 use carry_agent::Question;
 use carry_desktop::{
-    island::{BACKGROUND, Display, Island, RADIUS, SECONDARY, View, place},
+    island::{BACKGROUND, Display, Hint, Island, Pane, RADIUS, SECONDARY, Turn, View, place},
     marker::{Colour, Rect},
 };
 use objc2::{
@@ -19,10 +19,12 @@ use objc2::{
 use objc2_app_kit::{NSApplication, NSEventMask};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSEvent, NSEventType, NSFont, NSForegroundColorAttributeName,
-    NSPanel, NSResponder, NSRunningApplication, NSScreen, NSStatusBar, NSStatusWindowLevel,
-    NSTextField, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSPanel, NSResponder, NSRunningApplication, NSScreen, NSScrollView, NSStatusBar,
+    NSStatusWindowLevel, NSTextField, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSAttributedString, NSDictionary, NSPoint, NSRange, NSRect, NSSize, NSString, NSURL,
+};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
 use std::{
     cell::{Cell, RefCell},
@@ -34,9 +36,17 @@ const WAIT: Duration = Duration::from_secs(20);
 
 const PAD: f64 = 14.;
 const ROW: f64 = 24.;
-const WIDE: f64 = 380.;
+const WIDE: f64 = 400.;
+const HEAD: f64 = 32.;
+const SCROLL: f64 = 260.;
+const SPACE: f64 = 10.;
+const COMPACT_WIDTH: f64 = 196.;
 const COMPACT_HEIGHT: f64 = 30.;
+const LISTENING: (f64, f64) = (340., 58.);
 const BARS: usize = 9;
+const BUBBLE: u32 = 0x23262d;
+const WARN: u32 = 0xe08a00;
+const TALL: f64 = 10_000.;
 
 define_class!(
     #[unsafe(super(NSPanel, NSWindow, NSResponder, objc2::runtime::NSObject))]
@@ -58,12 +68,43 @@ define_class!(
     }
 );
 
+define_class!(
+    #[unsafe(super(NSView, NSResponder, objc2::runtime::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CarryIslandCanvas"]
+    struct Canvas;
+
+    impl Canvas {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> Bool {
+            Bool::YES
+        }
+    }
+);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Input {
     Choose(usize),
     Send(String),
     Draw,
     Escape,
+    Open,
+    Clear,
+    Settings(Pane),
+}
+
+impl Input {
+    fn word(&self) -> String {
+        match self {
+            Self::Choose(index) => format!("choice {}", index + 1),
+            Self::Send(_) => "send".into(),
+            Self::Draw => "draw".into(),
+            Self::Escape => "escape".into(),
+            Self::Open => "open".into(),
+            Self::Clear => "clear".into(),
+            Self::Settings(pane) => format!("settings · {pane:?}"),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -72,13 +113,34 @@ struct Shown {
     chat: bool,
     caption: &'static str,
     accent: u32,
+    turns: Vec<Turn>,
+    hint: Hint,
 }
+
+enum Shape {
+    Compact,
+    Listening,
+    Talk,
+}
+
+impl Shown {
+    fn shape(&self) -> Shape {
+        match &self.view {
+            _ if self.chat => Shape::Talk,
+            View::Compact => Shape::Compact,
+            View::Listening { .. } => Shape::Listening,
+            _ => Shape::Talk,
+        }
+    }
+}
+
+type Style<'a> = (f64, f64, &'a NSColor);
 
 pub(crate) struct Panel {
     panel: Retained<KeyPanel>,
     field: Retained<NSTextField>,
     shown: Option<Shown>,
-    rows: Vec<(NSRect, Input)>,
+    rows: Vec<(Retained<NSView>, NSRect, Input)>,
     bars: Vec<Retained<NSView>>,
     front: Option<Retained<NSRunningApplication>>,
     began: Instant,
@@ -134,75 +196,124 @@ fn reduced() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
-fn size(shown: &Shown) -> (f64, f64) {
-    match &shown.view {
-        _ if shown.chat => (WIDE, 86.),
-        View::Compact => (196., COMPACT_HEIGHT),
-        View::Listening { .. } | View::Thinking { .. } => (340., 58.),
-        View::Answer { lines } => (WIDE, 26. + 19. * lines.len().max(1) as f64),
-        View::Question { options, .. } => (WIDE, 62. + ROW * options.len() as f64),
-        View::Unclear => (300., 58.),
-        View::Done { .. } => (340., 40.),
+pub(crate) fn open_pane(pane: Pane) {
+    if let Some(url) = NSURL::URLWithString(&NSString::from_str(&pane.url())) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
     }
+}
+
+fn rect(x: f64, top: f64, width: f64, height: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, top), NSSize::new(width, height))
+}
+
+fn canvas(width: f64, height: f64, mtm: MainThreadMarker) -> Retained<NSView> {
+    let this = Canvas::alloc(mtm).set_ivars(());
+    let canvas: Retained<Canvas> =
+        unsafe { msg_send![super(this), initWithFrame: rect(0., 0., width, height)] };
+    Retained::into_super(canvas)
+}
+
+fn styled(field: &NSTextField, (size, weight, ink): Style<'_>) {
+    field.setFont(Some(&NSFont::systemFontOfSize_weight(size, weight)));
+    field.setTextColor(Some(ink));
 }
 
 fn text(
     view: &NSView,
     words: &str,
-    at: (f64, f64),
+    (x, top): (f64, f64),
     width: f64,
-    (size, weight, ink): (f64, f64, &NSColor),
+    style: Style<'_>,
     mtm: MainThreadMarker,
-) {
+) -> f64 {
     let label = NSTextField::labelWithString(&NSString::from_str(words), mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, weight)));
-    label.setTextColor(Some(ink));
-    let height = (size * 1.45).ceil();
-    let frame = view.frame();
-    label.setFrame(NSRect::new(
-        NSPoint::new(at.0, frame.size.height - at.1 - height),
-        NSSize::new(width, height),
-    ));
+    styled(&label, style);
+    let height = (style.0 * 1.45).ceil();
+    label.setFrame(rect(x, top, width, height));
     view.addSubview(&label);
+    height
+}
+
+fn wrapped(
+    words: &str,
+    width: f64,
+    style: Style<'_>,
+    mtm: MainThreadMarker,
+) -> (Retained<NSTextField>, NSSize) {
+    let label = NSTextField::wrappingLabelWithString(&NSString::from_str(words), mtm);
+    styled(&label, style);
+    label.setPreferredMaxLayoutWidth(width);
+    let fitted = label.sizeThatFits(NSSize::new(width, TALL));
+    let size = NSSize::new(fitted.width.ceil().min(width), fitted.height.ceil());
+    (label, size)
+}
+
+fn wrap(
+    view: &NSView,
+    words: &str,
+    (x, top): (f64, f64),
+    width: f64,
+    style: Style<'_>,
+    mtm: MainThreadMarker,
+) -> f64 {
+    let (label, size) = wrapped(words, width, style, mtm);
+    label.setFrame(NSRect::new(NSPoint::new(x, top), size));
+    view.addSubview(&label);
+    size.height
 }
 
 fn right(
     view: &NSView,
     words: &str,
-    top: f64,
-    size: f64,
-    ink: &NSColor,
+    (edge, top): (f64, f64),
+    style: Style<'_>,
     mtm: MainThreadMarker,
-) -> f64 {
+) -> NSRect {
     let label = NSTextField::labelWithString(&NSString::from_str(words), mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.3)));
-    label.setTextColor(Some(ink));
+    styled(&label, style);
     label.sizeToFit();
     let fitted = label.frame().size;
-    let frame = view.frame();
-    let x = frame.size.width - PAD - fitted.width;
-    label.setFrame(NSRect::new(
-        NSPoint::new(x, frame.size.height - top - fitted.height),
-        fitted,
-    ));
+    let frame = rect(edge - fitted.width, top, fitted.width, fitted.height);
+    label.setFrame(frame);
     view.addSubview(&label);
-    x
+    frame
 }
 
-fn dot(view: &NSView, at: (f64, f64), size: f64, ink: &NSColor, mtm: MainThreadMarker) {
-    let frame = view.frame();
-    let spot = NSView::initWithFrame(
-        NSView::alloc(mtm),
-        NSRect::new(
-            NSPoint::new(at.0, frame.size.height - at.1 - size),
-            NSSize::new(size, size),
-        ),
-    );
+fn spot(view: &NSView, frame: NSRect, radius: f64, ink: &NSColor, mtm: MainThreadMarker) {
+    let spot = NSView::initWithFrame(NSView::alloc(mtm), frame);
     spot.setWantsLayer(true);
     let layer = spot.layer().unwrap();
     layer.setBackgroundColor(Some(&ink.CGColor()));
-    layer.setCornerRadius(size / 2.);
+    layer.setCornerRadius(radius);
     view.addSubview(&spot);
+}
+
+fn dot(view: &NSView, (x, top): (f64, f64), size: f64, ink: &NSColor, mtm: MainThreadMarker) {
+    spot(view, rect(x, top, size, size), size / 2., ink, mtm);
+}
+
+fn grown(frame: NSRect, by: f64) -> NSRect {
+    rect(
+        frame.origin.x - by,
+        frame.origin.y - by,
+        frame.size.width + 2. * by,
+        frame.size.height + 2. * by,
+    )
+}
+
+fn inside(point: NSPoint, frame: &NSRect) -> bool {
+    point.x >= frame.origin.x
+        && point.x <= frame.origin.x + frame.size.width
+        && point.y >= frame.origin.y
+        && point.y <= frame.origin.y + frame.size.height
+}
+
+fn footer(shown: &Shown) -> f64 {
+    match &shown.view {
+        _ if shown.chat => 50.,
+        View::Thinking { .. } => 24.,
+        _ => 20.,
+    }
 }
 
 impl Panel {
@@ -210,7 +321,7 @@ impl Panel {
         let panel: Retained<KeyPanel> = unsafe {
             msg_send![
                 super(KeyPanel::alloc(mtm).set_ivars(Cell::new(false))),
-                initWithContentRect: NSRect::new(NSPoint::new(0., 0.), NSSize::new(196., COMPACT_HEIGHT)),
+                initWithContentRect: rect(0., 0., COMPACT_WIDTH, COMPACT_HEIGHT),
                 styleMask: NSWindowStyleMask::NonactivatingPanel | NSWindowStyleMask::Borderless,
                 backing: NSBackingStoreType::Buffered,
                 defer: false,
@@ -264,17 +375,41 @@ impl Panel {
             chat: island.chatting(),
             caption: island.caption(),
             accent: accent(cursor_colour()),
+            turns: island.history().turns().cloned().collect(),
+            hint: island.hint(),
         };
         if self.shown.as_ref() == Some(&shown) {
             return false;
         }
         let was_chat = self.shown.as_ref().is_some_and(|before| before.chat);
-        let (width, height) = size(&shown);
-        let at = place(&display(mtm), width, height);
-        let content = NSView::initWithFrame(
-            NSView::alloc(mtm),
-            NSRect::new(NSPoint::new(0., 0.), NSSize::new(at.width, at.height)),
-        );
+        let turns_changed = self
+            .shown
+            .as_ref()
+            .is_none_or(|before| before.turns != shown.turns);
+        self.rows.clear();
+        self.bars.clear();
+        let content = match shown.shape() {
+            Shape::Compact => self.compact(&shown, mtm),
+            Shape::Listening => self.listening(&shown, mtm),
+            Shape::Talk => self.talk(&shown, mtm),
+        };
+        let size = content.frame().size;
+        let at = place(&display(mtm), size.width, size.height);
+        if at.width > size.width {
+            content.setFrameSize(NSSize::new(at.width, size.height));
+            let subviews = content.subviews();
+            for index in 0..subviews.count() {
+                let subview = subviews.objectAtIndex(index);
+                let mut frame = subview.frame();
+                frame.origin.x += (at.width - size.width) / 2.;
+                subview.setFrame(frame);
+            }
+            for (view, frame, _) in &mut self.rows {
+                if view.as_ref() as &NSView == content.as_ref() as &NSView {
+                    frame.origin.x += (at.width - size.width) / 2.;
+                }
+            }
+        }
         content.setWantsLayer(true);
         let layer = content.layer().unwrap();
         layer.setBackgroundColor(Some(&colour(BACKGROUND).CGColor()));
@@ -284,9 +419,6 @@ impl Panel {
             &NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 0.14).CGColor(),
         ));
         layer.setMasksToBounds(true);
-        self.rows.clear();
-        self.bars.clear();
-        self.fill(&content, &shown, mtm);
         let frame = flipped(at, mtm);
         let animate = self.shown.is_some() && !reduced();
         self.panel.setContentView(Some(&content));
@@ -294,7 +426,9 @@ impl Panel {
         self.panel.orderFrontRegardless();
         if shown.chat && !was_chat {
             self.focus_chat();
-        } else if !shown.chat && was_chat {
+        } else if shown.chat {
+            self.refocus();
+        } else if was_chat {
             self.release();
         }
         println!(
@@ -302,213 +436,337 @@ impl Panel {
             at.x, at.y, at.width, at.height
         );
         println!("Island: {}", word(&shown));
+        for (view, frame, input) in &self.rows {
+            let window = view.convertRect_toView(*frame, None);
+            println!(
+                "Island button: {} {:.0} {:.0} {:.0} {:.0}",
+                input.word(),
+                at.x + window.origin.x,
+                at.y + at.height - window.origin.y - window.size.height,
+                window.size.width,
+                window.size.height
+            );
+        }
+        if turns_changed {
+            let words = shown.turns.iter().map(Turn::word).collect::<Vec<_>>();
+            println!("Chat turns: {}", words.join(" · "));
+        }
         self.shown = Some(shown);
         true
     }
 
-    fn fill(&mut self, view: &NSView, shown: &Shown, mtm: MainThreadMarker) {
-        let white = NSColor::whiteColor();
-        let muted = colour(SECONDARY);
+    fn compact(&mut self, shown: &Shown, mtm: MainThreadMarker) -> Retained<NSView> {
+        let content = canvas(COMPACT_WIDTH, COMPACT_HEIGHT, mtm);
         let ink = colour(shown.accent);
-        let width = view.frame().size.width;
-        let inner = width - 2. * PAD;
-        if shown.chat {
-            dot(view, (PAD, 15.), 7., &ink, mtm);
-            text(
-                view,
-                shown.caption,
-                (PAD + 13., 10.),
-                180.,
+        dot(&content, (PAD, 11.5), 7., &ink, mtm);
+        text(
+            &content,
+            shown.caption,
+            (PAD + 13., 7.),
+            COMPACT_WIDTH - 2. * PAD - 13.,
+            (12., 0.3, &NSColor::whiteColor()),
+            mtm,
+        );
+        content
+    }
+
+    fn listening(&mut self, shown: &Shown, mtm: MainThreadMarker) -> Retained<NSView> {
+        let (width, height) = LISTENING;
+        let content = canvas(width, height, mtm);
+        let ink = colour(shown.accent);
+        for bar in 0..BARS {
+            let spot = NSView::initWithFrame(
+                NSView::alloc(mtm),
+                rect(PAD + 6. * bar as f64, 22., 3., 14.),
+            );
+            spot.setWantsLayer(true);
+            let layer = spot.layer().unwrap();
+            layer.setBackgroundColor(Some(&ink.CGColor()));
+            layer.setCornerRadius(1.5);
+            content.addSubview(&spot);
+            self.bars.push(spot);
+        }
+        self.pulse();
+        let left = PAD + 6. * BARS as f64 + 10.;
+        let line = match &shown.view {
+            View::Listening { partial } if !partial.is_empty() => partial.as_str(),
+            _ => "Listening…",
+        };
+        text(
+            &content,
+            line,
+            (left, 10.),
+            width - left - PAD,
+            (13., 0.3, &NSColor::whiteColor()),
+            mtm,
+        );
+        text(
+            &content,
+            "release to send",
+            (left, 31.),
+            width - left - PAD,
+            (11., 0., &colour(SECONDARY)),
+            mtm,
+        );
+        content
+    }
+
+    fn talk(&mut self, shown: &Shown, mtm: MainThreadMarker) -> Retained<NSView> {
+        let inner = WIDE - 2. * PAD;
+        let (doc, full) = self.turns(shown, inner, mtm);
+        let seen = full.min(SCROLL);
+        let gap = if full > 0. { 8. } else { 0. };
+        let height = HEAD + seen + gap + footer(shown) + 8.;
+        let content = canvas(WIDE, height, mtm);
+        self.head(&content, shown, mtm);
+        if full > 0. {
+            let scroll =
+                NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(PAD, HEAD, inner, seen));
+            scroll.setDrawsBackground(false);
+            scroll.setHasVerticalScroller(full > seen);
+            scroll.setAutohidesScrollers(true);
+            scroll.setDocumentView(Some(&doc));
+            let clip = scroll.contentView();
+            clip.setDrawsBackground(false);
+            clip.scrollToPoint(NSPoint::new(0., full - seen));
+            scroll.reflectScrolledClipView(&clip);
+            content.addSubview(&scroll);
+        }
+        self.foot(&content, shown, HEAD + seen + gap, mtm);
+        content
+    }
+
+    fn head(&mut self, content: &NSView, shown: &Shown, mtm: MainThreadMarker) {
+        let ink = colour(shown.accent);
+        let muted = colour(SECONDARY);
+        dot(content, (PAD, 12.5), 7., &ink, mtm);
+        text(
+            content,
+            shown.caption,
+            (PAD + 13., 8.),
+            180.,
+            (11.5, 0.3, &muted),
+            mtm,
+        );
+        let draw = right(content, "✎ Draw", (WIDE - PAD, 8.), (11.5, 0.3, &ink), mtm);
+        self.rows
+            .push((Retained::from(content), grown(draw, 6.), Input::Draw));
+        if !shown.turns.is_empty() {
+            let clear = right(
+                content,
+                "Clear",
+                (draw.origin.x - 16., 8.),
                 (11.5, 0.3, &muted),
                 mtm,
             );
-            let x = right(view, "✎ Draw", 10., 11.5, &ink, mtm);
-            self.rows.push((
-                NSRect::new(NSPoint::new(x - 6., 86. - 30.), NSSize::new(width - x, 30.)),
-                Input::Draw,
-            ));
-            self.field
-                .setFrame(NSRect::new(NSPoint::new(PAD, 26.), NSSize::new(inner, 22.)));
-            view.addSubview(&self.field);
-            text(
-                view,
-                "↵ send · esc close · hold right ⌥ to talk",
-                (PAD, 64.),
-                inner,
-                (10.5, 0., &muted),
-                mtm,
-            );
-            return;
+            self.rows
+                .push((Retained::from(content), grown(clear, 6.), Input::Clear));
         }
-        match &shown.view {
-            View::Compact => {
-                dot(view, (PAD, 11.5), 7., &ink, mtm);
-                text(
-                    view,
-                    shown.caption,
-                    (PAD + 13., 7.),
-                    inner - 13.,
-                    (12., 0.3, &white),
-                    mtm,
-                );
+    }
+
+    fn turns(
+        &mut self,
+        shown: &Shown,
+        width: f64,
+        mtm: MainThreadMarker,
+    ) -> (Retained<NSView>, f64) {
+        let doc = canvas(width, TALL, mtm);
+        let white = NSColor::whiteColor();
+        let muted = colour(SECONDARY);
+        let ink = colour(shown.accent);
+        let last = shown.turns.len().saturating_sub(1);
+        let mut top = 0.;
+        for (at, turn) in shown.turns.iter().enumerate() {
+            if at > 0 {
+                top += SPACE;
             }
-            View::Listening { partial } => {
-                for bar in 0..BARS {
-                    let spot = NSView::initWithFrame(
-                        NSView::alloc(mtm),
-                        NSRect::new(
-                            NSPoint::new(PAD + 6. * bar as f64, 22.),
-                            NSSize::new(3., 14.),
-                        ),
-                    );
-                    spot.setWantsLayer(true);
-                    let layer = spot.layer().unwrap();
-                    layer.setBackgroundColor(Some(&ink.CGColor()));
-                    layer.setCornerRadius(1.5);
-                    view.addSubview(&spot);
-                    self.bars.push(spot);
-                }
-                self.pulse();
-                let left = PAD + 6. * BARS as f64 + 10.;
-                let line = if partial.is_empty() {
-                    "Listening…"
-                } else {
-                    partial
-                };
-                text(
-                    view,
-                    line,
-                    (left, 10.),
-                    width - left - PAD,
-                    (13., 0.3, &white),
-                    mtm,
-                );
-                text(
-                    view,
-                    "release to send",
-                    (left, 31.),
-                    width - left - PAD,
-                    (11., 0., &muted),
-                    mtm,
-                );
-            }
-            View::Thinking { asked } => {
-                dot(view, (PAD, 15.), 7., &ink, mtm);
-                text(
-                    view,
-                    "Thinking…",
-                    (PAD + 13., 10.),
-                    inner - 13.,
-                    (13., 0.3, &white),
-                    mtm,
-                );
-                text(
-                    view,
-                    &format!("“{asked}”"),
-                    (PAD + 13., 31.),
-                    inner - 13.,
-                    (11., 0., &muted),
-                    mtm,
-                );
-            }
-            View::Answer { lines } => {
-                let hint = right(view, "⇥ tab to apply", 12., 11.5, &ink, mtm);
-                let first = lines.first().map_or("", String::as_str);
-                text(
-                    view,
-                    first,
-                    (PAD, 10.),
-                    hint - PAD - 8.,
-                    (13.5, 0.4, &white),
-                    mtm,
-                );
-                for (at, line) in lines.iter().enumerate().skip(1) {
-                    text(
-                        view,
-                        line,
-                        (PAD, 12. + 19. * at as f64),
-                        inner,
-                        (11.5, 0., &muted),
+            let live = at == last && !shown.chat;
+            top += match turn {
+                Turn::You(said) => {
+                    let (label, size) = wrapped(said, width * 0.78, (12.5, 0.1, &white), mtm);
+                    let x = width - size.width - 10.;
+                    spot(
+                        &doc,
+                        rect(x - 10., top, size.width + 20., size.height + 10.),
+                        9.,
+                        &colour(BUBBLE),
                         mtm,
                     );
+                    label.setFrame(NSRect::new(NSPoint::new(x, top + 5.), size));
+                    doc.addSubview(&label);
+                    size.height + 10.
                 }
-            }
-            View::Question { question, options } => {
-                text(view, question, (PAD, 10.), inner, (13.5, 0.4, &white), mtm);
-                let height = view.frame().size.height;
-                for (at, option) in options.iter().enumerate() {
-                    let top = 34. + ROW * at as f64;
-                    let number = format!("{}", at + 1);
-                    dot(view, (PAD, top + 3.), 16., &colour(0x23262d), mtm);
-                    text(
-                        view,
-                        &number,
-                        (PAD + 4.5, top + 2.),
-                        12.,
-                        (11., 0.5, &ink),
-                        mtm,
-                    );
-                    text(
-                        view,
-                        option,
-                        (PAD + 26., top),
-                        inner - 26.,
+                Turn::Answer(lines) => {
+                    let first = lines.first().map_or("", String::as_str);
+                    let mut height = wrap(&doc, first, (0., top), width, (13.5, 0.4, &white), mtm);
+                    for line in lines.iter().skip(1) {
+                        height += 2.;
+                        height += wrap(
+                            &doc,
+                            line,
+                            (0., top + height),
+                            width,
+                            (11.5, 0., &muted),
+                            mtm,
+                        );
+                    }
+                    height
+                }
+                Turn::Question { question, options } => {
+                    let open = live && matches!(shown.view, View::Question { .. });
+                    let mut height =
+                        wrap(&doc, question, (0., top), width, (13.5, 0.4, &white), mtm);
+                    height += 4.;
+                    for (index, option) in options.iter().enumerate() {
+                        let row = top + height;
+                        dot(&doc, (0., row + 3.), 16., &colour(BUBBLE), mtm);
+                        let number = if open { &ink } else { &muted };
+                        text(
+                            &doc,
+                            &format!("{}", index + 1),
+                            (4.5, row + 2.),
+                            12.,
+                            (11., 0.5, number),
+                            mtm,
+                        );
+                        text(
+                            &doc,
+                            option,
+                            (26., row),
+                            width - 26.,
+                            (13., 0.2, &white),
+                            mtm,
+                        );
+                        if open {
+                            self.rows.push((
+                                doc.clone(),
+                                rect(0., row, width, ROW),
+                                Input::Choose(index),
+                            ));
+                        }
+                        height += ROW;
+                    }
+                    height
+                }
+                Turn::Reply(said) => wrap(&doc, said, (0., top), width, (13., 0.2, &white), mtm),
+                Turn::Missed(miss) => {
+                    dot(&doc, (0., top + 5.), 7., &colour(WARN), mtm);
+                    let mut height = wrap(
+                        &doc,
+                        &miss.line(),
+                        (13., top),
+                        width - 13.,
                         (13., 0.2, &white),
                         mtm,
                     );
-                    self.rows.push((
-                        NSRect::new(
-                            NSPoint::new(0., height - top - ROW),
-                            NSSize::new(width, ROW),
-                        ),
-                        Input::Choose(at),
-                    ));
+                    if let Some(pane) = miss.pane().filter(|_| at == last) {
+                        height += 4.;
+                        let link = right(
+                            &doc,
+                            "Open Settings →",
+                            (0., top + height),
+                            (11.5, 0.4, &ink),
+                            mtm,
+                        );
+                        let link = rect(13., link.origin.y, link.size.width, link.size.height);
+                        let label = doc.subviews().lastObject();
+                        if let Some(label) = label {
+                            label.setFrame(link);
+                        }
+                        self.rows
+                            .push((doc.clone(), grown(link, 4.), Input::Settings(pane)));
+                        height += link.size.height;
+                    }
+                    height
                 }
-                let keys = format!("press 1–{} or click · esc to cancel", options.len());
+                Turn::Done { line, verified } => {
+                    let (sign, tint) = if *verified {
+                        ("✓", ink.clone())
+                    } else {
+                        ("×", colour(WARN))
+                    };
+                    text(&doc, sign, (0., top - 1.), 16., (14., 0.6, &tint), mtm);
+                    wrap(&doc, line, (20., top), width - 20., (13., 0.3, &white), mtm)
+                }
+            };
+        }
+        doc.setFrameSize(NSSize::new(width, top));
+        (doc, top)
+    }
+
+    fn foot(&mut self, content: &NSView, shown: &Shown, top: f64, mtm: MainThreadMarker) {
+        let inner = WIDE - 2. * PAD;
+        let muted = colour(SECONDARY);
+        let ink = colour(shown.accent);
+        let hint = |panel: &mut Self, words: &str, top: f64| match &shown.hint {
+            Hint::Allow(line) => {
+                let frame = right(
+                    content,
+                    &format!("{line} →"),
+                    (WIDE - PAD, top),
+                    (10.5, 0.4, &colour(WARN)),
+                    mtm,
+                );
+                let frame = rect(PAD, frame.origin.y, frame.size.width, frame.size.height);
+                if let Some(label) = content.subviews().lastObject() {
+                    label.setFrame(frame);
+                }
+                panel.rows.push((
+                    Retained::from(content),
+                    grown(frame, 4.),
+                    Input::Settings(Pane::InputMonitoring),
+                ));
+            }
+            Hint::Talk(line) => {
                 text(
-                    view,
-                    &keys,
-                    (PAD, 38. + ROW * options.len() as f64),
+                    content,
+                    &format!("{words}{line}"),
+                    (PAD, top),
                     inner,
                     (10.5, 0., &muted),
                     mtm,
                 );
             }
-            View::Unclear => {
-                dot(view, (PAD, 15.), 7., &colour(0xe08a00), mtm);
+        };
+        match &shown.view {
+            _ if shown.chat => {
+                self.field.setFrame(rect(PAD, top, inner, 22.));
+                content.addSubview(&self.field);
+                hint(self, "↵ send · esc close · ", top + 28.);
+            }
+            View::Thinking { .. } => {
+                dot(content, (PAD, top + 6.), 7., &ink, mtm);
                 text(
-                    view,
-                    "Didn’t catch that",
-                    (PAD + 13., 10.),
+                    content,
+                    "Thinking…",
+                    (PAD + 13., top + 1.),
                     inner - 13.,
-                    (13.5, 0.4, &white),
-                    mtm,
-                );
-                text(
-                    view,
-                    "Try “set these to …”",
-                    (PAD + 13., 31.),
-                    inner - 13.,
-                    (11., 0., &muted),
+                    (13., 0.3, &NSColor::whiteColor()),
                     mtm,
                 );
             }
-            View::Done { line, verified } => {
-                let (sign, tint) = if *verified {
-                    ("✓", ink.clone())
-                } else {
-                    ("×", colour(0xe08a00))
-                };
-                text(view, sign, (PAD, 10.), 16., (14., 0.6, &tint), mtm);
+            View::Answer { .. } => {
                 text(
-                    view,
-                    line,
-                    (PAD + 20., 11.),
-                    inner - 20.,
-                    (13., 0.3, &white),
+                    content,
+                    "⇥ tab to apply · esc to dismiss",
+                    (PAD, top + 2.),
+                    inner,
+                    (11.5, 0.3, &ink),
                     mtm,
                 );
             }
+            View::Question { options, .. } => {
+                let keys = format!("press 1–{} or click · esc to cancel", options.len());
+                text(
+                    content,
+                    &keys,
+                    (PAD, top + 2.),
+                    inner,
+                    (10.5, 0., &muted),
+                    mtm,
+                );
+            }
+            _ => hint(self, "click to type · ", top + 2.),
         }
     }
 
@@ -534,13 +792,14 @@ impl Panel {
         let point = event.locationInWindow();
         self.rows
             .iter()
-            .find(|(rect, _)| {
-                point.x >= rect.origin.x
-                    && point.x <= rect.origin.x + rect.size.width
-                    && point.y >= rect.origin.y
-                    && point.y <= rect.origin.y + rect.size.height
+            .find(|(view, frame, _)| inside(view.convertPoint_fromView(point, None), frame))
+            .map(|(_, _, input)| input.clone())
+            .or_else(|| {
+                self.shown
+                    .as_ref()
+                    .is_some_and(|shown| !shown.chat)
+                    .then_some(Input::Open)
             })
-            .map(|(_, input)| input.clone())
     }
 
     pub(crate) fn key(&self, event: &NSEvent) -> Option<Input> {
@@ -559,8 +818,16 @@ impl Panel {
         self.field.setStringValue(&NSString::new());
         self.panel.ivars().set(true);
         self.panel.makeKeyAndOrderFront(None);
+        self.refocus();
+    }
+
+    fn refocus(&self) {
         let field: &NSResponder = &self.field;
         self.panel.makeFirstResponder(Some(field));
+        if let Some(editor) = self.field.currentEditor() {
+            let end = self.field.stringValue().length();
+            editor.setSelectedRange(NSRange::new(end, 0));
+        }
     }
 
     pub(crate) fn release(&mut self) {
@@ -591,7 +858,8 @@ fn word(shown: &Shown) -> String {
         View::Question { question, options } => {
             format!("question · {question} · {} choices", options.len())
         }
-        View::Unclear => "unclear".into(),
+        View::Replied(_) => "reply".into(),
+        View::Missed(miss) => format!("missed · {}", miss.word()),
         View::Done { line, verified } => {
             format!("done · {} {line}", if *verified { "✓" } else { "×" })
         }
@@ -618,8 +886,10 @@ impl Front {
     pub(crate) fn show(&mut self, mtm: MainThreadMarker) {
         self.panel.render(&self.island, mtm);
         mode(match self.island.view() {
-            View::Question { .. } => Mode::Question,
-            View::Compact | View::Unclear | View::Done { .. } if self.overlay.is_some() => {
+            View::Question { .. } if !self.island.chatting() => Mode::Question,
+            View::Compact | View::Missed(_) | View::Replied(_) | View::Done { .. }
+                if self.overlay.is_some() =>
+            {
                 Mode::Draw
             }
             _ => Mode::Off,

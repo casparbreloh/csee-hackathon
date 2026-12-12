@@ -312,8 +312,8 @@ mark
 press esc
 wait_next '^Dismissed$' 10
 ask "hmm, whatever"
-wait_next '^Island: unclear$' 10
-check "an unclear request says Didn't catch that" $? "$(grep -E '^(Chat|Talk|Carry)' "$LOG" | tail -2)"
+wait_next '^Island: missed · not understood$' 10
+check "an unclear request says I heard … but don't know what to do" $? "$(grep -E '^(Chat|Talk|Carry)' "$LOG" | tail -2)"
 island_shot unclear
 CHATS=$(count_of '^Chat: ')
 open_chat
