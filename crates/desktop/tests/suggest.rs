@@ -5,7 +5,7 @@ const ROUTINE: &str = include_str!("../../agent/tests/fixtures/routine-preview.j
 
 #[tokio::test]
 async fn the_card_shows_every_bound_target_in_order_and_marks_only_the_guess() {
-    let card = suggest(|| Ok(ROUTINE.as_bytes().to_vec()), |_| true)
+    let card = suggest(async || Ok(ROUTINE.as_bytes().to_vec()), |_| true)
         .await
         .unwrap()
         .unwrap();
@@ -32,7 +32,7 @@ async fn only_matching_demonstrations_count_and_determine_the_edit() {
           "slots":[{"item":"D","handle":"draft","app":"Desk","target":{"kind":"text","focus":"Lane",
             "fields":[{"label":"Lane","observed":"","rule":{"fixed":["Pack","Check"]}}]}}]}
     }"#;
-    let card = suggest(|| Ok(routine.to_vec()), |_| true)
+    let card = suggest(async || Ok(routine.to_vec()), |_| true)
         .await
         .unwrap()
         .unwrap();
@@ -48,7 +48,7 @@ async fn incomplete_or_unmatched_input_stops_before_a_second_read() {
     ] {
         let mut once = Some(input.into_bytes());
         assert!(
-            suggest(|| Ok(once.take().unwrap()), |_| true)
+            suggest(async || Ok(once.take().unwrap()), |_| true)
                 .await
                 .unwrap()
                 .is_none()
@@ -61,10 +61,16 @@ async fn a_changed_example_suppresses_even_an_identical_looking_result() {
     let changed = ROUTINE.replace("R1", "R0");
     let mut reads = [ROUTINE, &changed].into_iter();
     assert!(
-        suggest(|| Ok(reads.next().unwrap().as_bytes().to_vec()), |_| true)
-            .await
-            .unwrap()
-            .is_none()
+        suggest(
+            async || {
+                tokio::task::yield_now().await;
+                Ok(reads.next().unwrap().as_bytes().to_vec())
+            },
+            |_| true
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
     assert!(reads.next().is_none());
 }
@@ -73,7 +79,7 @@ async fn a_changed_example_suppresses_even_an_identical_looking_result() {
 async fn a_partial_card_is_never_shown() {
     assert!(
         suggest(
-            || Ok(ROUTINE.as_bytes().to_vec()),
+            async || Ok(ROUTINE.as_bytes().to_vec()),
             |line| !line.starts_with('F')
         )
         .await
@@ -85,7 +91,11 @@ async fn a_partial_card_is_never_shown() {
 #[tokio::test]
 async fn a_precomputed_proposal_is_not_a_routine() {
     let proposal = include_bytes!("../../agent/tests/fixtures/p104-two-changes.json");
-    assert!(suggest(|| Ok(proposal.to_vec()), |_| true).await.is_err());
+    assert!(
+        suggest(async || Ok(proposal.to_vec()), |_| true)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -93,7 +103,7 @@ async fn a_failed_or_truncated_reread_cannot_reuse_the_first_snapshot() {
     for fresh in [Err(std::io::ErrorKind::NotFound.into()), Ok(b"{".to_vec())] {
         let mut reads = [Ok(ROUTINE.as_bytes().to_vec()), fresh].into_iter();
         assert!(
-            suggest(|| reads.next().unwrap(), |_| true)
+            suggest(async || reads.next().unwrap(), |_| true)
                 .await
                 .unwrap()
                 .is_none()
@@ -122,7 +132,7 @@ impl Adapter for Recorder {
 }
 
 async fn offered() -> carry_desktop::preview::Suggestion {
-    suggest(|| Ok(ROUTINE.as_bytes().to_vec()), |_| true)
+    suggest(async || Ok(ROUTINE.as_bytes().to_vec()), |_| true)
         .await
         .unwrap()
         .unwrap()
@@ -183,7 +193,7 @@ async fn the_live_numbers_and_textedit_routines_each_offer_one_named_edit() {
             r#"TextEdit · Body → "Friendly reminder: this invoice is overdue. Could you confirm when payment is scheduled?""#,
         ),
     ] {
-        let shown = suggest(|| Ok(routine.as_bytes().to_vec()), |_| true)
+        let shown = suggest(async || Ok(routine.as_bytes().to_vec()), |_| true)
             .await
             .unwrap()
             .unwrap();

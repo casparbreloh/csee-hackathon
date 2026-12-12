@@ -258,6 +258,17 @@ export class InspectorDriver {
     await this.shouldShowAllFilterFixtures();
   }
 
+  async publishApp(name: string, sequence: number) {
+    const id = `fixture:${sequence}`;
+    this.emit(fixture(id, { kind: 'app_activated', app: { ...mail, name } }));
+    await this.waitForDispatch(id);
+  }
+
+  async shouldShowAppChoices(names: string[]) {
+    await this.page.getByRole('textbox', { name: 'Filter by app' }).click();
+    await expect(this.page.getByRole('option')).toHaveText(names);
+  }
+
   async filterBy(filters: Filters) {
     for (const [label, value] of [['Filter by app', filters.app], ['Filter by event type', filters.kind], ['Filter by source', filters.source]] as const) {
       await this.page.getByRole('textbox', { name: label }).click();
