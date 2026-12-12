@@ -50,7 +50,7 @@ From the repository root, run the offline suite with no credentials. It exercise
 cargo test --locked -p carry-agent
 ```
 
-Set `OPENAI_API_KEY` in the process environment or the main checkout’s ignored `.env`. When running inside a Git worktree, Carry locates the shared checkout via `git rev-parse --git-common-dir` and reads only the OpenAI key. A custom endpoint requires both `OPENAI_BASE_URL` and `OPENAI_API_KEY` in the environment. Optionally select a model with `CARRY_MODEL`. The eight cases use seven model requests and simulate acceptance in memory. Conflicting examples resolve locally. It never operates the desktop.
+See [shared model settings](../../README.md#shared-model-settings). The eight cases use seven model requests and simulate acceptance in memory. Conflicting examples resolve locally. It never operates the desktop.
 
 ```sh
 cargo run --locked -p carry-agent --bin carry-evaluate

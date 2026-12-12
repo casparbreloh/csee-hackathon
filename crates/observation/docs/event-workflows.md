@@ -1,12 +1,12 @@
 # Event workflows
 
-- The Observation engine reads versioned JSON and runs one workflow over one ordered observation stream. The engine does not look at app names, read Accessibility, call a model, or perform actions.
+- The Observation engine reads versioned JSON and runs one workflow over one ordered observation stream. The engine does not look at app names, read Accessibility, or perform actions. A workflow with an explicit `decide` gate may use an opt-in model provider.
 - The [Mail → Numbers](../workflows/mail-numbers.json) and [Numbers → Finder](../workflows/numbers-finder.json) adapters still own profile extraction, permission and foreground checks, and Finder's new-selection baseline. They use the same engine as named-signal replay. Named-signal producers are responsible for supplying eligible signals; replay does not reapply native guards.
 
 ## Config v1
 
 - Set `schema_version` to `1`, give the workflow a nonempty `workflow_id` and a positive `workflow_version`. The loader rejects unknown fields, unsupported operations, and invalid step order before consuming input.
-- Steps are `wait` (by signal name), `bind_item_id` (nonblank string), `expire` (positive `window_ms`), zero or more `wait` / `branch` pairs, then `wait`, `match_item_id`, and `emit`. Wait names must be distinct.
+- Steps are `wait` (by signal name), `bind_item_id` (nonblank string), `expire` (positive `window_ms`), zero or more `wait` / `branch` or `wait` / [`decide`](decision-step.md) pairs, then `wait`, `match_item_id`, and `emit`. Wait names must be distinct.
 - A branch compares the waited-for value with a typed `equals` literal. It follows `on_match` or `otherwise` (each `continue` or `hold`). A hold waits for new evidence at the same step; null always holds. An item ID mismatch also waits. A new bind signal replaces the binding, and a null or non-string bind clears it.
 - A match consumes the binding and emits the existing [candidate](purchase-trigger.md#in-process-candidate-handoff) with the original bind and match evidence IDs, config identity/version, and the original inclusive deadline. Branch inputs qualify the candidate but do not replace either evidence ID.
 
