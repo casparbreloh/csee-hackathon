@@ -90,6 +90,34 @@ pub(crate) enum ReplayContext {
     },
 }
 
+pub(crate) struct RecordedCapture {
+    pub session_id: String,
+    pub sequence: u64,
+    pub granted: bool,
+    pub foreground: Option<AppIdentity>,
+    pub finder_baseline: Option<Selection>,
+}
+
+impl ReplayContext {
+    pub(crate) fn recorded_capture(self) -> Option<RecordedCapture> {
+        let ReplayContext::PurchaseReplayContext {
+            schema_version: 1,
+            state,
+        } = self
+        else {
+            return None;
+        };
+        let (session_id, sequence) = state.checkpoint.position();
+        Some(RecordedCapture {
+            session_id: session_id.into(),
+            sequence,
+            granted: state.granted,
+            foreground: state.app,
+            finder_baseline: state.finder_baseline.map(|baseline| baseline.selection),
+        })
+    }
+}
+
 impl Default for PurchaseTrigger {
     fn default() -> Self {
         Self::with_profiles(RequestProfiles::default())

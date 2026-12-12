@@ -1,0 +1,346 @@
+mod progress;
+mod signals;
+mod source;
+
+use std::{
+    collections::{HashSet, VecDeque},
+    io,
+};
+
+use serde::Serialize;
+
+use crate::{
+    capture::Observation,
+    event_workflow::{
+        DecisionMode, NamedSignal, SignalFrame, Transition, TriggerCandidate, Workflow,
+        WorkflowEngine, WorkflowLabels,
+    },
+    purchase_trigger::ReplayContext,
+    request_profiles::RequestProfiles,
+};
+
+use self::signals::{Focus, ObservationSignals};
+
+pub use progress::{ProgressState, ProgressStep, WorkflowProgress};
+pub use source::{LiveSource, SourceStatus};
+
+const DELIVERED_LIMIT: usize = 1024;
+
+pub struct WatchConfig {
+    profiles: RequestProfiles,
+    workflows: Vec<(Workflow, DecisionMode)>,
+}
+
+impl WatchConfig {
+    pub fn new(profiles: RequestProfiles) -> Self {
+        Self {
+            profiles,
+            workflows: Vec::new(),
+        }
+    }
+
+    pub fn with_workflow(self, workflow: Workflow) -> Self {
+        self.with_decisions(workflow, DecisionMode::Disabled)
+    }
+
+    pub fn with_decisions(mut self, workflow: Workflow, decisions: DecisionMode) -> Self {
+        self.workflows.push((workflow, decisions));
+        self
+    }
+
+    pub(crate) fn check_capturable(&self) -> io::Result<()> {
+        if self.workflows.is_empty() {
+            return Err(invalid_input("live capture needs at least one workflow"));
+        }
+        for (workflow, decisions) in &self.workflows {
+            if matches!(decisions, DecisionMode::Live(_)) {
+                return Err(invalid_input(format!(
+                    "workflow {} cannot send live capture to a model",
+                    workflow.id
+                )));
+            }
+            if let Some(signal) = workflow
+                .wait_signals()
+                .find(|signal| !ObservationSignals::captures(signal))
+            {
+                return Err(invalid_input(format!(
+                    "workflow {} waits for {signal}, which live capture does not produce",
+                    workflow.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn uses(&self, signal: &str) -> bool {
+        self.workflows
+            .iter()
+            .any(|(workflow, _)| workflow.wait_signals().any(|name| name == signal))
+    }
+
+    pub(crate) fn profiles(&self) -> &RequestProfiles {
+        &self.profiles
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Trigger {
+    pub candidate: TriggerCandidate,
+    pub session_id: String,
+    pub cursor: u64,
+    pub facts: Vec<NamedSignal>,
+}
+
+impl Trigger {
+    pub fn is_stale_at(&self, now_ms: u64) -> bool {
+        self.candidate.is_stale_at(now_ms)
+    }
+}
+
+struct Slot {
+    engine: WorkflowEngine,
+    labels: WorkflowLabels,
+    progress: WorkflowProgress,
+    waits: Vec<String>,
+    facts: Vec<NamedSignal>,
+}
+
+enum Mark {
+    Clear,
+    Take(String),
+}
+
+impl Mark {
+    fn of(transition: &Transition<'_>, waits: &[String]) -> Option<Self> {
+        match transition {
+            Transition::Reset | Transition::Expired(_) | Transition::Held { .. } => {
+                Some(Mark::Clear)
+            }
+            Transition::Selected {
+                continues: false, ..
+            } => Some(Mark::Clear),
+            Transition::Bound { .. } => Some(Mark::Take(waits[0].clone())),
+            Transition::Selected { signal, .. } => Some(Mark::Take((*signal).into())),
+            Transition::Waiting { signal, .. } => waits
+                .iter()
+                .position(|name| name == signal)
+                .and_then(|next| next.checked_sub(1))
+                .map(|taken| Mark::Take(waits[taken].clone())),
+            Transition::Candidate(_) => waits.last().cloned().map(Mark::Take),
+            Transition::Checking { .. } | Transition::Mismatch { .. } => None,
+        }
+    }
+}
+
+impl Slot {
+    fn record(&mut self, marks: Vec<(Mark, bool)>, frame: &SignalFrame) {
+        for (mark, bound) in marks {
+            if bound {
+                self.facts.clear();
+            }
+            match mark {
+                Mark::Clear => self.facts.clear(),
+                Mark::Take(name) => {
+                    if let Some(signal) = frame.signals.iter().find(|signal| signal.name == name)
+                        && !self.facts.contains(signal)
+                    {
+                        self.facts.push(signal.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub struct Watch {
+    slots: Vec<Slot>,
+    signals: ObservationSignals,
+    delivered: HashSet<(String, u32, [String; 2])>,
+    order: VecDeque<(String, u32, [String; 2])>,
+}
+
+impl Watch {
+    pub fn new(config: WatchConfig) -> Self {
+        let slots = config
+            .workflows
+            .into_iter()
+            .map(|(mut workflow, decisions)| {
+                let labels = std::mem::take(&mut workflow.labels);
+                let waits = workflow.wait_signals().map(str::to_owned).collect();
+                let progress = WorkflowProgress::watching(
+                    labels.title.clone().unwrap_or_else(|| workflow.id.clone()),
+                    workflow.id.clone(),
+                    workflow.version,
+                );
+                Slot {
+                    engine: WorkflowEngine::new(workflow).with_decisions(decisions),
+                    labels,
+                    progress,
+                    waits,
+                    facts: Vec::new(),
+                }
+            })
+            .collect();
+        Self {
+            slots,
+            signals: ObservationSignals::new(config.profiles),
+            delivered: HashSet::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    pub fn progress(&self) -> Vec<WorkflowProgress> {
+        self.slots
+            .iter()
+            .map(|slot| slot.progress.clone())
+            .collect()
+    }
+
+    pub async fn observe(&mut self, event: &Observation) -> io::Result<Vec<Trigger>> {
+        self.observe_with_progress(event, |_| {}).await
+    }
+
+    pub async fn observe_with_progress(
+        &mut self,
+        event: &Observation,
+        mut on_progress: impl FnMut(&WorkflowProgress),
+    ) -> io::Result<Vec<Trigger>> {
+        let extracted = self.signals.extract(event);
+        for slot in &mut self.slots {
+            let keep = match &extracted.focus {
+                Focus::Kept => true,
+                Focus::Lost => false,
+                Focus::Activated(app) => slot
+                    .engine
+                    .awaiting()
+                    .is_none_or(|signal| self.signals.produces(app, signal)),
+            };
+            if !keep && slot.engine.awaiting().is_some() {
+                slot.engine.clear_binding();
+                slot.facts.clear();
+                if slot.progress.reset() {
+                    on_progress(&slot.progress);
+                }
+            }
+        }
+        self.ingest_with_progress(&extracted.frame, on_progress)
+            .await
+    }
+
+    pub async fn ingest(&mut self, frame: &SignalFrame) -> io::Result<Vec<Trigger>> {
+        self.ingest_with_progress(frame, |_| {}).await
+    }
+
+    pub async fn ingest_with_progress(
+        &mut self,
+        frame: &SignalFrame,
+        mut on_progress: impl FnMut(&WorkflowProgress),
+    ) -> io::Result<Vec<Trigger>> {
+        let mut candidates = Vec::new();
+        let mut failure = None;
+        for slot in &mut self.slots {
+            let Slot {
+                engine,
+                labels,
+                progress,
+                waits,
+                ..
+            } = slot;
+            let mut marks = Vec::new();
+            let result = engine
+                .ingest_with_progress(frame, |transition| {
+                    let bound = matches!(transition, Transition::Bound { .. });
+                    marks.extend(Mark::of(&transition, waits).map(|mark| (mark, bound)));
+                    if progress.apply(labels, transition) {
+                        on_progress(progress);
+                    }
+                })
+                .await;
+            slot.record(marks, frame);
+            match result {
+                Ok(Some(candidate)) => candidates.push(Trigger {
+                    candidate,
+                    session_id: frame.event.session_id.clone(),
+                    cursor: frame.event.sequence,
+                    facts: std::mem::take(&mut slot.facts),
+                }),
+                Ok(None) => {}
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        if let Some(error) = failure {
+            for slot in &mut self.slots {
+                slot.engine.clear_binding();
+                slot.facts.clear();
+                slot.progress.step(
+                    ProgressState::Held,
+                    "Input could not be processed",
+                    "input",
+                    &[],
+                );
+                on_progress(&slot.progress);
+            }
+            return Err(error);
+        }
+        candidates.retain(|trigger| self.first_delivery(&trigger.candidate));
+        Ok(candidates)
+    }
+
+    pub fn finish(&mut self, mut on_progress: impl FnMut(&WorkflowProgress)) {
+        for slot in &mut self.slots {
+            if slot.progress.state == ProgressState::Pending {
+                slot.progress.step(
+                    ProgressState::Held,
+                    "Replay ended before a match",
+                    "end",
+                    &[],
+                );
+                on_progress(&slot.progress);
+            }
+        }
+    }
+
+    pub(crate) fn restore(&mut self, context: ReplayContext, profiles: RequestProfiles) -> bool {
+        let Some(recorded) = context.recorded_capture() else {
+            return false;
+        };
+        self.signals = ObservationSignals::new(profiles);
+        self.signals.restore(recorded);
+        true
+    }
+
+    pub fn interrupt(&mut self, mut on_progress: impl FnMut(&WorkflowProgress)) {
+        for slot in &mut self.slots {
+            slot.engine.clear_binding();
+            slot.facts.clear();
+            if slot.progress.reset() {
+                on_progress(&slot.progress);
+            }
+        }
+    }
+
+    fn first_delivery(&mut self, candidate: &TriggerCandidate) -> bool {
+        let key = (
+            candidate.workflow_id.clone(),
+            candidate.workflow_version,
+            candidate.evidence_event_ids.clone(),
+        );
+        if !self.delivered.insert(key.clone()) {
+            return false;
+        }
+        self.order.push_back(key);
+        if self.order.len() > DELIVERED_LIMIT
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.delivered.remove(&oldest);
+        }
+        true
+    }
+}
+
+fn invalid_input(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}

@@ -1,6 +1,7 @@
 use std::{
     io::{self, BufRead, BufReader, Read},
     process::{Child, ChildStdout},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -19,7 +20,7 @@ pub struct CaptureOptions {
 }
 
 pub(crate) struct MacosSource {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     stdout: BufReader<ChildStdout>,
     ended: bool,
 }
@@ -63,7 +64,7 @@ impl MacosSource {
             .spawn()?;
         let stdout = BufReader::new(child.stdout.take().expect("piped native stdout"));
         Ok(Self {
-            child,
+            child: Arc::new(Mutex::new(child)),
             stdout,
             ended: false,
         })
@@ -77,6 +78,16 @@ impl MacosSource {
         ))
     }
 
+    pub(crate) fn stopper(&self) -> CaptureStop {
+        CaptureStop(self.child.clone())
+    }
+
+    fn child(&self) -> MutexGuard<'_, Child> {
+        self.child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn read_event(&mut self) -> io::Result<Option<NativeEvent>> {
         let mut line = Vec::new();
         let read = Read::by_ref(&mut self.stdout)
@@ -84,7 +95,7 @@ impl MacosSource {
             .read_until(b'\n', &mut line)?;
         if read == 0 {
             self.ended = true;
-            let status = self.child.wait()?;
+            let status = self.child().wait()?;
             return if status.success() {
                 Ok(None)
             } else {
@@ -109,8 +120,9 @@ impl Iterator for MacosSource {
             Ok(None) => None,
             Err(error) => {
                 self.ended = true;
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+                let mut child = self.child();
+                let _ = child.kill();
+                let _ = child.wait();
                 Some(Err(error))
             }
         }
@@ -119,8 +131,22 @@ impl Iterator for MacosSource {
 
 impl Drop for MacosSource {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = self.child();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CaptureStop(Arc<Mutex<Child>>);
+
+impl CaptureStop {
+    pub(crate) fn stop(&self) {
+        let mut child = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = child.kill();
     }
 }
 
@@ -156,7 +182,7 @@ mod tests {
             .unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         MacosSource {
-            child,
+            child: Arc::new(Mutex::new(child)),
             stdout,
             ended: false,
         }
@@ -167,7 +193,7 @@ mod tests {
     fn clean_source_exit_finishes_the_stream() {
         let mut source = scripted_source("exit 0");
         assert!(source.next().is_none());
-        assert!(source.child.try_wait().unwrap().unwrap().success());
+        assert!(source.child().try_wait().unwrap().unwrap().success());
     }
 
     #[test]
@@ -177,7 +203,7 @@ mod tests {
         let error = source.next().unwrap().unwrap_err();
         assert!(error.to_string().contains("7"));
         assert!(source.next().is_none());
-        assert!(source.child.try_wait().unwrap().is_some());
+        assert!(source.child().try_wait().unwrap().is_some());
     }
 
     #[test]
@@ -189,7 +215,7 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         assert!(source.next().is_none());
-        assert!(source.child.try_wait().unwrap().is_some());
+        assert!(source.child().try_wait().unwrap().is_some());
     }
 
     #[test]

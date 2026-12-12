@@ -7,6 +7,7 @@ use crate::{
 };
 
 use super::workflow::Progress;
+use crate::live_source::ProgressState;
 
 #[derive(Clone, serde::Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -63,7 +64,7 @@ impl PurchaseDiagnostics {
             self.last_hold = None;
             self.progress.clear();
             self.progress.step(
-                "pending",
+                ProgressState::Pending,
                 "Waiting for the matching file",
                 "bind_item_id",
                 &[event.into()],
@@ -77,13 +78,13 @@ impl PurchaseDiagnostics {
                 self.bound_event = None;
                 self.progress.retain_start();
                 self.progress.step(
-                    "pending",
+                    ProgressState::Pending,
                     &format!("Matched {} across Numbers and Finder", decision.request_id),
                     "match_item_id",
                     &decision.evidence_event_ids,
                 );
                 self.progress.step(
-                    "candidate",
+                    ProgressState::Candidate,
                     "Candidate ready",
                     "emit",
                     &decision.evidence_event_ids,
@@ -104,7 +105,7 @@ impl PurchaseDiagnostics {
                     evidence.push(hold.observation_event_id.clone());
                 }
                 self.progress
-                    .step("held", hold_label(&hold), "hold", &evidence);
+                    .step(ProgressState::Held, hold_label(&hold), "hold", &evidence);
                 if pending.is_none() {
                     self.bound_event = None;
                 }
