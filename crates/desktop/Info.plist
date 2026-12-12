@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Carry</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Carry listens only while you hold the talk key or Tab, so you can tell it what to do.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Carry turns what you say while holding the talk key or Tab into text on this Mac.</string>
+</dict>
+</plist>

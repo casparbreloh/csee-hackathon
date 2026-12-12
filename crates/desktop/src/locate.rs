@@ -6,6 +6,7 @@ use carry_agent::{Change, Target, table::place};
 use std::collections::HashMap;
 
 pub type Grid = Vec<Vec<String>>;
+pub type Located<E> = Result<Vec<Option<Rect>>, LocateError<E>>;
 
 const ZOOM: f64 = 1.25;
 const MARGIN: f64 = 40.;
@@ -64,16 +65,53 @@ impl Locator {
         let Target::Cells { table, .. } = &change.target else {
             return Ok(Vec::new());
         };
+        let snapshot = self.view(board, table)?;
+        Ok(cells(&snapshot, snapshot.origin, change))
+    }
+
+    pub fn locate_all<B: Board>(
+        &mut self,
+        board: &mut B,
+        changes: &[Change],
+    ) -> Vec<Located<B::Error>> {
+        let mut seen: Option<(String, Snapshot)> = None;
+        changes
+            .iter()
+            .map(|change| {
+                let Target::Cells { table, .. } = &change.target else {
+                    return Ok(Vec::new());
+                };
+                if let Some((read, snapshot)) = &seen
+                    && read == table
+                {
+                    return Ok(cells(snapshot, snapshot.origin, change));
+                }
+                let snapshot = self.view(board, table)?;
+                let placed = cells(&snapshot, snapshot.origin, change);
+                seen = Some((table.clone(), snapshot));
+                Ok(placed)
+            })
+            .collect()
+    }
+
+    fn view<B: Board>(
+        &mut self,
+        board: &mut B,
+        table: &str,
+    ) -> Result<Snapshot, LocateError<B::Error>> {
         let fresh = self.kept.take().filter(|(read, _)| read == table);
         if let Some((_, snapshot)) = &fresh
             && let Some(window) = &snapshot.window
             && let Some((seen, origin)) = self
                 .origins
-                .get(&(snapshot.document.clone(), table.clone()))
+                .get(&(snapshot.document.clone(), table.to_owned()))
             && seen == window
             && board.window().ok().flatten().as_ref() == Some(window)
         {
-            return Ok(cells(snapshot, Some(*origin), change));
+            return Ok(Snapshot {
+                origin: Some(*origin),
+                ..snapshot.clone()
+            });
         }
         let snapshot = board.survey(table).map_err(LocateError::Read)?;
         if let Some((_, prior)) = fresh
@@ -82,7 +120,7 @@ impl Locator {
             return Err(LocateError::Changed);
         }
         self.remember(table, &snapshot);
-        Ok(cells(&snapshot, snapshot.origin, change))
+        Ok(snapshot)
     }
 
     fn remember(&mut self, table: &str, snapshot: &Snapshot) {
