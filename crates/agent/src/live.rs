@@ -9,7 +9,7 @@ use carry_observation::{
     live_source::{Trigger, WatchConfig},
     request_profiles::RequestProfiles,
 };
-use carry_trace::{Attempt, Fact, Reason, ResultKind, Source as CandidateSource};
+use carry_trace::{Attempt, Emitter, Fact, Reason, ResultKind, Source as CandidateSource};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -417,6 +417,31 @@ pub struct Ready {
     work: Work,
 }
 
+#[derive(Serialize)]
+pub struct DecisionCheckpoint {
+    attempt_id: Option<u64>,
+    agent_trace_id: String,
+    matcher: String,
+    identity: Vec<String>,
+    context: Value,
+    outcome: DecisionOutcome,
+    decision_ms: f64,
+    model_called: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DecisionOutcome {
+    Offer {
+        source_id: String,
+        changes: Vec<Change>,
+    },
+    Wait,
+    Error {
+        message: String,
+    },
+}
+
 pub struct Decided {
     context: Context,
     key: Key,
@@ -461,11 +486,13 @@ impl Offered {
     }
 
     pub fn presentation(&self, action: carry_trace::Presentation) {
-        emit(
-            self.context.attempt.as_ref(),
-            Fact::Presentation { action },
-            Some(&self.trace),
-        );
+        if let Some(attempt) = &self.context.attempt {
+            attempt.emit(
+                Emitter::Desktop,
+                Fact::Presentation { action },
+                Some(self.trace.id()),
+            );
+        }
     }
 
     pub fn end(self, exit: OfferExit) -> Trace {
@@ -505,7 +532,7 @@ fn names_item(trigger: &Trigger) -> bool {
 
 fn emit(attempt: Option<&Attempt>, fact: Fact, trace: Option<&Trace>) {
     if let Some(attempt) = attempt {
-        attempt.emit(fact, trace.map(Trace::id));
+        attempt.emit(Emitter::Agent, fact, trace.map(Trace::id));
     }
 }
 
@@ -781,6 +808,22 @@ impl Coordinator {
     }
 
     pub async fn decide(ready: Ready, model: Option<Matcher<'_>>) -> Decided {
+        Self::decide_inner(ready, model, None::<fn(DecisionCheckpoint)>).await
+    }
+
+    pub async fn decide_recording(
+        ready: Ready,
+        model: Option<Matcher<'_>>,
+        record: impl FnMut(DecisionCheckpoint),
+    ) -> Decided {
+        Self::decide_inner(ready, model, Some(record)).await
+    }
+
+    async fn decide_inner(
+        ready: Ready,
+        model: Option<Matcher<'_>>,
+        mut record: Option<impl FnMut(DecisionCheckpoint)>,
+    ) -> Decided {
         let Ready { context, key, work } = ready;
         let routine = match work {
             Work::Prepared(warm) => {
@@ -812,6 +855,35 @@ impl Coordinator {
                 break;
             };
             let (result, trace) = Trace::prepare_routine(matcher, parsed).await;
+            if let Some(record) = &mut record
+                && let Ok(input) = serde_json::from_slice(&routine)
+            {
+                let (model, identity) = match matcher {
+                    Matcher::Identity => ("identity", &[][..]),
+                    Matcher::Description {
+                        model, identity, ..
+                    } => (model, identity),
+                };
+                record(DecisionCheckpoint {
+                    attempt_id: context.attempt.as_ref().map(Attempt::id),
+                    agent_trace_id: trace.id().into(),
+                    matcher: model.into(),
+                    identity: identity.iter().map(|key| (*key).into()).collect(),
+                    context: input,
+                    outcome: match &result {
+                        Ok(Some(offer)) => DecisionOutcome::Offer {
+                            source_id: offer.source_id.clone(),
+                            changes: offer.changes().to_vec(),
+                        },
+                        Ok(None) => DecisionOutcome::Wait,
+                        Err(error) => DecisionOutcome::Error {
+                            message: error.to_string(),
+                        },
+                    },
+                    decision_ms: trace.decision_ms(),
+                    model_called: trace.model_called(),
+                });
+            }
             match result {
                 Ok(Some(prepared)) => {
                     emit(context.attempt.as_ref(), Fact::Prepared, Some(&trace));

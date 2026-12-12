@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use carry_trace::{Attempt, Cause, Fact, Producer, Reason};
+use carry_trace::{Attempt, Cause, Emitter, Fact, Producer, Reason};
 use serde::Serialize;
 
 use crate::{
@@ -152,6 +152,7 @@ impl Trigger {
             evidence_event_ids: self.candidate.evidence_event_ids.clone(),
         });
         attempt.emit(
+            Emitter::Observation,
             Fact::Matched {
                 workflow: self.candidate.workflow_id.clone(),
             },
@@ -162,7 +163,7 @@ impl Trigger {
 
     fn dropped(&self, reason: Reason) {
         if let Some(attempt) = &self.attempt {
-            attempt.emit(Fact::Dropped { reason }, None);
+            attempt.emit(Emitter::Observation, Fact::Dropped { reason }, None);
         }
     }
 

@@ -3,7 +3,7 @@ use crate::{
     Adapter, Applied, Approval, Change, OfferExit, Receipt, Routine, Step, receipt::receipt,
     trace::Resolution,
 };
-use carry_trace::{Fact, ResultKind};
+use carry_trace::{Emitter, Fact, ResultKind};
 use std::fmt::Display;
 
 pub struct RoutineOffer {
@@ -108,7 +108,7 @@ impl RoutineOffer {
             } else {
                 ResultKind::Rejected
             };
-            attempt.emit(Fact::Acceptance { result }, Some(id));
+            attempt.emit(Emitter::Agent, Fact::Acceptance { result }, Some(id));
         }
         if !fresh {
             approval.end(OfferExit::ContextChanged);

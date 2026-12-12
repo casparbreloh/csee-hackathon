@@ -1,4 +1,5 @@
 mod cases;
+mod compare;
 mod routine;
 
 use carry_agent::{
@@ -121,7 +122,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         });
         return evaluate(&model, runs).await;
     };
-    const USAGE: &str = "Usage: carry-evaluate [--routine [--live [--identity KEY]...] FILE...]";
+    const USAGE: &str = "Usage: carry-evaluate [--routine [--live [--identity KEY]...] FILE...] | carry-evaluate --compare BASELINE.ndjson CANDIDATE.ndjson";
+    if flag == "--compare" {
+        let files = args.collect::<Vec<_>>();
+        let [baseline, candidate] = files.as_slice() else {
+            return Err(USAGE.into());
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&compare::report(baseline, candidate)?)?
+        );
+        return Ok(());
+    }
     let live = args.next_if(|arg| arg == "--live").is_some();
     let remaining = args.collect::<Vec<_>>();
     let mut files = remaining.as_slice();

@@ -3,7 +3,7 @@ use crate::{
     plan::{Cell, Change, Target},
     trace::{Execution, Feedback, Resolution},
 };
-use carry_trace::{Attempt, Fact, ResultKind, Stage};
+use carry_trace::{Attempt, Emitter, Fact, ResultKind, Stage};
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug, PartialEq)]
@@ -59,6 +59,7 @@ fn report<E>(trace: ExecutionTrace<'_>, index: usize, stage: Stage, value: &Resu
             Err(_) => ResultKind::Error,
         };
         attempt.emit(
+            Emitter::Agent,
             Fact::Effect {
                 index,
                 stage,

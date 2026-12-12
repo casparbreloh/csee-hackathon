@@ -1,4 +1,5 @@
 use super::Result;
+use carry_agent::live::DecisionCheckpoint;
 use carry_observation::{capture::Observation, inspector::TraceFeed};
 use carry_trace::{
     Collector,
@@ -23,6 +24,9 @@ pub(super) struct TraceHost {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Input {
+    Decision {
+        checkpoint: Box<DecisionCheckpoint>,
+    },
     Observation {
         event: Box<Observation>,
     },

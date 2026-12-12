@@ -23,6 +23,7 @@ async fn inspector_streams_the_hosts_match_without_starting_capture() {
             evidence_event_ids: ["numbers-selection".into(), "finder-match".into()],
         })
         .emit(
+            carry_trace::Emitter::Observation,
             Fact::Matched {
                 workflow: "numbers-to-finder".into(),
             },

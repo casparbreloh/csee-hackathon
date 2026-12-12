@@ -21,18 +21,21 @@ fn ocel_keeps_interleaved_attempts_and_observation_links() {
     let file = dir.path().join("recording.ndjson");
     let recorder = Recorder::start(&file, collector.subscribe()).unwrap();
     first.emit(
+        carry_trace::Emitter::Observation,
         Fact::Matched {
             workflow: "numbers-to-finder".into(),
         },
         None,
     );
     other.emit(
+        carry_trace::Emitter::Observation,
         Fact::Matched {
             workflow: "other-workflow".into(),
         },
         None,
     );
     first.emit(
+        carry_trace::Emitter::Desktop,
         Fact::Presentation {
             action: Presentation::Shown,
         },

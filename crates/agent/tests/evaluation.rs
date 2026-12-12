@@ -304,6 +304,66 @@ async fn clarification_interrupts_an_editing_user() {
     );
 }
 
+#[test]
+fn compares_paired_decisions_without_equating_errors_with_silence() {
+    let dir = tempfile::tempdir().unwrap();
+    let baseline = dir.path().join("baseline.ndjson");
+    let candidate = dir.path().join("candidate.ndjson");
+    let lines = |actual: [Value; 3], expected_wait: &str| {
+        let summary = json!({"model": "identity", "total": 3});
+        let rows = ["preview", expected_wait, "wait"]
+            .into_iter()
+            .zip(actual)
+            .enumerate()
+            .map(|(i, (expected, actual))| {
+                json!({"ordinal": i + 1, "case": "routine",
+                "expected_action": expected, "target_kind": "cells", "actual": actual,
+                "decision_ms": 1.0})
+            });
+        rows.chain([summary])
+            .map(|row| row.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let preview = json!({"action": "preview", "decision_correct": true});
+    let wait = json!({"action": "wait", "decision_correct": true});
+    let error = Value::Null;
+    let outputs = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_carry-evaluate"))
+            .arg("--compare")
+            .args([&baseline, &candidate])
+            .output()
+            .unwrap()
+    };
+    std::fs::write(
+        &baseline,
+        lines([preview.clone(), wait.clone(), error.clone()], "wait"),
+    )
+    .unwrap();
+    let results = [
+        json!({"action": "wait", "decision_correct": false}),
+        json!({"action": "preview", "decision_correct": false}),
+        wait,
+    ];
+    std::fs::write(&candidate, lines(results.clone(), "wait")).unwrap();
+    let output = outputs();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["regressions"], json!([1, 2]));
+    assert_eq!(report["improvements"], json!([3]));
+    assert_eq!(report["baseline"]["errors"], 1);
+    assert_eq!(report["baseline"]["missed_offers"], 0);
+    assert_eq!(report["candidate"]["missed_offers"], 1);
+    assert_eq!(report["candidate"]["unwanted_interruptions"], 1);
+
+    std::fs::write(&candidate, lines(results, "preview")).unwrap();
+    assert!(!outputs().status.success());
+}
+
 fn routine() -> Value {
     serde_json::from_str(include_str!("fixtures/routine.json")).unwrap()
 }

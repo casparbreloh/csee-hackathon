@@ -117,6 +117,7 @@ pub enum Gap {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
+    pub emitter: Emitter,
     pub run_id: String,
     pub sequence: u64,
     pub elapsed_us: u64,
@@ -124,6 +125,15 @@ pub struct Event {
     pub cause: Option<Arc<Cause>>,
     pub agent_trace_id: Option<String>,
     pub fact: Fact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Emitter {
+    Observation,
+    Agent,
+    Desktop,
+    Collector,
 }
 
 pub struct Collector(Producer);
@@ -217,14 +227,18 @@ impl Producer {
 }
 
 impl Attempt {
-    pub fn emit(&self, fact: Fact, agent_trace_id: Option<&str>) {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn emit(&self, emitter: Emitter, fact: Fact, agent_trace_id: Option<&str>) {
         let stream = &self.producer.0;
         let Ok(mut buffer) = stream.buffer.try_lock() else {
             stream.missed.fetch_add(1, Relaxed);
             return;
         };
         stream.flush_gap(&mut buffer);
-        let mut event = stream.event(buffer.sequence + 1, fact);
+        let mut event = stream.event(buffer.sequence + 1, emitter, fact);
         event.attempt_id = Some(self.id);
         event.cause = Some(self.cause.clone());
         event.agent_trace_id = agent_trace_id.map(str::to_owned);
@@ -233,8 +247,9 @@ impl Attempt {
 }
 
 impl Stream {
-    fn event(&self, sequence: u64, fact: Fact) -> Event {
+    fn event(&self, sequence: u64, emitter: Emitter, fact: Fact) -> Event {
         Event {
+            emitter,
             run_id: self.run_id.clone(),
             sequence,
             elapsed_us: self.started.elapsed().as_micros() as u64,
@@ -260,6 +275,7 @@ impl Stream {
                 buffer,
                 self.event(
                     buffer.sequence + 1,
+                    Emitter::Collector,
                     Fact::Gap {
                         missed,
                         reason: Gap::ProducerBusy,
@@ -286,6 +302,7 @@ impl Subscription {
         if self.next < first.sequence {
             let mut gap = stream.event(
                 first.sequence - 1,
+                Emitter::Collector,
                 Fact::Gap {
                     missed: first.sequence - self.next,
                     reason: Gap::Retention,

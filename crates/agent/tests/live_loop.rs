@@ -456,11 +456,25 @@ async fn traced_numbers_finder(
     assert!(attempt.is_some());
     coordinator.observe(trigger);
     office.front("Finder");
-    assert!(
-        offered(&mut coordinator, &mut office, 1_700)
-            .await
-            .is_none()
+    let ready = coordinator.due(&mut office, 1_700).unwrap();
+    let mut checkpoints = Vec::new();
+    let decision = Coordinator::decide_recording(ready, None, |checkpoint| {
+        checkpoints.push(serde_json::to_value(checkpoint).unwrap());
+    })
+    .await;
+    assert!(coordinator.settle(decision, &mut office, 1_700).is_none());
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(checkpoints[0]["attempt_id"], json!(attempt));
+    assert_eq!(checkpoints[0]["matcher"], "identity");
+    assert_eq!(checkpoints[0]["outcome"]["kind"], "offer");
+    assert_eq!(
+        checkpoints[0]["outcome"]["changes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
     );
+    assert!(checkpoints[0]["context"].is_object());
     let held = stream.read();
     for fact in [
         Fact::Proposed {
@@ -1018,11 +1032,16 @@ async fn work_already_done_and_unknown_items_stay_quiet() {
     office.set("P-301", "Queue", "Vendor review");
     let mut coordinator = Coordinator::new(templates());
     coordinator.observe(mail_then_numbers("P-301").triggers(&ALL).remove(0));
-    assert!(
-        offered(&mut coordinator, &mut office, 1_500)
-            .await
-            .is_none()
-    );
+    let ready = coordinator.due(&mut office, 1_500).unwrap();
+    let mut checkpoints = Vec::new();
+    let decision = Coordinator::decide_recording(ready, None, |checkpoint| {
+        checkpoints.push(serde_json::to_value(checkpoint).unwrap());
+    })
+    .await;
+    assert!(coordinator.settle(decision, &mut office, 1_500).is_none());
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(checkpoints[0]["outcome"]["kind"], "wait");
+    assert_eq!(checkpoints[0]["model_called"], false);
     coordinator.observe(mail_then_numbers("P-777").triggers(&ALL).remove(0));
     assert!(
         offered(&mut coordinator, &mut office, 1_500)

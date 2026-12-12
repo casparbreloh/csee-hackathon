@@ -69,9 +69,13 @@ impl<T: Serialize + Send + 'static> InputRecorder<T> {
                         run_id: &run_id,
                     },
                 )?;
+                out.flush()?;
                 while let Ok(event) = events.recv() {
                     match event {
-                        Message::Input(input) => line(&mut out, &Record::Input { input })?,
+                        Message::Input(input) => {
+                            line(&mut out, &Record::Input { input })?;
+                            out.flush()?;
+                        }
                         Message::Stop { complete } => {
                             if complete {
                                 line(

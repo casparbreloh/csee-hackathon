@@ -17,6 +17,7 @@ fn match_workflow(collector: &Collector, cursor: u64) {
             evidence_event_ids: ["previous".into(), format!("observation-{cursor}")],
         })
         .emit(
+            carry_trace::Emitter::Observation,
             Fact::Matched {
                 workflow: "example-workflow".into(),
             },
@@ -65,6 +66,10 @@ fn one_recording_round_trips_the_live_stream() {
 
     let recording = Recording::read(BufReader::new(fs::File::open(&path).unwrap())).unwrap();
     assert_eq!(recording.events, events);
+    assert_eq!(
+        serde_json::to_value(&events[0]).unwrap()["emitter"],
+        "observation"
+    );
     assert!(recording.complete);
     assert!(recording.is_lossless());
 }
@@ -83,6 +88,17 @@ fn replay_inputs_are_kept_out_of_the_default_trace() {
         InputRecorder::start(&inputs, collector.subscribe().run_id(), 4).unwrap();
     match_workflow(&collector, 1);
     capture.record(json!({"table": [["Fictional raw cell"]]}));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !fs::read_to_string(&inputs)
+        .unwrap()
+        .contains("Fictional raw cell")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "input must be visible before Quit"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     writer.finish().unwrap();
     recorder.finish().unwrap();
 

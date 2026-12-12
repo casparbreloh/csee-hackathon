@@ -259,7 +259,17 @@ impl Watch for Live {
         };
         wake::took("due", began.elapsed());
         let began = Instant::now();
-        let decided = Coordinator::decide(ready, None).await;
+        let decided = match &self.desk.inputs {
+            Some(inputs) => {
+                Coordinator::decide_recording(ready, None, |checkpoint| {
+                    inputs.record(Input::Decision {
+                        checkpoint: Box::new(checkpoint),
+                    });
+                })
+                .await
+            }
+            None => Coordinator::decide(ready, None).await,
+        };
         wake::took("decide", began.elapsed());
         self.drain();
         self.desk.stage = "fresh";

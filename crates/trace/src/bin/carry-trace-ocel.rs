@@ -73,6 +73,7 @@ fn project(recording: Recording) -> Result<Value, Box<dyn Error>> {
             "effect" => format!("effect_{}", fact.remove("stage").unwrap().as_str().unwrap()),
             _ => kind.to_owned(),
         };
+        fact.insert("emitter".to_owned(), json!(event.emitter));
         fact.insert("sequence".to_owned(), json!(event.sequence));
         let attributes = fact
             .iter()
