@@ -26,7 +26,9 @@ use crate::{
 use self::signals::{Focus, ObservationSignals};
 
 pub use progress::{ProgressState, ProgressStep, WorkflowProgress};
-pub use recount::{INVENTORY_RECOUNT, RecountEvidence, RecountPermit, STOCK_TABLE};
+pub use recount::{
+    INVENTORY_RECOUNT, RecountEvidence, RecountPermit, STOCK_TABLE, parse_recount_quantity,
+};
 pub use source::{Captured, LiveSource, SourceStatus};
 
 pub fn inventory_recount() -> Workflow {

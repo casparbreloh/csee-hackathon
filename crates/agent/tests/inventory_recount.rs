@@ -24,6 +24,10 @@ struct Recount {
 
 impl Recount {
     fn start() -> Self {
+        Self::start_with("9", "12")
+    }
+
+    fn start_with(initial: &str, expected: &str) -> Self {
         let mut run = Self {
             events: vec![],
             grid: [
@@ -38,7 +42,7 @@ impl Recount {
                     "Review",
                     "Discrepancy",
                 ],
-                [ITEM, "0417", "A-03", "12", "", "", "", "", ""],
+                [ITEM, "0417", "A-03", expected, "", "", "", "", ""],
                 [LOOKALIKE, "0417", "A-04", "6", "", "", "", "", ""],
             ]
             .map(|row| row.map(str::to_owned).to_vec())
@@ -52,7 +56,7 @@ impl Recount {
         run.push(Change::AccessibilityPermission { granted: true });
         run.activate_numbers();
         run.select(1, 4);
-        run.grid[1][4] = "9".into();
+        run.grid[1][4] = initial.into();
         run.select(2, 4);
         run
     }
@@ -291,6 +295,31 @@ async fn returning_to_the_original_bin_offers_once_only_after_both_commits() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn numbers_whole_counts_with_a_decimal_comma_still_offer_the_correct_shortfall() {
+    let mut run = Recount::start_with("9,0", "12,0");
+    run.check_count_sheet();
+    run.commit_recount(1, "9,0");
+    run.commit_reason(1);
+
+    let (_, offers, _) = run.offers().await;
+    assert_eq!(offers.len(), 1);
+    let Target::Cells { values, .. } = &offers[0].changes()[0].target else {
+        panic!("expected cells");
+    };
+    assert_eq!(values[1].value, "3 short");
+}
+
+#[tokio::test]
+async fn a_fractional_recount_does_not_get_rounded_into_an_offer() {
+    let mut run = Recount::start_with("9,0", "12,0");
+    run.check_count_sheet();
+    run.commit_recount(1, "9,5");
+    run.commit_reason(1);
+
+    assert!(run.offers().await.1.is_empty());
 }
 
 #[tokio::test]

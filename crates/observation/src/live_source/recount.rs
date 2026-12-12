@@ -34,6 +34,15 @@ pub(crate) const COMMIT: &str = "inventory.recount_committed";
 pub const INVENTORY_RECOUNT: &str = "inventory-recount";
 pub const STOCK_TABLE: &str = "Stock count";
 
+pub fn parse_recount_quantity(value: &str) -> Option<u64> {
+    value
+        .strip_suffix(",0")
+        .or_else(|| value.strip_suffix(".0"))
+        .unwrap_or(value)
+        .parse()
+        .ok()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct RecountEvidence {
     pub document: String,
@@ -161,7 +170,7 @@ impl RecountSignals {
         match column.as_str() {
             "Count 1" => {
                 self.opened = None;
-                if after.parse::<u64>().is_ok() {
+                if parse_recount_quantity(after).is_some() {
                     signal(START);
                 }
             }

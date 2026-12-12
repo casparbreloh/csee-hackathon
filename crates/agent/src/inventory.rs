@@ -1,4 +1,4 @@
-use carry_observation::live_source::{RecountEvidence, STOCK_TABLE};
+use carry_observation::live_source::{RecountEvidence, STOCK_TABLE, parse_recount_quantity};
 
 use crate::{
     Change, Target,
@@ -13,8 +13,8 @@ pub(crate) fn discrepancy(evidence: &RecountEvidence) -> Option<String> {
         return None;
     }
     let (expected, recount) = (
-        evidence.expected.parse::<u64>().ok()?,
-        evidence.recount.parse::<u64>().ok()?,
+        parse_recount_quantity(&evidence.expected)?,
+        parse_recount_quantity(&evidence.recount)?,
     );
     use std::cmp::Ordering::*;
     match recount.cmp(&expected) {
