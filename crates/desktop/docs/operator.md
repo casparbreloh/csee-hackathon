@@ -4,7 +4,10 @@ Adapters are fast and verified, but they only cover the apps we support. Operato
 
 ```sh
 carry-desktop --operator crates/desktop/scenarios/operator-p104-queue.json
+carry-desktop --operator crates/desktop/scenarios/operator-p104-queue.json --real-mouse
 ```
+
+By default the operator never touches the user's mouse or keyboard. Your cursor stays where it is, and Carry draws its own pointer instead. `--real-mouse` allows real HID input, but only as a last resort (see [Hands off](#hands-off)).
 
 ## Input
 
@@ -32,10 +35,10 @@ The operator never calls an adapter's `apply`. The goal text describes the outco
 `carry_agent::operator` is platform-independent and tested offline. The desktop provides the three seams.
 
 1. **Precheck.** If every expected change already holds, stop with `AlreadyDone` and claim nothing, so the operator never takes credit for existing state.
-2. **Observe** (`Screen`). `screencapture` of the main display is scaled to 1280 px wide JPEG with `sips`. Cheap Accessibility text from the frontmost app's focused window is added: up to 160 labelled elements with their centers in screenshot pixels, within a 1.5 s deadline.
+2. **Observe** (`Screen`). ScreenCaptureKit captures the main display in process, scaled to 1280 px wide, as a JPEG. Carry's own windows (the agent cursor and the card) are excluded, and so is the system cursor. Cheap Accessibility text from the frontmost app's focused window is added: up to 160 labelled elements with their centers in screenshot pixels, within a 1.5 s deadline.
 3. **Decide** (`Pilot`). The model gets the goal, the expected changes, the previous actions with their reasons and any refusals, the Accessibility text, and the image. It returns **one** action as strict structured output: `{"action": {"kind": "click", "x", "y"} | {"kind": "type", "text"} | {"kind": "key", "name"} | {"kind": "done"}, "reason"}`. Keys are `return`, `tab`, `delete` and the arrows. Escape is deliberately absent because Esc is the user's stop key.
 4. **Guard.** Abort and the wall-clock budget are checked again after the model answers, so Esc during a model call stops **before** the next action. A click outside the screenshot is refused, not performed, and the refusal goes back to the model in the history.
-5. **Act** (`Hands`). CGEvent posts at the HID tap: move then click, Unicode typing in chunks of 16 UTF-16 units, or one key press. Screenshot pixels map to points by the display's width ratio. A 350 ms settle follows each action.
+5. **Act** (`Hands`). `carry_desktop::actuate::Actuators` picks the actuator (see [Hands off](#hands-off)) and animates the agent cursor. Screenshot pixels map to points by the display's width ratio. A short settle follows each action: 0.1 s after a click plus the 0.24 s ripple, 0.3 s after keys, and 0.2 s after an Accessibility action.
 6. **Read back.** After each performed action, every expected change is read through its adapter's `holds`. When all of them hold, the loop ends without asking the model for `done`. This saves one screenshot and one model call (about 2.3 s), and success still rests only on a fresh read.
 7. **Repeat** until all changes hold, the model says `done`, Esc, the step limit (default 20) or the budget (default 120 s).
 
@@ -43,9 +46,36 @@ The operator never calls an adapter's `apply`. The goal text describes the outco
 
 When the loop ends with all changes holding or with `done`, the expected changes run through the shared `execute()` wrapped as "already performed": precheck and apply are no-ops, and `holds` is the adapter's real read-back. Executor semantics stay identical: every change is read in order, and earlier changes are read again before joint success. The receipt is the shared `receipt()`, so it only says verified if every change holds. `done` without the changes holding reports "Check Numbers". A stop for any other reason (Esc, step limit, budget, error) reads nothing back and claims nothing.
 
+## Hands off
+
+Each action climbs one ladder and stops at the first rung that works. The choice lives in `carry_desktop::actuate` and is covered offline by `crates/desktop/tests/actuators.rs`, which uses a fake desk and a fake pointer.
+
+| Action | 1. Accessibility (`ax`) | 2. The app's process (`pid`) | 3. Real input (`hid`) |
+| --- | --- | --- | --- |
+| click x, y | The element at the point (`AXUIElementCopyElementAtPosition` on the system-wide element) gets `AXPress` if its role is pressable (button, checkbox, radio, pop-up, menu item, link, Dock item, …) and it offers `AXPress`. If its role is a text field, text area or combo box, it gets `AXFocused` instead. This happens only when the element's frame contains the point. Containers (scroll areas, tables, groups) are never pressed, and Carry never walks up to a parent. | Mouse moved, down and up, posted with `CGEventPostToPid` to the process that owns the element. Each event carries the SkyLight window stamp: window number, window-local location and target pid. | Only with `--real-mouse` |
+| type text | `AXSelectedText` is set on the focused element if it's a text role and the attribute is settable. This counts only if `AXValue` changed and now contains the text. Otherwise the next rung runs. | Unicode key events, in chunks of 16 UTF-16 units, go to the frontmost app's process. | Only with `--real-mouse` |
+| key | — | Key down and up go to the frontmost app's process. | Only with `--real-mouse` |
+
+- **No silent fallback.** Without `--real-mouse`, if no rung can act, the step is *refused*: nothing happens, the model sees the reason in its history, and the card shows it. A rung that errors or doesn't take is listed in the reason. A hit on Carry's own windows counts as nothing under the point, so the card can't be clicked.
+- **Every turn records its actuator.** The card shows it as `· ax`, `· pid` or `· hid` next to the step. The `OPERATOR` summary has `means` per step (for example `pid 6288 click` or `ax insert`), `mix` (counts per actuator), `tried` (the rungs that failed) and `cursor_moved`. `cursor_moved` reads the system cursor with `CGEventCreate(NULL)` before and after each step.
+- **Platform facts, measured in the VM (macOS 26.6):**
+  - Numbers ignores a plain `CGEventPostToPid` click: the selection stayed on D5.
+  - The same click with the SkyLight window stamp (`SLEventSetIntegerValueField` and `CGEventSetWindowLocation`, as agent-desktop's window click uses) selects C6 or D6 while Numbers is frontmost and the real cursor is elsewhere.
+  - Per-pid Unicode typing and Return commit the cell.
+  - In Numbers, the element at a cell is `AXScrollArea`, so Numbers clicks always take the pid rung.
+  - In TextEdit, the document is an `AXTextArea`. Clicks become `AXFocused` and typing becomes `AXSelectedText`.
+  - `AXPress` on a system dialog button (the Contacts prompt) works without moving the cursor.
+- An `AXPress` that returns `kAXErrorCannotComplete` counts as performed. Apps that open a modal from the press return it after the press has already happened, and retrying through pid would press twice.
+
+## Agent cursor
+
+`ui/pointer.rs` draws Carry's pointer in two borderless, click-through `NSPanel`s at status-bar level that join all spaces: a violet arrow with a white outline, and a "Carry" tag. Before a click, the pointer glides to the target with ease-in-out over 0.25 s. After the click, a violet ring ripples out for 0.24 s. While typing, the tag becomes "⌨ typing “…”". When the pointer has no position yet, typing glides it to the focused element first. The arrow's tip sits 1 pt beside the target point, so the Accessibility hit test never lands on Carry's own panel.
+
+**Keeping it out of the model's screenshots.** We first tried `NSWindow.sharingType = .none`. In the VM it hid the panel from `screencapture`, but also from a ScreenCaptureKit recording, so demos and screen shares wouldn't show the pointer either. The capture now runs in process with `SCContentFilter(display:excludingWindows:)` and lists Carry's own windows. The model never sees the cursor or the card, while recordings and screen shares still show both.
+
 ## Card
 
-A non-activating panel near the bottom right shows the goal, the last six steps and "Operator · step n of N · Esc stops". It ignores mouse events. It shows up in the screenshots, and the instructions tell the model never to touch it. After the run, the shared receipt card replaces it for 3 s.
+A non-activating panel near the bottom right shows the goal, the last six steps with their actuators, and "Operator · step n of N · hands off your mouse · Esc stops". It ignores mouse events and is excluded from the model's screenshots. After the run, the shared receipt card replaces it for 3 s.
 
 ## Model
 
@@ -71,6 +101,22 @@ The last stdout line is `OPERATOR {json}` with stop, verified, steps, total time
 
 ## Live results
 
+### Hands off (agent cursor, ax → pid)
+
+All runs were in the `carry-play` VM (macOS 26.6), with fictional data, `gpt-6-luna` at low effort and no `--real-mouse`. Before each run the real cursor was warped to (333, 777). It was read again after the run, and also before and after every step inside Carry.
+
+| Task | Verified | Steps | Actuators | Real cursor moved | Median total | Range |
+| --- | --- | --- | --- | --- | --- | --- |
+| P-104 Queue in Numbers | **5/5** | 3 (click, type, Return) | 15 pid, 0 ax, 0 hid | never (15 steps, 5 runs) | **9.2 s** | 8.8–10.7 s |
+| Reminder in TextEdit | **5/5** | 1–2 (click, type) | 9 ax (focus, insert), 0 pid, 0 hid | never (9 steps, 5 runs) | **6.0 s** | 3.1–6.5 s |
+
+Per step (medians over both tasks): observe **0.27 s** (was 0.7 s with `screencapture` plus `sips`), model 1.9 s, act 0.63 s (was 0.43 s), about **3.1 s a step**. Act is slower because of the cursor animation: pid click 0.72 s (0.25 s glide, 0.24 s ripple), pid typing 0.63 s, pid Return 0.37 s, ax focus 0.73 s, ax insert 0.47 s. Five more P-104 runs (two recorded, plus the Esc runs that weren't stopped in time) were also verified, with the cursor unmoved.
+
+- **Esc:** pressed after setup, during the first model call → 0 actions, "Stopped. Nothing claimed.", D6 empty. Pressed after step 1 (the click) → the type step never ran, and D6 stayed empty.
+- **The model never sees the overlay.** In the 29 model screenshots from these runs, at most 6 px match the cursor's violet, and that's background content present in every frame. Recording frames from the same run have 266 px (click ripple) and 771 px (typing pill).
+
+### Before hands off (HID)
+
 All runs were in the `carry-play` VM (macOS 26, 2560×1440 points), with fictional data and `gpt-6-luna` at low reasoning effort. Times run from the first screenshot to the verified receipt. Setup (Numbers' `create` script plus the 2 s settle) isn't included.
 
 | Task | Build | Verified | Steps | Median total | Range |
@@ -95,6 +141,9 @@ Screenshots of one successful run, exactly as the model saw them: [step 0](opera
 ## Limits and next steps
 
 - Only the main display is captured and clickable.
+- Hands off isn't covered for every app. A background or non-frontmost window may ignore per-pid clicks, and apps that need the mouse to hover or drag will get a refusal unless `--real-mouse` is set. The refusal and `--real-mouse` paths were checked offline only, not live.
+- Typing via pid goes to the frontmost app, which is usually the app the model just clicked. The pid click doesn't activate a background app, so a model that clicks into a non-frontmost window and then types will type into the frontmost one. The read-back catches this.
+- The cursor animation adds about 0.2 s a step. It could overlap the settle.
 - No modifier keys, drag or scroll yet. Add them as new `Act` variants with tests first.
 - Esc is polled every 10 ms through `CGEventSourceKeyState`. An in-flight model call isn't cancelled; the action it returns is dropped.
 - No Langfuse trace yet. `Trace` has no constructor without a decision, and adding one belongs to W0.
