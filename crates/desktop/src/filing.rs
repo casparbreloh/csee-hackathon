@@ -291,6 +291,12 @@ impl Root {
     }
 }
 
+impl crate::actuate::Files for Root {
+    fn relocate(&self, from: &str, to: &str) -> Result<()> {
+        Root::relocate(self, from, to)
+    }
+}
+
 pub struct Move {
     path: PathBuf,
     target: Target,

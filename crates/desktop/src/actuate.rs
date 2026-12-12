@@ -23,6 +23,10 @@ impl<F: FnMut(&str) -> bool> Asker for F {
     }
 }
 
+pub trait Files {
+    fn relocate(&self, from: &str, to: &str) -> std::io::Result<()>;
+}
+
 pub struct Guard {
     pub allowed: Option<Vec<String>>,
     pub asker: Box<dyn Asker>,
@@ -361,7 +365,7 @@ pub struct Actuators<D: Desk, P> {
     pid: Option<i32>,
     view: Option<View>,
     guard: Option<Guard>,
-    filing: Option<crate::filing::Root>,
+    filing: Option<Box<dyn Files>>,
 }
 
 enum Aim {
@@ -387,8 +391,8 @@ impl<D: Desk, P: Pointer> Actuators<D, P> {
         }
     }
 
-    pub fn filing(mut self, root: crate::filing::Root) -> Self {
-        self.filing = Some(root);
+    pub fn filing(mut self, files: impl Files + 'static) -> Self {
+        self.filing = Some(Box::new(files));
         self
     }
 
