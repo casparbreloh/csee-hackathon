@@ -50,6 +50,29 @@ PAGE = b"""<!doctype html><meta charset="utf-8"><title>Print proofs</title>
 
 
 class Fixture(BaseHTTPRequestHandler):
+    holding_score = threading.Event()
+    release_score = threading.Event()
+    resumed = threading.Event()
+    traces = set()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/public/otel/v1/traces":
+            spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            self.traces.add(spans[0]["traceId"])
+            if self.release_score.is_set():
+                self.resumed.set()
+        elif self.path == "/api/public/scores":
+            assert all(score["traceId"] in self.traces for score in body)
+            scores = {score["name"]: score["value"] for score in body}
+            if scores.get("accepted") == 0:
+                self.holding_score.set()
+                self.release_score.wait(5)
+        else:
+            return self.send_error(404)
+        self.send_response(202)
+        self.end_headers()
+
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -163,8 +186,9 @@ def exercise(home, url):
         run("open", url)
         listener = session+"-carry"
         run("connect",run("get","cdp-url")["cdpUrl"],name=listener)
-        live = subprocess.Popen([BINARY.parents[1] / "carry", "--browser", listener, "--trace", "--memory", "examples"],
-                                cwd=home, env=env, stdout=subprocess.PIPE, text=True)
+        live = subprocess.Popen([BINARY.parents[1] / "carry", "--browser", listener, "--trace", "--memory", "examples", "--langfuse"],
+                                cwd=home, env=dict(env, LANGFUSE_BASE_URL=url.removesuffix("/ticket"), LANGFUSE_PUBLIC_KEY="demo",
+                                                   LANGFUSE_SECRET_KEY="fixture"), stdout=subprocess.PIPE, text=True)
         for job in ("L-1", "L-2"):
             evaluate(f'job.textContent="{job}";reply.value="";reply.focus()')
             assert select.select([live.stdout],[],[],10)[0]
@@ -202,7 +226,19 @@ def exercise(home, url):
             assert result["write"]["calls"] == 0
             assert result["outcome"] == ("dismissed" if number == 4 else "superseded")
             assert evaluate("reply.value").lower() == ("" if number == 4 else "t")
+            if number == 4:
+                assert Fixture.holding_score.wait(3)
         print("PASS  Escape and typing clear the inline value without accepting")
+        run("focus", "[aria-label=Subject]")
+        evaluate('job.textContent="L-6";reply.value="";reply.focus()')
+        assert select.select([live.stdout], [], [], 3)[0]
+        assert json.loads(live.stdout.readline())["outcome"] == "quiet"
+        correction = json.loads((Path(home) / "examples").read_text())[-1]
+        assert correction["item"] == "L-5"
+        assert correction["changes"][0]["value"].lower() == "t"
+        Fixture.release_score.set()
+        assert Fixture.resumed.wait(3)
+        print("PASS  a manual correction survives a pending score and export resumes")
 
         evaluate("""document.body.innerHTML='<table><thead><tr><th>Ticket<th>Kind<th>Queue</thead><tbody>'+
         ['F-1','F-2','F-3','F-4'].map(id=>'<tr><td>'+id+'<td>Loan<td><input id="'+id+'">').join('')+'</tbody></table>'""")
@@ -255,6 +291,7 @@ def exercise(home, url):
         assert evaluate("[zone.value,badge.value,written]") == ["East", "Guest", ["zone", "badge"]]
         print("PASS  consecutive Tabs write both fields once in preview order")
     finally:
+        Fixture.release_score.set()
         if live:
             live.terminate()
             live.wait(timeout=4)
