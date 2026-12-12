@@ -3,12 +3,14 @@ use super::{
     finder::Finder,
     numbers::Numbers,
     text::Accessibility,
-    ui::{self, Area, Card, Pick},
+    ui::{self, Area, Offer, Pick, Stop},
 };
-use carry_agent::{Adapter, Change, OfferExit, Plan, Proposal, Step, Target, Trace, text::Text};
-use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSPanel, NSWorkspace};
-use objc2_foundation::NSPoint;
+use carry_agent::{
+    Adapter, Change, OfferExit, Plan, Proposal, Step, Target, Trace, receipt, text::Text,
+};
+use carry_desktop::marker::{Spot, place};
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSWorkspace;
 use std::{
     error::Error,
     thread,
@@ -111,59 +113,41 @@ fn placed(kind: &mut dyn Kind, change: &Change, app: &str) -> Result<Vec<Option<
     }
 }
 
-fn chip(plan: &Plan, shown: usize, rows: &[usize]) -> Vec<String> {
-    let mut chip = plan
-        .changes
-        .get(shown)
-        .filter(|change| !change.target.in_place())
-        .map(|change| vec![change.summary.clone()])
-        .unwrap_or_default();
-    chip.push(match rows.len() {
-        1 => "Tab accept · Esc dismiss".to_owned(),
-        n => format!("Tab first row · ⌘↵ all {n} rows · Esc dismiss"),
-    });
-    chip.extend(
-        plan.changes
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !rows.contains(i))
-            .map(|(_, other)| format!("+ also: {} in {}", other.summary, other.app)),
-    );
-    match plan.runs {
-        0 => {}
-        1 => chip.push("like 1 past run".into()),
-        n => chip.push(format!("like {n} past runs")),
-    }
-    chip
-}
-
-pub(super) fn preview(
+pub(super) fn shown(
     change: &Change,
     areas: &[Option<Area>],
     mtm: MainThreadMarker,
-) -> Vec<Retained<NSPanel>> {
+) -> (Vec<ui::Ghost>, Vec<Stop>) {
+    let screen = ui::screen(mtm);
+    let mut ghosts = Vec::new();
+    let mut stops = Vec::new();
     match &change.target {
         Target::Text { fields } => {
-            let pairs = areas
+            for (area, field) in areas
                 .iter()
                 .zip(fields)
-                .filter_map(|(area, field)| area.clone().map(|area| (area, field)))
-                .collect::<Vec<_>>();
-            for (area, field) in &pairs {
+                .filter_map(|(area, field)| area.as_ref().map(|area| (area, field)))
+            {
                 println!(
                     "Showing ghost text for {} at x {:.0}, y {:.0}, {:.0} × {:.0}",
                     field.label, area.x, area.y, area.width, area.height
                 );
+                let ghost = ui::text(area, field, mtm);
+                let spot = Spot::text(&area.rect());
+                stops.push(Stop {
+                    at: place(spot, area.rect(), ghost.end, screen),
+                    ghost: Some(ghosts.len()),
+                });
+                ghosts.push(ghost);
             }
-            ui::ghost_text(&pairs, mtm)
         }
         Target::Cells { row, values, .. } => {
-            let pairs = areas
+            let mut last = None;
+            for (area, cell) in areas
                 .iter()
                 .zip(values)
-                .filter_map(|(area, cell)| area.clone().map(|area| (area, cell)))
-                .collect::<Vec<_>>();
-            for (area, cell) in &pairs {
+                .filter_map(|(area, cell)| area.as_ref().map(|area| (area, cell)))
+            {
                 println!(
                     "Showing ghost cell {row} · {}{} at x {:.0}, y {:.0}, {:.0} × {:.0}",
                     cell.column,
@@ -173,8 +157,11 @@ pub(super) fn preview(
                     area.width,
                     area.height
                 );
+                let ghost = ui::cell(area, cell, mtm);
+                last = Some(place(Spot::Cell, area.rect(), ghost.end, screen));
+                ghosts.push(ghost);
             }
-            ui::ghost_cells(&pairs, mtm)
+            stops.extend(last.map(|at| Stop { at, ghost: None }));
         }
         Target::File { name, from, to } => {
             for area in areas.iter().flatten() {
@@ -182,10 +169,25 @@ pub(super) fn preview(
                     "Showing file move {name} · {from} → {to} at x {:.0}, y {:.0}, {:.0} × {:.0}",
                     area.x, area.y, area.width, area.height
                 );
+                let ghost = ui::file(area, name, to, mtm);
+                stops.push(Stop {
+                    at: place(Spot::File, area.rect(), ghost.end, screen),
+                    ghost: None,
+                });
+                ghosts.push(ghost);
             }
-            Vec::new()
         }
     }
+    (ghosts, stops)
+}
+
+pub(super) fn locate(change: &Change) -> Option<Vec<Option<Area>>> {
+    adapter(change).ok()?.locate(change).ok()
+}
+
+pub(super) fn staged(change: &Change, areas: &[Option<Area>], mtm: MainThreadMarker) -> Offer {
+    let (ghosts, stops) = shown(change, areas, mtm);
+    Offer::new(ghosts, stops, mtm).unwrap_or_else(|| ui::anchored(mtm))
 }
 
 pub(super) struct Staged {
@@ -266,34 +268,14 @@ impl Staged {
             app,
         } = self;
         let change = &plan.changes[shown];
-        let mut panels = preview(change, &areas, mtm);
-        let mut everywhere = areas.clone();
+        let (mut ghosts, stops) = self::shown(change, &areas, mtm);
         for &row in rows.iter().filter(|&&row| row != shown) {
             let more = kinds[row].locate(&plan.changes[row]).unwrap_or_default();
-            panels.extend(preview(&plan.changes[row], &more, mtm));
-            everywhere.extend(more);
+            ghosts.extend(self::shown(&plan.changes[row], &more, mtm).0);
         }
-        let first = areas
-            .into_iter()
-            .flatten()
-            .next()
-            .ok_or("Nothing to show")?;
-        let bottom = everywhere
-            .iter()
-            .flatten()
-            .map(|area| area.y + area.height)
-            .fold(first.y + first.height, f64::max);
-        let top = Area {
-            height: first.height.min(80.),
-            ..first.clone()
-        };
-        let last = Area {
-            y: bottom - first.height,
-            ..first.clone()
-        };
-        panels.push(ui::note(&last, &chip(&plan, shown, &rows), mtm));
+        let mut offer = Offer::new(ghosts, stops, mtm).ok_or("Nothing to show")?;
         let (trace, approval) = Trace::scenario(&plan.changes);
-        let pick = ui::hold_keys(&app, panels, false, rows.len() > 1)?;
+        let pick = offer.hold(&app, rows.len() > 1, mtm)?;
         let chosen = match pick {
             Pick::Primary => (0..plan.changes.len())
                 .filter(|i| *i == shown || !rows.contains(i))
@@ -305,13 +287,18 @@ impl Staged {
         match pick {
             Pick::Dismissed => {
                 println!("Dismissed");
+                offer.close();
                 approval.end(OfferExit::Dismissed);
             }
             Pick::TimedOut => {
                 println!("Timed out");
+                offer.close();
                 approval.end(OfferExit::TimedOut);
             }
-            Pick::Interrupted | Pick::Alternative => println!("Interrupted"),
+            Pick::Interrupted => {
+                println!("Interrupted");
+                offer.close();
+            }
             Pick::Primary | Pick::All => {
                 let changes = chosen
                     .iter()
@@ -332,14 +319,9 @@ impl Staged {
                 for (change, result) in changes.iter().zip(&applied) {
                     println!("{}: {} · {result:?}", change.app, change.summary);
                 }
-                let receipt = Card::applied(&changes, &applied);
+                let receipt = receipt(&changes, &applied);
                 println!("{}", receipt.title);
-                let below = match change.target {
-                    Target::Cells { .. } => bottom,
-                    _ => top.y + top.height,
-                };
-                let anchor = NSPoint::new(top.x + top.width / 2., below + 6.);
-                ui::show(anchor, &receipt, 3., mtm);
+                offer.settle(receipt.verified, mtm);
                 settled = Some(Settled {
                     offer: format!("{} · {}", change.app, change.summary),
                     receipt,

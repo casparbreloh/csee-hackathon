@@ -18,11 +18,11 @@ pub(super) enum Action {
     Resume,
     Permissions,
     Quit,
-    Recent(usize),
+    Colour(usize),
     Settings(usize),
 }
 
-const RECENT: isize = 100;
+const COLOUR: isize = 100;
 const SETTINGS: isize = 200;
 
 impl Action {
@@ -33,7 +33,7 @@ impl Action {
             Self::Resume => 3,
             Self::Permissions => 4,
             Self::Quit => 5,
-            Self::Recent(index) => RECENT + index as isize,
+            Self::Colour(index) => COLOUR + index as isize,
             Self::Settings(index) => SETTINGS + index as isize,
         }
     }
@@ -45,7 +45,7 @@ impl Action {
             3 => Self::Resume,
             4 => Self::Permissions,
             5 => Self::Quit,
-            RECENT..SETTINGS => Self::Recent((tag - RECENT) as usize),
+            COLOUR..SETTINGS => Self::Colour((tag - COLOUR) as usize),
             SETTINGS.. => Self::Settings((tag - SETTINGS) as usize),
             _ => return None,
         })

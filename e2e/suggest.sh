@@ -82,24 +82,24 @@ app_start --suggest "$ROUTINE"
 START=$(now)
 
 wait_for '^Offer · ' 30
-check "card offered" $? "$(grep -E 'Offer|quiet|Error|Open' "$LOG" | head -2 | tr '\n' ' ')" || finish
-info "offer latency" "launch → card $(since "$START") s"
+check "marker offered" $? "$(grep -E 'Offer|quiet|Error|Open' "$LOG" | head -2 | tr '\n' ' ')" || finish
+info "offer latency" "launch → marker $(since "$START") s"
 nap 1
-shot card
+shot marker
 [ "$(state)" = "$BEFORE" ]
-check "card changes nothing by itself" $?
+check "marker changes nothing by itself" $?
 
 case $ACTION in
     stale)
         sed -i '' 's/"session":"[^"]*"/"session":"Moved on"/' "$ROUTINE"
-        check "snapshot changed after the card" 0
+        check "snapshot changed after the marker" 0
         ;;
     edited)
         numbers 'tell front document to tell sheet "Orders" to tell table "Orders" to set value of cell "B4" to "Held"' > /dev/null
         BEFORE="O-305, Shipped, DHL | O-306, Ready, Pickup | O-311, Held, DHL"
         nap 0.5
         [ "$(state)" = "$BEFORE" ]
-        check "cell edited in Numbers after the card" $? "$(state)"
+        check "cell edited in Numbers after the marker" $? "$(state)"
         ;;
 esac
 
@@ -127,7 +127,7 @@ case $ACTION in
         check "receipt: Something changed. Nothing was done." $? "$(tail -1 "$LOG")"
         ;;
 esac
-nap 0.5
+nap 0.15
 shot result
 app_finish 10
 shot after

@@ -40,13 +40,24 @@ shot ghost
 [ "$(fields)" = ", " ]
 check "ghost changes nothing by itself" $? "$(fields)"
 
+if [ "$MODE" = tab ]; then
+    press tab
+    if wait_for '^Marker at stop 2 of 2$' 10; then
+        info "first Tab moved the marker to Replace"
+    else
+        info "first Tab did not move the marker" "$(tail -1 "$LOG")"
+    fi
+    nap 0.4
+    shot ghost-next
+    [ "$(fields)" = ", " ] || info "first Tab wrote early" "$(fields)"
+fi
 press "$MODE"
 KEY_TIME=$(now)
 if [ "$MODE" = tab ]; then
     wait_for '^TextEdit: ' 15
     check "Tab applied the change" $?
     info "apply latency" "Tab → result $(since "$KEY_TIME") s"
-    nap 0.5
+    nap 0.15
     shot result
     grep -q '^TextEdit: .*Outcome(Verified)' "$LOG"
     check "Carry reports TextEdit verified" $? "$(grep '^TextEdit: ' "$LOG")"

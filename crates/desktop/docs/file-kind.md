@@ -20,7 +20,7 @@ Carry moves one file from one folder to another for any `Target::File { name, fr
 
 `Finder` adds two things on macOS.
 
-- **Placement.** The offer is shown while the front Finder selection is exactly the bound file, checked by identity, not by name. The chip sits below the file's icon or row and names the move.
+- **Placement.** The offer is shown while the front Finder selection is exactly the bound file, checked by identity, not by name. Faint `→ destination` text follows the file name on its row, with the [marker](marker.md) at its end.
 - **Reveal.** After a successful move, Finder shows the file in its new folder, but only if the file was selected in the frontmost Finder window at Tab. A move that goes with a change in another app leaves that app in front.
 
 ## Limits
