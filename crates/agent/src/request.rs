@@ -129,7 +129,7 @@ enum Names<'a> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Heard {
-    #[serde(deserialize_with = "crate::plan::object")]
+    #[serde(deserialize_with = "carry_model::json::object")]
     intent: Answer,
 }
 
@@ -675,9 +675,10 @@ impl Held {
         .end(exit);
     }
 
-    pub(crate) fn accept<'s, E: 's>(
+    pub(crate) fn accept_if<'s, E: 's>(
         self,
         mut adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
+        valid: &mut dyn FnMut() -> bool,
     ) -> Executed<E> {
         let Self { feedback, changes } = self;
         let approval = Approval {
@@ -695,7 +696,7 @@ impl Held {
             .zip(&mut adapters)
             .map(|(change, adapter)| (change, &mut **adapter as &mut dyn Adapter<Error = E>))
             .collect();
-        let applied = approval.accept_changes(&mut steps);
+        let applied = approval.accept_changes_if(&mut steps, valid);
         drop(steps);
         Executed { changes, applied }
     }

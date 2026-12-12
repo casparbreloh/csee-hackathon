@@ -1,13 +1,24 @@
-pub mod shared;
+#[path = "support/adapter.rs"]
+mod adapter;
 
+use adapter::Spoken;
+use axum::{Json, Router, http::StatusCode, routing::post};
 use carry_agent::{
-    Adapter, Applied, Cell, Change, Executed, Field, Matcher, OfferExit, Outcome, Target, Trace,
+    Adapter, Applied, Cell, Change, Executed, Field, Langfuse, Matcher, OfferExit, Outcome, Target,
+    Trace,
     learn::{History, ItemKey, Landing, ObservedEdit, Place},
     live::{Coordinator, Declined, Desk, Offered},
     table::{Edit, Sheet, Table},
     text::{Form, Slot, Text},
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+use tokio::net::TcpListener;
 
 const LEDGER: &str = "Ledger";
 const REPAIRS: &str = "Repairs";
@@ -252,8 +263,8 @@ fn adapters(bench: &Shared) -> impl FnMut(&Change) -> Made + use<> {
     let bench = bench.clone();
     move |change| {
         Ok(match change.target {
-            Target::Cells { .. } => Box::new(shared::Spoken(Table::new(Grid(bench.clone())))),
-            Target::Text { .. } => Box::new(shared::Spoken(Text::new(Fields(bench.clone())))),
+            Target::Cells { .. } => Box::new(Spoken(Table::new(Grid(bench.clone())))),
+            Target::Text { .. } => Box::new(Spoken(Text::new(Fields(bench.clone())))),
             Target::File { .. } => Box::new(Folders(bench.clone())),
         })
     }
@@ -355,7 +366,8 @@ async fn offered(
 ) -> Option<Offered> {
     let ready = coordinator.due(bench, now_ms)?;
     let decided = Coordinator::decide(ready, None).await;
-    coordinator.settle(decided, bench, now_ms)
+    let staged = coordinator.settle(decided, bench, |_| now_ms)?;
+    coordinator.present(staged, bench, |_| now_ms)
 }
 
 async fn decided_quietly(coordinator: &mut Coordinator, bench: &mut Shared, now_ms: u64) {
@@ -363,7 +375,7 @@ async fn decided_quietly(coordinator: &mut Coordinator, bench: &mut Shared, now_
         .due(bench, now_ms)
         .expect("the routine is built and decided");
     let decided = Coordinator::decide(ready, None).await;
-    assert!(coordinator.settle(decided, bench, now_ms).is_none());
+    assert!(coordinator.settle(decided, bench, |_| now_ms).is_none());
     assert!(
         coordinator.due(bench, now_ms + 100).is_none(),
         "a quiet decision is remembered"
@@ -376,7 +388,7 @@ fn tab(
     bench: &mut Shared,
 ) -> (Result<Executed<String>, Declined>, Trace) {
     let made = adapters(bench);
-    coordinator.accept(offer, bench, 0, made)
+    coordinator.accept(offer, bench, |_| 3_200, made)
 }
 
 #[tokio::test]
@@ -563,6 +575,32 @@ async fn an_item_the_user_already_filled_stays_quiet() {
 }
 
 #[tokio::test]
+async fn expiry_during_the_last_read_blocks_both_learned_cells() {
+    let mut bench = bench();
+    bench.front(LEDGER);
+    let mut coordinator = learned_rows([triage(1_000, "R-1", "B2"), triage(2_000, "R-2", "B5")]);
+    let landing = on_row("R-3", 3_000);
+    let deadline = landing.expires_at_ms;
+    assert!(coordinator.land(landing));
+    let offer = offered(&mut coordinator, &mut bench, 3_100).await.unwrap();
+    let clock = bench.clone();
+    let last_read = clock.reads() + 3;
+    let (done, _) = coordinator.accept(
+        offer,
+        &mut bench,
+        |_| deadline + u64::from(clock.reads() >= last_read),
+        adapters(&clock),
+    );
+    assert!(bench.log().is_empty());
+    assert_eq!(bench.cell("R-3", "Status"), "New");
+    assert_eq!(bench.cell("R-3", "Shelf"), "");
+    assert_eq!(
+        done.unwrap().applied,
+        [Applied::Outcome(Outcome::ContextChanged)]
+    );
+}
+
+#[tokio::test]
 async fn a_stale_read_at_tab_writes_nothing() {
     let mut bench = bench();
     bench.front(LEDGER);
@@ -606,6 +644,36 @@ fn edits_that_name_another_item_are_rejected_and_history_is_bounded() {
     assert!(history.is_empty());
 }
 
+async fn langfuse_body(trace: &Trace) -> String {
+    let bodies = Arc::new(Mutex::new(String::new()));
+    let spans = Arc::clone(&bodies);
+    let scores = Arc::clone(&bodies);
+    let router = Router::new()
+        .route(
+            "/api/public/otel/v1/traces",
+            post(move |Json(body): Json<Value>| async move {
+                spans.lock().unwrap().push_str(&body.to_string());
+                Json(json!({}))
+            }),
+        )
+        .route(
+            "/api/public/scores",
+            post(move |Json(body): Json<Value>| async move {
+                scores.lock().unwrap().push_str(&body.to_string());
+                StatusCode::ACCEPTED
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Langfuse::new(&url, "pk".into(), "sk".into())
+        .unwrap()
+        .export(trace, None, &[])
+        .await
+        .unwrap();
+    bodies.lock().unwrap().clone()
+}
+
 #[tokio::test]
 async fn learned_values_never_reach_langfuse() {
     let mut bench = bench();
@@ -620,7 +688,7 @@ async fn learned_values_never_reach_langfuse() {
     assert_eq!(evidence.session_id, SESSION);
     assert_eq!(evidence.evidence_event_ids, ["R-1", "R-2"]);
 
-    let exported = shared::langfuse_body(&trace).await;
+    let exported = langfuse_body(&trace).await;
     assert!(exported.contains("cells"), "{exported}");
     for secret in [
         "R-1", "R-2", "R-3", "B2", "B5", "B7", "Triaged", "Kettle", "Lamp", "Shelf", "Status",
@@ -631,7 +699,7 @@ async fn learned_values_never_reach_langfuse() {
 
     assert!(coordinator.land(on_row("R-4", 5_000)));
     let offer = offered(&mut coordinator, &mut bench, 5_100).await.unwrap();
-    let exported = shared::langfuse_body(&offer.end(OfferExit::Dismissed)).await;
+    let exported = langfuse_body(&offer.end(OfferExit::Dismissed)).await;
     for secret in ["R-4", "Radio", "B2", "Triaged", REPAIRS, SESSION] {
         assert!(!exported.contains(secret), "{secret} reached Langfuse");
     }

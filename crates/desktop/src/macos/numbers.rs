@@ -8,7 +8,7 @@ use carry_agent::{
     table::{Edit, Sheet, Table},
 };
 use carry_desktop::{
-    locate::{Board, Locator, Snapshot},
+    locate::{Board, LocateError, Locator, Snapshot},
     marker::Rect as Bounds,
     sample::{self, Sample},
 };
@@ -423,7 +423,12 @@ impl Numbers {
     }
 
     pub(super) fn cells_at(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
-        let placed = Locator::default().locate(self, change)?;
+        let placed = Locator::default()
+            .locate(self, change)
+            .map_err(|error| match error {
+                LocateError::Read(error) => error,
+                LocateError::Changed => "The Numbers table changed".into(),
+            })?;
         Ok(placed
             .into_iter()
             .map(|rect| rect.map(Area::from))
@@ -532,8 +537,12 @@ impl Adapter for Numbers {
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool> {
+        self.apply_if(change, &mut || true)
+    }
+
+    fn apply_if(&mut self, change: &Change, current: &mut dyn FnMut() -> bool) -> Result<bool> {
         Table::new(self)
-            .apply(change)
+            .apply_if(change, current)
             .map_err(|e| e.to_string().into())
     }
 

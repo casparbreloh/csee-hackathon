@@ -1,6 +1,6 @@
 use carry_agent::{Cell, Change, Target};
 use carry_desktop::{
-    locate::{Board, Locator, Snapshot},
+    locate::{Board, LocateError, Locator, Snapshot},
     marker::Rect as Area,
 };
 use std::convert::Infallible;
@@ -125,6 +125,47 @@ fn a_locate_after_a_fresh_read_reuses_its_grid_and_sizes_with_the_prepared_origi
     assert_eq!(areas, vec![Some(wider)]);
     assert_eq!(board.reads, ["survey Orders", "snapshot Orders"]);
     assert_eq!(board.windows, 1);
+}
+
+#[test]
+fn a_changed_fact_during_a_fallback_survey_cancels_the_marker_even_with_a_blank_target() {
+    let (mut board, mut locator) = prepared();
+    locator.read(&mut board, TABLE).unwrap();
+    board.window = Some(window(300., 120.));
+    board.grid[2][1] = "Juniper Co".into();
+    assert!(matches!(
+        locator.locate(&mut board, &status(TABLE)),
+        Err(LocateError::Changed)
+    ));
+    assert_eq!(
+        board.reads,
+        ["survey Orders", "snapshot Orders", "survey Orders"]
+    );
+}
+
+#[test]
+fn a_fallback_survey_never_draws_over_a_cell_that_was_filled() {
+    let (mut board, mut locator) = prepared();
+    locator.read(&mut board, TABLE).unwrap();
+    board.window = None;
+    board.grid[2][2] = "Manual review".into();
+    assert!(matches!(
+        locator.locate(&mut board, &status(TABLE)),
+        Err(LocateError::Changed)
+    ));
+    assert_eq!(board.grid[2][2], "Manual review");
+}
+
+#[test]
+fn a_fallback_survey_in_another_document_rejects_even_identical_rows() {
+    let mut board = board();
+    let mut locator = Locator::default();
+    locator.read(&mut board, TABLE).unwrap();
+    board.document = "doc-2".into();
+    assert!(matches!(
+        locator.locate(&mut board, &status(TABLE)),
+        Err(LocateError::Changed)
+    ));
 }
 
 #[test]

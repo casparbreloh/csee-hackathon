@@ -163,14 +163,19 @@ fn tab(
     office: &mut Shared,
 ) -> (Result<Vec<Applied<String>>, Declined>, Trace) {
     let desk = office.clone();
-    let (result, trace) = coordinator.accept(offered, office, 5_000, move |change| {
-        Ok(match change.target {
-            Target::Cells { .. } => Box::new(shared::Spoken(Table::new(Grid(desk.clone()))))
-                as Box<dyn Adapter<Error = _>>,
-            Target::Text { .. } => Box::new(shared::Spoken(Text::new(Fields(desk.clone())))),
-            Target::File { .. } => return Err("no file adapter".to_owned()),
-        })
-    });
+    let (result, trace) = coordinator.accept(
+        offered,
+        office,
+        |_| 5_000,
+        move |change| {
+            Ok(match change.target {
+                Target::Cells { .. } => Box::new(shared::Spoken(Table::new(Grid(desk.clone()))))
+                    as Box<dyn Adapter<Error = _>>,
+                Target::Text { .. } => Box::new(shared::Spoken(Text::new(Fields(desk.clone())))),
+                Target::File { .. } => return Err("no file adapter".to_owned()),
+            })
+        },
+    );
     (result.map(|done| done.applied), trace)
 }
 
@@ -234,7 +239,8 @@ async fn ask(
     let ready = coordinator.due(office, at)?;
     assert!(ready.explicit());
     let decided = Coordinator::decide(ready, model).await;
-    coordinator.settle(decided, office, at)
+    let staged = coordinator.settle(decided, office, |_| at)?;
+    coordinator.present(staged, office, |_| at)
 }
 
 fn queue_values(offered: &Offered) -> Vec<(String, String, Option<String>)> {

@@ -1,5 +1,7 @@
-pub mod shared;
+#[path = "support/adapter.rs"]
+mod adapter;
 
+use adapter::Spoken;
 use carry_agent::{
     Adapter, Applied, Change, Executed, OfferExit, Outcome, Target, Trace,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Offered, RoutineTemplate},
@@ -295,8 +297,8 @@ fn adapters(office: &Shared) -> impl FnMut(&Change) -> Made + use<> {
     let office = office.clone();
     move |change| {
         Ok(match change.target {
-            Target::Cells { .. } => Box::new(shared::Spoken(Table::new(Grid(office.clone())))),
-            Target::Text { .. } => Box::new(shared::Spoken(Text::new(Fields(office.clone())))),
+            Target::Cells { .. } => Box::new(Spoken(Table::new(Grid(office.clone())))),
+            Target::Text { .. } => Box::new(Spoken(Text::new(Fields(office.clone())))),
             Target::File { .. } => Box::new(Folders(office.clone())),
         })
     }
@@ -501,7 +503,8 @@ async fn offered(
 ) -> Option<Offered> {
     let ready = coordinator.due(office, now_ms)?;
     let decided = Coordinator::decide(ready, None).await;
-    coordinator.settle(decided, office, now_ms)
+    let staged = coordinator.settle(decided, office, |_| now_ms)?;
+    coordinator.present(staged, office, |_| now_ms)
 }
 
 fn tab(
@@ -511,7 +514,7 @@ fn tab(
     now_ms: u64,
 ) -> (Result<Executed<String>, Declined>, Trace) {
     let made = adapters(office);
-    coordinator.accept(offer, office, now_ms, made)
+    coordinator.accept(offer, office, |_| now_ms, made)
 }
 
 fn learner() -> Coordinator {
@@ -554,6 +557,41 @@ async fn two_rows_by_hand_then_the_third_row_is_offered_once_and_tab_verifies() 
             .await
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_selection_change_during_the_final_read_stops_a_learned_write_and_keeps_the_new_row() {
+    let mut office = office();
+    office.front(NUMBERS);
+    let mut coordinator = learner();
+    two_triaged()
+        .row(3_000, "R-3")
+        .play(&mut coordinator, &mut office);
+    let offer = offered(&mut coordinator, &mut office, 3_100).await.unwrap();
+    let desk = office.clone();
+    let last_read = desk.reads() + 3;
+    let made = adapters(&desk);
+    let (_, queued) = Tape::new().row(3_501, "R-4").replay();
+    let (result, _) = coordinator.accept(
+        offer,
+        &mut office,
+        |coordinator| {
+            if desk.reads() >= last_read {
+                coordinator.check_presence(&queued[0]);
+            }
+            3_501
+        },
+        made,
+    );
+    assert!(office.log().is_empty());
+    assert_eq!(office.cell(REPAIRS, "R-3", "Status"), "");
+    assert_eq!(
+        result.unwrap().applied,
+        [Applied::Outcome(Outcome::ContextChanged)]
+    );
+    assert!(coordinator.arrive(&queued[0], &mut office));
+    let next = offered(&mut coordinator, &mut office, 3_600).await.unwrap();
+    assert!(matches!(&next.changes()[0].target, Target::Cells { row, .. } if row == "R-4"));
 }
 
 #[tokio::test]

@@ -9,7 +9,6 @@ carry-model = { path = "../model" }
 carry-observation = { path = "../observation" }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
-rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
@@ -19,6 +18,7 @@ tokio = { version = "1", features = ["macros", "rt"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }
 axum = "0.8"
 rig-http = { version = "0.47.2", features = ["test-utils"] }
 tempfile = "3"

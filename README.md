@@ -18,9 +18,19 @@ Offline workflows do not read credentials or call a model. See [observation deci
 
 ## Try Carry on macOS
 
-`--numbers` and `--both` run without an OpenAI key. The standalone Finder demo uses the [shared model settings](#shared-model-settings).
+Running `carry-desktop` without arguments or with `--help` prints usage and exits before opening apps or configuring a model. The live shell, `--numbers` and `--both` run locally. The standalone `--finder` demo uses the [shared model settings](#shared-model-settings).
 
 Use a dedicated Mac desktop session for interactive tests. Grant Accessibility to the app launching Carry. The [agent evaluation](crates/agent/README.md) runs without focusing apps or sending input.
+
+### Learn from repeated edits
+
+```sh
+CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
+```
+
+With [learning enabled](crates/desktop/docs/live-loop.md#learned-routines), repeat the same edit on two different rows, forms or files. Move to a third matching item. Carry can show a [Tab marker](crates/desktop/docs/marker.md) without a written workflow. **Tab** rechecks the item and applies the change. **Esc** dismisses it. Carry ignores matching echoes of its own writes for 60 seconds. Pausing clears the examples.
+
+The sample also watches the purchase workflows. Use `--shell --live crates/desktop/live/purchase.json` to watch just those workflows. See the [fictional learning scenarios](e2e/README.md#what-learn-proves) for setup.
 
 ### Numbers
 
@@ -37,7 +47,7 @@ An unknown category, conflicting results or an unsupported queue produces no off
 ### Finder
 
 ```sh
-cargo run --locked -p carry-desktop
+cargo run --locked -p carry-desktop -- --finder
 ```
 
 Select `P-104.txt` in the newly opened Intake folder in Finder list view. **Tab** moves the sample to Vendor review after Carry rechecks its selection and contents. Carry uses the embedded Agent Desktop adapter to confirm Finder selected the destination file, then reads it back. The temporary folders remain available for inspection.

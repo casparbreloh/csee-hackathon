@@ -3,6 +3,7 @@ use carry_agent::{Change, Target, table::place};
 use std::collections::HashMap;
 
 pub type Grid = Vec<Vec<String>>;
+pub type Located<E> = Result<Vec<Option<Rect>>, LocateError<E>>;
 
 const ZOOM: f64 = 1.25;
 const MARGIN: f64 = 40.;
@@ -23,6 +24,12 @@ pub trait Board {
     fn snapshot(&mut self, table: &str) -> Result<Snapshot, Self::Error>;
     fn survey(&mut self, table: &str) -> Result<Snapshot, Self::Error>;
     fn window(&mut self) -> Result<Option<Rect>, Self::Error>;
+}
+
+#[derive(Debug)]
+pub enum LocateError<E> {
+    Read(E),
+    Changed,
 }
 
 #[derive(Default)]
@@ -51,18 +58,19 @@ impl Locator {
         &mut self,
         board: &mut B,
         change: &Change,
-    ) -> Result<Vec<Option<Rect>>, B::Error> {
+    ) -> Result<Vec<Option<Rect>>, LocateError<B::Error>> {
         let Target::Cells { table, .. } = &change.target else {
             return Ok(Vec::new());
         };
-        Ok(cells(&self.view(board, table)?, change))
+        let snapshot = self.view(board, table)?;
+        Ok(cells(&snapshot, snapshot.origin, change))
     }
 
     pub fn locate_all<B: Board>(
         &mut self,
         board: &mut B,
         changes: &[Change],
-    ) -> Vec<Result<Vec<Option<Rect>>, B::Error>> {
+    ) -> Vec<Located<B::Error>> {
         let mut seen: Option<(String, Snapshot)> = None;
         changes
             .iter()
@@ -73,18 +81,23 @@ impl Locator {
                 if let Some((read, snapshot)) = &seen
                     && read == table
                 {
-                    return Ok(cells(snapshot, change));
+                    return Ok(cells(snapshot, snapshot.origin, change));
                 }
                 let snapshot = self.view(board, table)?;
-                let placed = cells(&snapshot, change);
+                let placed = cells(&snapshot, snapshot.origin, change);
                 seen = Some((table.clone(), snapshot));
                 Ok(placed)
             })
             .collect()
     }
 
-    fn view<B: Board>(&mut self, board: &mut B, table: &str) -> Result<Snapshot, B::Error> {
-        if let Some((_, snapshot)) = self.kept.take().filter(|(read, _)| read == table)
+    fn view<B: Board>(
+        &mut self,
+        board: &mut B,
+        table: &str,
+    ) -> Result<Snapshot, LocateError<B::Error>> {
+        let fresh = self.kept.take().filter(|(read, _)| read == table);
+        if let Some((_, snapshot)) = &fresh
             && let Some(window) = &snapshot.window
             && let Some((seen, origin)) = self
                 .origins
@@ -92,10 +105,17 @@ impl Locator {
             && seen == window
             && board.window().ok().flatten().as_ref() == Some(window)
         {
-            let origin = Some(*origin);
-            return Ok(Snapshot { origin, ..snapshot });
+            return Ok(Snapshot {
+                origin: Some(*origin),
+                ..snapshot.clone()
+            });
         }
-        let snapshot = board.survey(table)?;
+        let snapshot = board.survey(table).map_err(LocateError::Read)?;
+        if let Some((_, prior)) = fresh
+            && (snapshot.document != prior.document || snapshot.grid != prior.grid)
+        {
+            return Err(LocateError::Changed);
+        }
         self.remember(table, &snapshot);
         Ok(snapshot)
     }
@@ -113,13 +133,13 @@ impl Locator {
     }
 }
 
-fn cells(snapshot: &Snapshot, change: &Change) -> Vec<Option<Rect>> {
+fn cells(snapshot: &Snapshot, origin: Option<(f64, f64)>, change: &Change) -> Vec<Option<Rect>> {
     let Target::Cells { values, .. } = &change.target else {
         return Vec::new();
     };
     let (Some(window), Some((left, top)), Ok(places)) = (
         &snapshot.window,
-        snapshot.origin,
+        origin,
         place::<()>(&snapshot.grid, change),
     ) else {
         return vec![None; values.len()];

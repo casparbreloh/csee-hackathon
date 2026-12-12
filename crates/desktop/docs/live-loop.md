@@ -58,17 +58,20 @@ The repository ships templates for [Numbers → Finder](../../observation/workfl
 ## Lifecycle
 
 ```text
-observe(trigger) → due(desk, now) → decide(ready, model).await → settle(decided, desk, now) → accept(offered, desk, now, adapters) | end(exit)
+observe(trigger) → due(desk, now) → decide(ready, model).await → settle(decided, desk, sync)
+    → locate → present(staged, desk, sync) → accept(offered, desk, sync, adapters) | end(exit)
 ```
 
 - **Facts stay local.** `observe` checks that every text fact in the trigger names the candidate's item, then keeps only ids for a local link. Category, history and destinations come from `Desk` reads (`table`, `fields`, `folder`), never from capture. The routine's facts are history columns.
 - **Same target, no forced focus.** A candidate is offered only while its anchor app is frontmost and the anchor reads back the item, and only until the candidate's `expires_at_ms`. The match can finish in another app: a Numbers → Finder match is offered when Numbers is in front again. The menu shows `Offer waits for Numbers` meanwhile.
 - **Prepared ahead.** When a trigger arrives while the anchor app is elsewhere, the first `due` still reads the history and builds the routine, and `decide` binds it, the model included. `settle` then keeps the prepared decision in the coordinator and shows nothing. Later `due` calls only check the front app, so waiting reads nothing. Once the anchor app is in front, the next `due` hands back the prepared decision, `decide` returns it at once, and `settle` does the mandatory fresh read before anything is shown. Each candidate gets one background attempt. A template with a `text` slot never reads ahead, because its fields need the app in front. A new item, a pause or the deadline drops the prepared decision. `prepared()` reports one.
-- **Shown item.** While an offer shows, a trigger for the same item and session is kept, like one for the decision in flight, so Tab still works. The live shell ends every offer through `Coordinator::end` or `accept`, which forgets the shown item. A later trigger for it is then decided again, and once per evidence still holds.
-- **Item switches.** A trigger for another item supersedes the pending one. A decision that was already running for the old item ends `context_changed` in `settle`, and an offer already showing declines Tab. No adapter is built and nothing is written. A second workflow that completes for the same item keeps the first candidate.
-- **Once per evidence.** Each (item, session, revision of the item's row) is decided once, offer or wait. Dismissing an offer and repeating the same handoff stays quiet.
-- **Fresh reads.** `fresh` rereads before presentation and `accept` rereads on Tab, both through `changes_at`. A changed read declines with `Changed`, a failed read with `Unread`.
-- **One model owner.** `decide` tries `Matcher::Identity` first. It calls the host's description matcher only when the template sets `model` and no exact match exists. The shell passes none, so live runs make no model calls.
+- **Item switches.** A trigger for another item supersedes the pending one. `settle` drops a late decision for the old item. A duplicate for the same item and session keeps the active offer through Tab. Ending or dropping the offer releases that item for a later revision.
+- **Once per revision.** The coordinator remembers an offer or a wait by item, session and row revision. Dismissing an offer and repeating the same handoff stays quiet.
+- **Fresh reads.** The host's `sync` callback feeds queued triggers to the coordinator and returns the current time in milliseconds. `settle` calls it before and after the fresh read. A changed or unreadable snapshot supersedes the decision. A later trigger can retry the same revision.
+- **Presentation.** Numbers uses the fresh snapshot from `settle` for placement. If a fallback survey fails or reveals a different document or grid, the shell drops the staged offer. After locating the target and before drawing, `present` checks the foreground app, drains triggers through `sync` and checks the generation and deadline. Only then does the coordinator remember the offer and link its evidence.
+- **While visible.** The marker checks `Coordinator::retirement` on each tick and before consuming a key. Expiry or a superseding trigger closes the marker, leaves acceptance unscored and passes late Tab through to the app. Each marker stop also has a 15-second limit.
+- **Tab.** `accept` checks focus, generation and expiry before and after rereading the routine. A stale offer returns `Changed` and an unreadable target returns `Unread` before adapter construction. The executor checks again after preflight and through `Adapter::apply_if`. Adapters that reread state must invoke the guard after that read, immediately before each write. Wrappers must forward it. A switch stops remaining writes and preserves the receipt for changes already made. Native reads and writes are separate operations.
+- **One model owner.** `decide` tries `Matcher::Identity` first. It calls the host's description matcher only when the template sets `model` and no exact match exists. A selected preview that no longer matches the fresh read is superseded and cannot trigger inference. The shell passes no model, so live runs make no model calls.
 - **Telemetry.** The `Trace` exports kinds, counts and scores only. `Coordinator::evidence(trace_id)` returns the workflow, session, cursor and evidence ids, in process.
 
 ## Learned routines
@@ -76,10 +79,10 @@ observe(trigger) → due(desk, now) → decide(ready, model).await → settle(de
 The coordinator can also offer routines learned from repeated edits, with no workflow or template. See [learn from repetition](../../agent/README.md#learn-from-repetition).
 
 ```text
-notice(change) … arrive(presence, desk) → due(desk, now) → decide → settle → accept(offered, desk, now, adapters) | end
+notice(change) … arrive(presence, desk) → due(desk, now) → decide → settle → present → accept | end
 ```
 
-With learning on, the shell turns on change capture (`WatchConfig::with_changes`, rooted at `CARRY_FILE_ROOT`). On each wake it drains triggers, then changes into `notice`, then presences into `arrive`. From there the lifecycle above applies unchanged. See [from live capture](../../agent/README.md#from-live-capture) for the mapping, landing per kind and the own-write rule.
+With learning on, the shell turns on change capture (`WatchConfig::with_changes`, rooted at `CARRY_FILE_ROOT`). On each wake it drains triggers, then changes into `notice`, then presences into `arrive`. During layout, key handling and final reads, `sync` checks new presences for a switch immediately. It defers learning and form reads until the next drain so these checks do not block on Accessibility or learn from a write before its receipt is available. The first clock reading on Tab starts the 60-second window for matching Carry’s own writes. See [from live capture](../../agent/README.md#from-live-capture) for the mapping, landing per kind and the own-write rule.
 
 The log names the kind and app only: `Learn: recorded cells edit in Numbers · 2 in history`, `Learn: Carry's own cells write in Numbers is not an example`, `Learn: skipped a text edit in …` and `Learn: landed on a new item in Numbers`. **Pause** also forgets the learned history. **Resume** discards changes and presences queued before it.
 
@@ -92,26 +95,25 @@ The shell checks `due` only when something wakes it:
 - an offer ends;
 - the 3 s safety tick fires, for deadlines and missed events.
 
-Both wakes post an application-defined `NSEvent`, so the main pump returns at once. `Wakes` in `carry_desktop::shell` holds the wake reason until the shell may offer again, so a pause or an offer on screen blocks it. Before `settle` and before Tab the shell drains new triggers, so a switch during a decision wins.
+Both wakes post an application-defined `NSEvent`, so the main pump returns at once. `Wakes` in `carry_desktop::shell` holds the wake reason until the shell may offer again, so a pause or an offer on screen blocks it. A switch during a blocking read or layout supersedes the earlier candidate.
 
 The log has a `Timing <ms since start> ms · <step>` line for each step: `trigger queued`, `app activated`, `shell woke`, `observe`, `due`, every desk read with its stage (`due`, `fresh`, `tab`) and duration, `decide`, `settle`, `prepared`, `locate` and `offer drawn`. The lines carry no values and no ids. **Pause** calls `LiveSource::pause` and drops the pending candidate. **Resume** starts a new capture session and discards triggers from before the pause. The state line shows `Offer waits for <app>` or the most recent workflow step.
 
-For a native read, Numbers tables come from the front document (`grid`), text fields from Accessibility, and folders from `CARRY_FILE_ROOT` (default `$HOME`) without following symlinks.
+For a native read, Numbers tables come from the front document (`grid`), text fields from Accessibility, and folders from `CARRY_FILE_ROOT` (default `$HOME`) without following symlinks. The [Finder adapter](../src/macos/finder.rs) binds file moves under this root before execution.
 
-**Placing the ghost.** `carry_desktop::locate::Locator` places table cells without rereading on return:
-- The background `due` read is a `survey`. It returns the grid, the table's position in the sheet, column widths and row heights, and the front window's bounds come with it. The Locator remembers the position per document and table, together with those bounds.
-- The `fresh` read is a `snapshot`: the same data without the position. Reading the position selects the whole table in Numbers. That made the old locate slow, and it must not happen while the user looks. So the fresh read never touches the selection, and it stays a real read of the current values.
-- `locate` uses the kept snapshot once, with its fresh grid and sizes and the remembered position. Before that it rereads only the window bounds, from `CGWindowListCopyWindowInfo` in process, with no Apple Event. If they differ from the bounds stored with the position, or cannot be read, or the read was for another table or document, it falls back to a full `survey`, which matches the old locate.
-- `tab` reads stay grid only.
-- **Limit:** a table dragged to a new place in the sheet between the background read and the return is not detected, because only the bounds are rechecked. Scrolling and zoom are not read; the geometry assumes 125% and no scroll, as before.
+### Numbers placement
 
-The front-app check compares the frontmost app's name and bundle id directly, without listing running apps. Each Numbers read script is compiled once and kept. `write` and `create` are compiled per call.
+[`Locator`](../src/locate.rs) saves the table position and window bounds from the background survey, keyed by document and table. The fresh snapshot reads the grid, column widths and row heights without changing the selection. Placement consumes the snapshot once. If the saved bounds match the fresh window and a local bounds check, it needs no further Apple Event. Missing or changed bounds or a missing position require a new survey. The survey must match the fresh document and grid before drawing.
+
+Tab still reads the grid independently. Read scripts are cached. Write and create scripts compile for each call. The frontmost app check uses its name and bundle ID.
+
+Moving the table inside an unchanged window can still misplace a marker. The geometry assumes 125% zoom and no scrolling.
 
 ## Verify
 
-- Offline: [`crates/agent/tests/live_loop.rs`](../../agent/tests/live_loop.rs) replays signal streams through `LiveSource` into the coordinator with fictional desks. It covers two workflows that each offer once, a decision prepared away from the anchor app (one fresh read on return, no reads while waiting, the model asked once), a row changed while prepared, a new item or a pause dropping the prepared decision, a form routine that waits for its app before it reads, Tab verified, Esc with no writes, the prefix, an expired pair and a duplicate pair, a switch during a delayed decision and while an offer shows, the cross-app deadline, a stale or unreadable Tab, a text routine, the local trace link, and trigger facts kept out of the model and Langfuse.
-- Offline: [`crates/desktop/tests/locate.rs`](../tests/locate.rs) shows that a locate after a fresh read reuses its grid and sizes and the prepared position, with one bounds read and no other read. A window moved before or after the fresh read, a window that cannot be read, a missing position, another table or document, and a second use all survey again.
-- Offline: [`crates/desktop/tests/shell.rs`](../tests/shell.rs) shows that `Wakes` acts on a trigger or an activation at once, checks otherwise only on the safety tick, and holds wakes while paused or offering. [`live_source_scenarios.rs`](../../observation/tests/live_source_scenarios.rs) shows that `on_trigger` fires once per delivered trigger, after it can be received.
-- Offline: [`crates/agent/tests/learned_loop.rs`](../../agent/tests/learned_loop.rs) replays `ChangeEvent` and `Presence` NDJSON through `LiveSource::replay_changes` into the coordinator with a fake desk. It covers a table, a form and a file, each offered once on the third item with Tab verified, then the quiet cases: disagreeing examples, one example, an item already filled, Carry's own write not counting, a new session, a form window switch before and after the offer, Esc, unmappable edits and workflows sharing the coordinator. `live_loop.rs` also replays the recorded [L6 handoff](../../../e2e/numbers-finder-live-loop.md).
-- Live: [`e2e/learn.sh`](../../../e2e/learn.sh) runs the learned path in a VM with real keystrokes. See [what `learn` proves](../../../e2e/README.md#what-learn-proves).
-- Live: [`e2e/live-loop.sh`](../../../e2e/live-loop.sh) runs in a VM: Finder → Numbers with Tab and read-back, Numbers → Finder with the cross-app return and Esc, a quiet prefix, and pause and resume.
+- [Agent scenarios](../../agent/tests/live_loop.rs) replay signal streams through `LiveSource` into fictional desks. They cover the two workflows, quiet prefixes and duplicates, app and item switches, expiry, pause, verified Tab, Esc without writes, stale or unreadable snapshots, local evidence links and privacy. Preparation reads once while away and once on return. A form waits for focus. A prepared answer needs no second model call, and a superseded exact match never triggers inference.
+- [Placement scenarios](../tests/locate.rs) check reuse of the fresh grid, one bounds check, fallback after a window move, and cancellation on a changed document, fact or target.
+- [Shell scenarios](../tests/shell.rs) check immediate wakes, the safety tick and deferred wakes during a pause or offer. [Live source scenarios](../../observation/tests/live_source_scenarios.rs) check that `on_trigger` fires once per delivered trigger after it can be received.
+- [Learned scenarios](../../agent/tests/learned_loop.rs) replay edits and presences for tables, forms and files. They cover verified Tab, silence, session changes, filtering Carry’s own writes and switching items even during the last read. The [recorded handoff](../../../e2e/numbers-finder-live-loop.md) exercises the purchase workflows.
+- [Learning on a VM](../../../e2e/learn.sh) uses real keystrokes to [check learning](../../../e2e/README.md#what-learn-proves).
+- [Live VM checks](../../../e2e/live-loop.sh) cover Numbers → Finder with the cross-app return, Tab and readback, Finder → Numbers with Esc, a quiet prefix, and pause and resume.
