@@ -246,6 +246,41 @@ impl RoutineTemplate {
         self.slots.first().map_or("", SlotTemplate::app)
     }
 
+    pub fn routine<D: Desk>(&self, item: &str, desk: &mut D) -> Option<Routine> {
+        self.build(item, &self.workflow_id, desk)
+            .map(|(routine, _)| routine)
+    }
+
+    pub fn pending<D: Desk>(&self, desk: &mut D) -> Result<Vec<String>, D::Error> {
+        let grid = desk.table(&self.history.app, &self.history.table)?;
+        let Some((header, rows)) = grid.split_first() else {
+            return Ok(Vec::new());
+        };
+        let at = |names: Vec<&str>| -> Option<Vec<usize>> {
+            names
+                .into_iter()
+                .map(|name| position(header, name))
+                .collect()
+        };
+        let (Some(facts), Some(targets)) = (
+            at(self.history.facts.iter().map(String::as_str).collect()),
+            at(self.slots.iter().flat_map(SlotTemplate::columns).collect()),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let filled =
+            |row: &[String], at: usize| row.get(at).is_some_and(|value| !value.trim().is_empty());
+        Ok(rows
+            .iter()
+            .filter(|row| {
+                row.first().is_some_and(|key| !key.trim().is_empty())
+                    && facts.iter().all(|&at| filled(row, at))
+                    && targets.iter().any(|&at| !filled(row, at))
+            })
+            .map(|row| row[0].clone())
+            .collect())
+    }
+
     fn reads_focus(&self) -> bool {
         self.slots
             .iter()

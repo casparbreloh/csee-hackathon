@@ -1,7 +1,81 @@
 [workspace]
 members = ["crates/*"]
+default-members = [".", "crates/*"]
 resolver = "3"
 
 [workspace.package]
 edition = "2024"
 publish = false
+
+[package]
+name = "carry"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+default-run = "carry"
+
+[features]
+default = ["app"]
+app = [
+    "dep:agent-desktop-core", "dep:agent-desktop-macos", "dep:agent-desktop-linux", "dep:agent-desktop-windows",
+    "dep:objc2", "dep:objc2-app-kit", "dep:core-foundation", "dep:core-graphics",
+    "dep:rune", "dep:sha2", "tokio/process",
+]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt", "time"] }
+uuid = { version = "1", features = ["v4"] }
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+sha2 = { optional = true, version = "0.11" }
+agent-desktop-core = { optional = true, git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
+rune = { optional = true, git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506223f89fa8dfbf078276f18dd143", default-features = false, features = ["accessibility", "embedded-fonts", "png", "tooling", "x11", "wayland-csd-frame"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+agent-desktop-linux = { optional = true, git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+agent-desktop-windows = { optional = true, git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+agent-desktop-macos = { optional = true, git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
+objc2 = { optional = true, version = "0.6" }
+objc2-app-kit = { optional = true, version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "libc"] }
+core-graphics = { optional = true, version = "0.25" }
+core-foundation = { optional = true, version = "0.10" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+axum = "0.8"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506223f89fa8dfbf078276f18dd143" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506223f89fa8dfbf078276f18dd143" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506223f89fa8dfbf078276f18dd143" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506223f89fa8dfbf078276f18dd143" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506223f89fa8dfbf078276f18dd143" }
+
+[profile.dev.package.rune]
+opt-level = 1
+
+[[bin]]
+name = "carry"
+path = "src/bin/carry/main.rs"
+required-features = ["app"]
+
+[[test]]
+name = "desktop"
+required-features = ["app"]
+
+[[test]]
+name = "cli"
+required-features = ["app"]
+
+[[example]]
+required-features = ["app"]
+name = "browser-check"
+path = "e2e/browser.rs"

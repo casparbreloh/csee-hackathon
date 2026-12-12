@@ -4,7 +4,7 @@ use super::{
 };
 use carry_desktop::{
     marker::Colour,
-    shell::{Shell, Status, ago},
+    shell::{Background, Shell, Status, ago},
 };
 use objc2::{
     MainThreadMarker, MainThreadOnly,
@@ -29,6 +29,7 @@ struct View {
     remembered: Vec<String>,
     recent: Vec<(String, String, Vec<String>)>,
     colour: Colour,
+    background: Option<Background>,
 }
 
 fn dot(colour: Colour) -> Option<Retained<NSImage>> {
@@ -120,6 +121,7 @@ impl Bar {
                 })
                 .collect(),
             colour: ui::cursor_colour(),
+            background: shell.job().cloned(),
         };
         if self.shown.as_ref() == Some(&view) {
             return None;
@@ -235,6 +237,30 @@ impl Bar {
             rules.addItem(&NSMenuItem::separatorItem(mtm));
             self.add_to(&rules, "Forget all", Some(Action::ForgetAll), mtm);
         }
+        self.separator(mtm);
+        match &view.background {
+            Some(ready @ Background::Ready { title, .. }) => {
+                let item = self.add(&ready.line(), Some(Action::ApplyJob), mtm);
+                if item.respondsToSelector(sel!(setSubtitle:)) {
+                    item.setSubtitle(Some(&NSString::from_str(title)));
+                }
+                self.add("Discard background result", Some(Action::DiscardJob), mtm);
+            }
+            Some(failed @ Background::Failed(_)) => {
+                self.add(&failed.line(), None, mtm);
+                self.add("Clear", Some(Action::DiscardJob), mtm);
+            }
+            Some(running) => {
+                self.add(&running.line(), None, mtm);
+            }
+            None => {}
+        }
+        let idle = !matches!(view.background, Some(Background::Running { .. }));
+        self.add(
+            "Run in background…",
+            idle.then_some(Action::RunBackground),
+            mtm,
+        );
         self.separator(mtm);
         self.add("Recent", None, mtm);
         if view.recent.is_empty() {

@@ -1,3 +1,4 @@
+mod jobs;
 mod live;
 mod permissions;
 mod source;
@@ -14,7 +15,7 @@ use super::{
 use carry_desktop::{
     island::View,
     marker::Colour,
-    shell::{Recent, Shell, Status, Wake, Wakes},
+    shell::{Background, Recent, Shell, Status, Wake, Wakes},
 };
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventMask};
@@ -167,6 +168,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
     let mut checked = Instant::now();
     let mut placed = false;
     let mut noted = None;
+    let mut jobs = jobs::Jobs::default();
     loop {
         let now = Instant::now();
         {
@@ -270,6 +272,31 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
                     );
                 }
                 target::Action::Settings(index) => permissions::settings(index),
+                target::Action::RunBackground => {
+                    if let Some(task) = jobs::choose(mtm)
+                        && let Err(error) = jobs.start(task)
+                    {
+                        eprintln!("{error}");
+                        shell.fail(error.to_string());
+                    }
+                }
+                target::Action::ApplyJob => match jobs.apply() {
+                    Ok(Some(entry)) => {
+                        println!("Recent: {} · {}", entry.title, entry.summary);
+                        front
+                            .borrow_mut()
+                            .island
+                            .settled(&entry.title, entry.verified, now_ms());
+                        shell.record(entry);
+                    }
+                    Ok(None) => {}
+                    Err(error) => shell.fail(error.to_string()),
+                },
+                target::Action::DiscardJob => {
+                    if let Err(error) = jobs.discard() {
+                        shell.fail(error.to_string());
+                    }
+                }
                 target::Action::Quit => {
                     target.unwatch();
                     let mut shown = front.borrow_mut();
@@ -293,6 +320,39 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             noted.clone_from(&note);
         }
         shell.note(note);
+        let job = jobs.status();
+        if job != shell.job().cloned() {
+            if let Some(job) = &job {
+                println!("Background: {}", job.line());
+                let mut shown = front.borrow_mut();
+                if let Background::Ready { title, .. } = job
+                    && *shown.island.view() == View::Compact
+                {
+                    shown.island.answer(vec![job.line(), title.clone()]);
+                }
+            }
+            shell.background(job);
+        }
+        if jobs.due() && shell.may_offer(now) {
+            shell.offering(true);
+            bar.render(&shell, drawing, source.remembered(), Instant::now(), mtm);
+            let offered = jobs.offer(mtm);
+            shell.offering(false);
+            match offered {
+                Ok(Some(entry)) => {
+                    println!("Recent: {} · {}", entry.title, entry.summary);
+                    front
+                        .borrow_mut()
+                        .island
+                        .settled(&entry.title, entry.verified, now_ms());
+                    shell.record(entry);
+                }
+                Ok(None) => {}
+                Err(error) => shell.fail(error.to_string()),
+            }
+            wakes.wake(Wake::Settled);
+            continue;
+        }
         if now.duration_since(checked) >= RECHECK {
             checked = now;
             shell.permit(permissions::trusted());
