@@ -1,4 +1,5 @@
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod filing;
 pub mod preview;
+pub mod sample;
 pub mod shell;
