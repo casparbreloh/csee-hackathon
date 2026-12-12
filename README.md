@@ -6,13 +6,13 @@ A native macOS assistant for CSEE × OpenAI, designed to recognize recurring tas
 
 ## Shared model settings
 
-For live model calls, export the settings in your shell or copy [.env.example](.env.example) to the main checkout’s ignored `.env`. Linked Git worktrees use that same file. Shell settings take precedence.
+For live model calls, copy [.env.example](.env.example) to the main checkout’s ignored `.env`. Linked Git worktrees use that same file. To override the connection in your shell, export `OPENAI_API_KEY` and, for a custom endpoint, `OPENAI_BASE_URL` together. Carry never mixes a key from one source with an endpoint from the other.
 
 | Variable | Where to set it | Purpose / default |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | Shell or `.env` | Required for live model calls. No default. |
-| `CARRY_MODEL` | Shell or `.env` | Model ID. Defaults to `gpt-6-luna`. |
-| `OPENAI_BASE_URL` | Shell only | Optional custom API endpoint. Defaults to the OpenAI API. If set, `OPENAI_API_KEY` must also be set in the shell. |
+| `OPENAI_BASE_URL` | Same source as `OPENAI_API_KEY` | Optional custom API endpoint. Defaults to the OpenAI API. |
+| `CARRY_MODEL` | Shell or `.env` | Model ID. Defaults to `gpt-6-luna`. The shell value takes precedence. |
 
 Offline workflows do not read credentials or call a model. See [observation decision replay](crates/observation/docs/decision-step.md) for the opt-in workflow command.
 
