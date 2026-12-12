@@ -8,7 +8,7 @@ Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each ex
 
 A confirmed move requires an exact match on both ID and queue from a fresh read. A stale selection stops before the move. A missing, failed or mismatched read after a move means `Unverified`. Never automatically repeat a move to fix missing evidence.
 
-For multiple desks, the first move or read that fails to verify stops later moves. If every desk initially verifies, Carry reads each earlier desk once more in order. The last desk already has a fresh read. A failed confirmation marks only that desk `Unverified`. These sequential checks cannot guarantee an atomic snapshot across apps.
+For multiple desks, the first move or read that fails to verify stops later moves. After the last attempt, Carry reads each earlier desk once more in order, even if the last attempt failed. A failed confirmation marks only that desk `Unverified`. Feedback preserves the reason the route stopped. These sequential checks cannot guarantee an atomic snapshot across apps.
 
 ## Run the evaluation
 
