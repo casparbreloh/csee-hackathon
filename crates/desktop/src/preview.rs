@@ -1,11 +1,11 @@
-use carry_agent::{Change, Matcher, Routine, Target};
+use carry_agent::{Cell, Change, Matcher, Plan, Routine, Target};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const LINE_CHARS: usize = 64;
 const PREVIEW_ROWS: usize = 12;
 
-pub fn visible(text: &str) -> String {
+fn visible(text: &str) -> String {
     let mut result = String::new();
     for c in text.chars() {
         if c.is_control()
@@ -20,15 +20,51 @@ pub fn visible(text: &str) -> String {
     result
 }
 
-pub fn unambiguous_move(change: &Change) -> bool {
-    let Target::File { name, to, .. } = &change.target else {
-        return true;
-    };
-    !name.split_whitespace().any(|word| word == "to")
-        && !to
-            .split_whitespace()
-            .any(|word| matches!(word, "to" | "in"))
-        && !change.app.split_whitespace().any(|word| word == "in")
+pub enum Ghost {
+    Offer,
+    Preview,
+}
+
+impl Ghost {
+    pub fn cell(self, plan: &Plan) -> Option<(&Cell, Vec<String>)> {
+        let (change, also) = plan.in_place()?;
+        let Target::Cells { values, .. } = &change.target else {
+            return None;
+        };
+        let [cell] = values.as_slice() else {
+            return None;
+        };
+        if cell.guessed || cell.value.trim().is_empty() {
+            return None;
+        }
+        let hint = match self {
+            Self::Offer => "Tab accept · Esc dismiss",
+            Self::Preview if visible(&cell.value) == cell.value => "Preview",
+            Self::Preview => return None,
+        };
+        let mut chip = vec![hint.to_owned()];
+        for other in also {
+            let Target::File { name, to, .. } = &other.target else {
+                return None;
+            };
+            let app = &other.app;
+            chip.push(match self {
+                Self::Offer => format!("+ also moves {name} to {to} in {app}"),
+                Self::Preview => {
+                    if [name, to, app].into_iter().any(|s| visible(s) != *s) {
+                        return None;
+                    }
+                    format!(r#"+ also moves "{name}" to "{to}" in "{app}""#)
+                }
+            });
+        }
+        match plan.runs {
+            0 => {}
+            1 => chip.push("like 1 past run".into()),
+            n => chip.push(format!("like {n} past runs")),
+        }
+        Some((cell, chip))
+    }
 }
 
 fn display_units(text: &str) -> impl Iterator<Item = &str> {
@@ -60,6 +96,7 @@ fn row_end(
     start: usize,
     keep: &Range<usize>,
     fits: &impl Fn(&str) -> bool,
+    prefer_words: bool,
 ) -> Option<usize> {
     let text = &line[start..];
     if text.chars().nth(LINE_CHARS).is_none() && fits(text) {
@@ -78,18 +115,38 @@ fn row_end(
             ends.push(end);
         }
     }
-    let n = ends.partition_point(|&end| fits(&text[..end]));
+    let (&max, shorter) = ends.split_last()?;
+    let n = if max < text.len() && fits(&text[..max]) {
+        ends.len()
+    } else {
+        shorter.partition_point(|&end| fits(&text[..end]))
+    };
     let candidates = &ends[..n];
     let &last = candidates.last()?;
+    if !prefer_words {
+        return Some(last);
+    }
     let space = candidates
         .iter()
         .rev()
         .copied()
         .find(|&end| text[..end].ends_with(' ') && !text[..end].trim().is_empty());
-    Some(space.filter(|&end| fits(&text[..end])).unwrap_or(last))
+    Some(
+        space
+            .filter(|&end| end == last || fits(&text[..end]))
+            .unwrap_or(last),
+    )
 }
 
 pub fn items(changes: &[Change], fits: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    layout(changes, &fits, true).or_else(|| layout(changes, &fits, false))
+}
+
+fn layout(
+    changes: &[Change],
+    fits: &impl Fn(&str) -> bool,
+    prefer_words: bool,
+) -> Option<Vec<String>> {
     let mut rows = Vec::new();
     let mut push = |line: String, keep: Range<usize>| {
         if line
@@ -104,7 +161,7 @@ pub fn items(changes: &[Change], fits: impl Fn(&str) -> bool) -> Option<Vec<Stri
             if rows.len() == PREVIEW_ROWS {
                 return None;
             }
-            let end = start + row_end(&line, start, &keep, &fits)?;
+            let end = start + row_end(&line, start, &keep, fits, prefer_words)?;
             rows.push(line[start..end].to_owned());
             start = end;
         }

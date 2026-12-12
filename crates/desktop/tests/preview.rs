@@ -92,24 +92,43 @@ fn one_character_too_large_for_a_row_suppresses_the_card() {
 }
 
 #[test]
-fn a_passive_move_note_needs_unique_filename_and_destination_boundaries() {
-    let allowed = |name: &str, to: &str, app: &str| {
-        carry_desktop::preview::unambiguous_move(&Change {
-            app: app.into(),
-            summary: String::new(),
-            target: Target::File {
-                name: name.into(),
-                from: "Intake".into(),
-                to: to.into(),
-            },
-        })
+fn the_passive_move_quotes_each_component_without_changing_live_offers() {
+    use carry_desktop::preview::Ghost;
+
+    let Proposal::Offer(mut plan) = Proposal::from_json(include_bytes!(
+        "../../agent/tests/fixtures/p104-two-changes.json"
+    ))
+    .unwrap() else {
+        unreachable!()
     };
-    assert!(allowed("into.txt", "Review", "Finder"));
-    assert!(!allowed("A to", "B", "Finder"));
-    assert!(!allowed("A", "B in", "Files"));
-    assert!(!allowed("A", "B", "in Files"));
-    assert!(!allowed("A\u{a0}to\u{a0}B", "C", "Files"));
-    assert!(!allowed("A", "B\u{a0}to\u{a0}C", "Files"));
+    assert_eq!(
+        Ghost::Offer.cell(&plan).unwrap().1,
+        [
+            "Tab accept · Esc dismiss",
+            "+ also moves P-104.txt to Vendor review in Finder",
+            "like 2 past runs"
+        ]
+    );
+    let mut note = |name: &str, to: &str| {
+        plan.changes[1].target = Target::File {
+            name: name.into(),
+            from: "Intake".into(),
+            to: to.into(),
+        };
+        Ghost::Preview.cell(&plan).map(|(_, chip)| chip[1].clone())
+    };
+    assert_eq!(
+        note("A to", "B").unwrap(),
+        r#"+ also moves "A to" to "B" in "Finder""#
+    );
+    assert_eq!(
+        note("A", "to B").unwrap(),
+        r#"+ also moves "A" to "to B" in "Finder""#
+    );
+    assert_ne!(note("A to\u{200c} B", "C"), note("A", "B to\u{200c} C"));
+    assert_ne!(note("A\u{a0}to\u{a0}B", "C"), note("A", "B\u{a0}to\u{a0}C"));
+    assert!(note("A\"", "B").is_none());
+    assert!(note("A", "B\nC").is_none());
 }
 
 #[test]
@@ -131,4 +150,20 @@ fn escaped_values_stay_readable_at_a_line_break() {
     for token in [r#"? "\n"#, r"\u{200b}", r"\\"] {
         assert!(rows.iter().any(|row| row.contains(token)), "{rows:?}");
     }
+}
+
+#[test]
+fn three_long_edits_use_the_full_row_budget_before_giving_up() {
+    let changes = ["Tag0", "Tag1", "Tag2"].map(|tag| {
+        let mut change = draft("Desk", tag);
+        let Target::Text { fields } = &mut change.target else {
+            unreachable!()
+        };
+        fields[0].value = format!("{}? OK? {}", "X".repeat(47), "Y".repeat(55));
+        change
+    });
+    let rows = items(&changes, |s| s.chars().count() <= 55).unwrap();
+    assert!(rows.len() <= 12);
+    assert!(rows.iter().all(|row| row.chars().count() <= 55));
+    assert_eq!(rows.concat().matches(&"Y".repeat(55)).count(), 3);
 }
