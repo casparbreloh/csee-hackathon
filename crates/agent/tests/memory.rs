@@ -8,7 +8,7 @@ use carry_agent::{
     memory::{Memory, Origin, Rule, When},
     request::{Focus, Request, Said, parse},
     table::{Edit, Sheet, Table},
-    text::Slot,
+    text::{Form, Slot, Text},
 };
 use carry_observation::changes::{ChangeApp, Presence, Spot};
 use rig_core::providers::openai::OpenAIConfig;
@@ -21,12 +21,14 @@ const TABLE: &str = "Lantern requests";
 const SESSION: &str = "memory-session-1";
 const NUMBERS: &str = "Numbers";
 const FINDER: &str = "Finder";
+const FORMS: &str = "Lantern forms";
 
 #[derive(Default)]
 struct Office {
     front: String,
     table: Vec<Vec<String>>,
     folders: BTreeMap<String, Vec<String>>,
+    slots: Vec<Slot>,
     log: Vec<String>,
 }
 
@@ -102,7 +104,7 @@ impl Desk for Shared {
     }
 
     fn fields(&mut self, _: &str) -> Result<Vec<Slot>, String> {
-        Ok(Vec::new())
+        Ok(self.0.borrow().slots.clone())
     }
 
     fn folder(&mut self, _: &str, folder: &str) -> Result<Vec<String>, String> {
@@ -145,6 +147,24 @@ impl Sheet for Grid {
         }
         office.log.push(format!("write {}", edits[0].key));
         Ok(true)
+    }
+}
+
+struct Fields(Shared);
+
+impl Form for Fields {
+    type Error = String;
+
+    fn slots(&mut self) -> Result<Vec<Slot>, String> {
+        Desk::fields(&mut self.0, FORMS)
+    }
+
+    fn write(&mut self, label: &str, value: &str) -> Result<(), String> {
+        let mut office = self.0.0.borrow_mut();
+        let slot = office.slots.iter_mut().find(|slot| slot.label == label);
+        slot.ok_or("no field")?.value = value.into();
+        office.log.push(format!("fill {label}"));
+        Ok(())
     }
 }
 
@@ -209,7 +229,7 @@ fn adapters(office: &Shared) -> impl FnMut(&Change) -> Made + use<> {
         Ok(match change.target {
             Target::Cells { .. } => Box::new(Spoken(Table::new(Grid(office.clone())))),
             Target::File { .. } => Box::new(Folders(office.clone())),
-            Target::Text { .. } => return Err("no form here".into()),
+            Target::Text { .. } => Box::new(Spoken(Text::new(Fields(office.clone())))),
         })
     }
 }
@@ -290,19 +310,34 @@ async fn said(
 }
 
 fn presence(at_ms: u64, at: Spot) -> Presence {
+    let (app, window) = match &at {
+        Spot::File { .. } => (FINDER, "Intake"),
+        Spot::Field { .. } => (FORMS, "Request R-3"),
+        Spot::Row { .. } => (NUMBERS, "Lanterns"),
+    };
     Presence {
         session_id: SESSION.into(),
         at_ms,
         app: ChangeApp {
             bundle_id: None,
-            name: match at {
-                Spot::File { .. } => FINDER.into(),
-                _ => NUMBERS.into(),
-            },
+            name: app.into(),
         },
-        window: Some("Lanterns".into()),
+        window: Some(window.into()),
         at,
     }
+}
+
+async fn landed(
+    coordinator: &mut Coordinator,
+    office: &mut Shared,
+    presence: Presence,
+) -> Option<Offered> {
+    let at_ms = presence.at_ms;
+    coordinator.arrive(&presence, office);
+    let ready = coordinator.due(office, at_ms)?;
+    let decided = Coordinator::decide(ready, None).await;
+    let staged = coordinator.settle(decided, office, |_| at_ms)?;
+    coordinator.present(staged, office, |_| at_ms)
 }
 
 fn row(key: &str) -> Spot {
@@ -857,4 +892,298 @@ async fn selected_files_move_and_an_unselected_file_stays() {
         );
     }
     assert_eq!(office.files("Intake"), ["L-505.txt"]);
+}
+
+fn moved(name: &str, at_ms: u64) -> ObservedEdit {
+    ObservedEdit {
+        at_ms,
+        app: FINDER.into(),
+        item: ItemKey::new(name.trim_end_matches(".txt")),
+        target: Target::File {
+            name: name.into(),
+            from: "Intake".into(),
+            to: "Purchasing".into(),
+        },
+    }
+}
+
+fn file(name: &str, at_ms: u64) -> Presence {
+    presence(
+        at_ms,
+        Spot::File {
+            folder: "Intake".into(),
+            name: name.into(),
+        },
+    )
+}
+
+#[tokio::test]
+async fn an_accepted_file_routine_becomes_a_folder_rule_that_survives_a_restart() {
+    let (_dir, path) = path();
+    let mut office = office();
+    office.front(FINDER);
+    office.0.borrow_mut().folders.insert(
+        "Intake".into(),
+        ["L-505.txt", "L-506.txt", "L-507.txt"]
+            .map(String::from)
+            .to_vec(),
+    );
+    office.0.borrow_mut().folders.insert(
+        "Purchasing".into(),
+        ["L-501.txt", "L-503.txt"].map(String::from).to_vec(),
+    );
+    let mut coordinator = carry(&path);
+    assert!(coordinator.record(moved("L-501.txt", 1_000)));
+    assert!(coordinator.record(moved("L-503.txt", 1_500)));
+    let offered = landed(&mut coordinator, &mut office, file("L-505.txt", 2_000))
+        .await
+        .unwrap();
+    let (done, _) = tab(&mut coordinator, offered, &mut office, 2_100);
+    assert!(verified(&done));
+    let rule = Rule::File {
+        app: FINDER.into(),
+        from: "Intake".into(),
+        to: "Purchasing".into(),
+    };
+    assert_eq!(coordinator.memory().rules()[0].rule, rule);
+    assert_eq!(rule.describe(), "Files in Intake → Purchasing");
+    drop(coordinator);
+
+    let mut coordinator = carry(&path);
+    let offered = landed(&mut coordinator, &mut office, file("L-506.txt", 4_000))
+        .await
+        .unwrap();
+    assert!(matches!(
+        &offered.changes()[0].target,
+        Target::File { name, to, .. } if name == "L-506.txt" && to == "Purchasing"
+    ));
+    let (done, _) = tab(&mut coordinator, offered, &mut office, 4_100);
+    assert!(verified(&done));
+    assert_eq!(office.files("Intake"), ["L-507.txt"]);
+    assert!(
+        landed(&mut coordinator, &mut office, file("L-509.txt", 5_000))
+            .await
+            .is_none(),
+        "a file that is not in the folder is never moved"
+    );
+}
+
+fn filled(window: &str, at_ms: u64) -> ObservedEdit {
+    ObservedEdit {
+        at_ms,
+        app: FORMS.into(),
+        item: ItemKey::new(window),
+        target: Target::Text {
+            fields: vec![carry_agent::Field {
+                label: "Owner".into(),
+                value: "Wren".into(),
+                before: Some(String::new()),
+                guessed: false,
+            }],
+        },
+    }
+}
+
+fn blank_form(office: &Shared, owner: &str) {
+    office.0.borrow_mut().slots = [("Owner", owner), ("Note", "")]
+        .map(|(label, value)| Slot {
+            label: label.into(),
+            value: value.into(),
+            secure: false,
+        })
+        .to_vec();
+}
+
+fn field(at_ms: u64) -> Presence {
+    presence(
+        at_ms,
+        Spot::Field {
+            label: "Owner".into(),
+        },
+    )
+}
+
+#[tokio::test]
+async fn an_accepted_form_routine_becomes_a_label_rule_that_fills_the_next_form() {
+    let (_dir, path) = path();
+    let mut office = office();
+    office.front(FORMS);
+    blank_form(&office, "");
+    let mut coordinator = carry(&path);
+    assert!(coordinator.record(filled("Request R-1", 1_000)));
+    assert!(coordinator.record(filled("Request R-2", 1_500)));
+    let offered = landed(&mut coordinator, &mut office, field(2_000))
+        .await
+        .unwrap();
+    let (done, _) = tab(&mut coordinator, offered, &mut office, 2_100);
+    assert!(verified(&done));
+    let rule = Rule::Form {
+        app: FORMS.into(),
+        label: "Owner".into(),
+        value: "Wren".into(),
+    };
+    assert_eq!(coordinator.memory().rules()[0].rule, rule);
+    assert_eq!(rule.describe(), "Owner → Wren in Lantern forms");
+    drop(coordinator);
+
+    blank_form(&office, "");
+    let mut coordinator = carry(&path);
+    let offered = landed(&mut coordinator, &mut office, field(4_000))
+        .await
+        .unwrap();
+    assert!(matches!(
+        &offered.changes()[0].target,
+        Target::Text { fields } if fields[0].value == "Wren"
+    ));
+    coordinator.end(offered, OfferExit::Dismissed);
+
+    blank_form(&office, "Ash");
+    assert!(
+        landed(&mut coordinator, &mut office, field(5_000))
+            .await
+            .is_none(),
+        "a field that already holds another value stays quiet"
+    );
+    blank_form(&office, "Wren");
+    assert!(
+        landed(&mut coordinator, &mut office, field(6_000))
+            .await
+            .is_none(),
+        "a field that already holds the value needs nothing"
+    );
+}
+
+#[test]
+fn the_memory_file_is_strict_and_newer_rules_replace_older_ones() {
+    let (dir, path) = path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"version":2,"rules":[]}"#).unwrap();
+    assert!(Memory::open(&path).is_err());
+    std::fs::write(&path, r#"{"version":1,"rules":[],"extra":true}"#).unwrap();
+    assert!(Memory::open(&path).is_err());
+    std::fs::remove_file(&path).unwrap();
+
+    let mut memory = Memory::open(&path).unwrap();
+    assert!(memory.is_empty());
+    let vendor = cells("Category", "New vendor", "Vendor review");
+    assert!(
+        memory
+            .remember(vendor.clone(), Origin::Explicit, 1)
+            .unwrap()
+    );
+    assert!(
+        !memory
+            .remember(vendor.clone(), Origin::Explicit, 2)
+            .unwrap()
+    );
+    assert!(
+        !memory
+            .remember(
+                cells("Queue", "New vendor", "Vendor review"),
+                Origin::Explicit,
+                3
+            )
+            .unwrap(),
+        "a rule whose condition is its own target is invalid"
+    );
+    let never = Rule::Never {
+        app: NUMBERS.into(),
+        table: TABLE.into(),
+        when: Some(When {
+            column: "Category".into(),
+            value: "New vendor".into(),
+        }),
+        column: "Queue".into(),
+        value: "Vendor review".into(),
+    };
+    assert_eq!(
+        never.describe(),
+        "Never Queue Vendor review for Category New vendor"
+    );
+    assert!(memory.remember(never.clone(), Origin::Explicit, 4).unwrap());
+    assert_eq!(memory.rules().len(), 1, "never replaces the opposite rule");
+    assert_eq!(memory.rules()[0].rule, never);
+    let purchasing = cells("Category", "New vendor", "Purchasing");
+    assert!(
+        memory
+            .remember(purchasing.clone(), Origin::Correct, 5)
+            .unwrap()
+    );
+    assert!(memory.remember(vendor.clone(), Origin::Correct, 6).unwrap());
+    let kept: Vec<&Rule> = memory.rules().iter().map(|kept| &kept.rule).collect();
+    assert_eq!(kept, [&vendor], "a newer rule for the same condition wins");
+    assert_eq!(vendor.kind(), "cells");
+    assert_eq!(vendor.app(), NUMBERS);
+    assert!(memory.take_error().is_none());
+    drop(dir);
+}
+
+#[tokio::test]
+async fn remember_binds_only_clear_names_and_tab_is_the_only_way_to_store() {
+    let (_dir, path) = path();
+    let mut office = office();
+    let mut coordinator = carry(&path);
+    for (at, words, column) in [
+        (1_000, "remember: unknown makers go to Vendor review", None),
+        (2_000, "remember: new vendors go to Holding", None),
+        (3_000, "never suggest Holding", None),
+    ] {
+        assert!(
+            said(
+                &mut coordinator,
+                &mut office,
+                words,
+                rows(&["L-501"], column),
+                at
+            )
+            .await
+            .is_none(),
+            "{words}"
+        );
+    }
+    let offered = said(
+        &mut coordinator,
+        &mut office,
+        "remember: renewals go to Holding",
+        rows(&["L-502"], Some("Queue")),
+        4_000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        offered.rule(),
+        Some(&cells("Category", "Renewal", "Holding"))
+    );
+    let (done, _) = tab(&mut coordinator, offered, &mut office, 4_100);
+    assert!(matches!(done, Err(Declined::Changed)));
+    assert!(
+        coordinator.memory().rules().is_empty(),
+        "Tab on the marker alone stores nothing"
+    );
+
+    let offered = said(
+        &mut coordinator,
+        &mut office,
+        "never suggest Holding here",
+        rows(&["L-502"], Some("Queue")),
+        5_000,
+    )
+    .await
+    .unwrap();
+    let (kept, _) = coordinator.confirm(offered, 5_100);
+    assert!(matches!(kept.unwrap(), Some(Rule::Never { value, .. }) if value == "Holding"));
+
+    let offered = said(
+        &mut coordinator,
+        &mut office,
+        "set these to Purchasing",
+        rows(&["L-502"], Some("Queue")),
+        6_000,
+    )
+    .await
+    .unwrap();
+    let (kept, _) = coordinator.confirm(offered, 6_100);
+    assert_eq!(kept.unwrap(), None, "only a rule can be confirmed");
+    assert_eq!(office.cell("L-502", "Queue"), "");
+    assert_eq!(coordinator.memory().rules().len(), 1);
 }

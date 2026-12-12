@@ -5,7 +5,7 @@ use carry_agent::{
 };
 use carry_desktop::{
     draw,
-    island::{FORGET_ALL, answer, recalls, remembered, remembers},
+    island::{FORGET_ALL, answer, forgotten, recalls, remembered, remembers},
     talk::files,
 };
 use std::path::Path;
@@ -77,6 +77,24 @@ fn asking_what_carry_remembers_lists_rules_to_forget() {
     assert_eq!(
         options,
         ["✕ Category Renewal → Queue Purchasing", FORGET_ALL]
+    );
+    assert_eq!(forgotten(&options[0], &rules), Some(Some(0)));
+    assert_eq!(forgotten(FORGET_ALL, &rules), Some(None));
+    assert_eq!(forgotten("✕ Category Repair → Queue Hold", &rules), None);
+    assert_eq!(
+        forgotten("Category Renewal → Queue Purchasing", &rules),
+        None
+    );
+    let never = Rule::Never {
+        app: "Numbers".into(),
+        table: "Lantern requests".into(),
+        when: None,
+        column: "Queue".into(),
+        value: "Hold".into(),
+    };
+    assert_eq!(
+        remembered(&never),
+        ["Never suggest this", "Never Queue Hold"]
     );
     let (question, options) = remembers(&[]);
     assert_eq!(question, "Carry remembers nothing yet");
