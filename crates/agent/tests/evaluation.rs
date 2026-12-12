@@ -35,7 +35,7 @@ fn replies() -> [Value; 7] {
 async fn evaluate(choices: [Value; 7]) -> Run {
     let n = choices.len();
     let command = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"));
-    let run = run(command, 8, choices.map(support::response).to_vec()).await;
+    let run = run(command, 8, choices.map(support::response).to_vec(), true).await;
     assert_eq!(run.inputs.len(), n);
     run
 }
@@ -49,14 +49,44 @@ async fn replay(fixtures: &[Value], choices: Vec<Value>, options: &[&str]) -> Ru
         std::fs::write(&path, fixture.to_string()).unwrap();
         command.arg(path);
     }
-    run(command, fixtures.len(), choices).await
+    run(
+        command,
+        fixtures.len(),
+        choices,
+        options.contains(&"--live"),
+    )
+    .await
 }
 
-async fn offline(command: &mut Command, base: &str) -> std::process::Output {
-    timeout(
+async fn offline(command: &mut Command, base: &str, live: bool) -> std::process::Output {
+    use std::fs;
+
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let calls = root.join("git.calls");
+    fs::write(&calls, []).unwrap();
+    command.env_clear().env("PATH", root);
+    if command.as_std().get_current_dir().is_none() {
+        command.current_dir(root);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let git = root.join("git");
+        fs::write(
+            &git,
+            "#!/bin/sh\nprintf x >> \"$0.calls\"\nprintf '%s/.git\\n' \"$PROJECT\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(git, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join(".env"), "CARRY_MODEL=fictional-model\n").unwrap();
+        command.env("PROJECT", root);
+    }
+    #[cfg(not(unix))]
+    command.env("CARRY_MODEL", "fictional-model");
+    let output = timeout(
         Duration::from_secs(10),
         command
-            .env_clear()
             .env("OPENAI_BASE_URL", format!("{base}/v1"))
             .env("OPENAI_API_KEY", "offline")
             .env("LANGFUSE_BASE_URL", base)
@@ -67,7 +97,13 @@ async fn offline(command: &mut Command, base: &str) -> std::process::Output {
     )
     .await
     .unwrap()
-    .unwrap()
+    .unwrap();
+    assert_eq!(
+        fs::read(calls).unwrap().len(),
+        usize::from(live && cfg!(unix)),
+        "project settings lookups"
+    );
+    output
 }
 
 async fn assert_rejected(command: &mut Command, expected: &str) {
@@ -76,7 +112,7 @@ async fn assert_rejected(command: &mut Command, expected: &str) {
     let output = tokio::select! {
         biased;
         _ = listener.accept() => panic!("a rejected batch contacted the provider or exporter"),
-        output = offline(command, &base) => output,
+        output = offline(command, &base, false) => output,
     };
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
@@ -85,7 +121,7 @@ async fn assert_rejected(command: &mut Command, expected: &str) {
     assert!(!error.contains("Private"));
 }
 
-async fn run(mut command: Command, count: usize, choices: Vec<Value>) -> Run {
+async fn run(mut command: Command, count: usize, choices: Vec<Value>, live: bool) -> Run {
     let collected = Arc::new(Mutex::new(Vec::new()));
     let traces = Arc::clone(&collected);
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -122,7 +158,7 @@ async fn run(mut command: Command, count: usize, choices: Vec<Value>) -> Run {
             }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let output = offline(&mut command, &base).await;
+    let output = offline(&mut command, &base, live).await;
     server.abort();
     let mut rows: Vec<Value> = String::from_utf8(output.stdout)
         .unwrap()
@@ -136,6 +172,10 @@ async fn run(mut command: Command, count: usize, choices: Vec<Value>) -> Run {
         String::from_utf8_lossy(&output.stderr)
     );
     let summary = rows.pop().unwrap();
+    assert_eq!(
+        summary["model"],
+        if live { "fictional-model" } else { "identity" }
+    );
     assert_eq!(summary["export_errors"], 0);
     let inputs = requests.lock().unwrap().clone();
     let scores = batches.lock().unwrap().clone();
@@ -276,7 +316,9 @@ async fn identity_scores_each_kind_and_its_quiet_twin_without_model_calls() {
     command.arg("--routine");
     for (kind, path) in pairs {
         let [mut offer, wait] = ["offer", "wait"].map(|decision| {
-            let file = format!("tests/fixtures/routines/{kind}-{decision}.json");
+            let file =
+                std::path::absolute(format!("tests/fixtures/routines/{kind}-{decision}.json"))
+                    .unwrap();
             command.arg(&file);
             let mut case: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
             case["context"].take()
@@ -284,7 +326,7 @@ async fn identity_scores_each_kind_and_its_quiet_twin_without_model_calls() {
         *offer.pointer_mut(path).unwrap() = wait.pointer(path).unwrap().clone();
         assert_eq!(offer, wait, "{kind} differs beyond {path}");
     }
-    let run = run(command, pairs.len() * 2, vec![]).await;
+    let run = run(command, pairs.len() * 2, vec![], false).await;
     assert!(run.passed);
     assert!(run.inputs.is_empty());
     assert_eq!(run.summary["quiet_cases"], 4);

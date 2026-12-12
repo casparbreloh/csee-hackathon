@@ -100,9 +100,9 @@ impl Evaluation {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1).peekable();
-    let model = model_name();
     let Some(flag) = args.next() else {
         let client = openai_client()?;
+        let model = model_name();
         let runs = cases().into_iter().map(async |mut case| {
             let (decision, trace) = Trace::decide(&client, &model, &case.input).await;
             let assessment = match decision {
@@ -162,6 +162,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let client = live.then(openai_client).transpose()?;
+    let model = if live {
+        model_name()
+    } else {
+        "identity".into()
+    };
     let matcher = match &client {
         Some(client) => Matcher::Description {
             client,
@@ -171,7 +176,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => Matcher::Identity,
     };
     evaluate(
-        if live { &model } else { "identity" },
+        &model,
         fixtures
             .into_iter()
             .map(|case| routine::replay(case, matcher)),
