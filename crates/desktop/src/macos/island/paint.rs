@@ -29,7 +29,6 @@ use std::{
 
 const LINK: &str = "Open Settings →";
 const CLEAR: &str = "clear";
-const DRAW: &str = "✎ draw";
 const ROOM: f64 = 10_000.;
 const FRAME: f64 = 1. / 60.;
 
@@ -38,7 +37,6 @@ pub(crate) struct Scene {
     pub(crate) face: Face,
     pub(crate) layout: Layout,
     pub(crate) accent: u32,
-    pub(crate) draws: bool,
     pub(crate) phase: f64,
 }
 
@@ -490,7 +488,6 @@ struct Talk {
     input: NSRect,
     hint: NSRect,
     clear: Option<NSRect>,
-    draw: Option<NSRect>,
 }
 
 fn hint_words(hint: &Hint) -> String {
@@ -500,7 +497,7 @@ fn hint_words(hint: &Hint) -> String {
     }
 }
 
-fn talk(layout: &Layout, turns: &[Turn], hint: &Hint, draws: bool) -> Talk {
+fn talk(layout: &Layout, turns: &[Turn], hint: &Hint) -> Talk {
     let width = layout.frame.width;
     let input = rect(
         SIDE,
@@ -515,23 +512,16 @@ fn talk(layout: &Layout, turns: &[Turn], hint: &Hint, draws: bool) -> Talk {
         hint_w,
         16.,
     );
-    let mut edge = width - SIDE;
-    let mut button = |words: &str| {
-        let w = measure(words, Font::Small).ceil() + 2.;
-        edge -= w;
-        let frame = rect(edge, layout.top + 6., w, 16.);
-        edge -= 14.;
-        frame
-    };
-    let draw = draws.then(|| button(DRAW));
-    let clear = (!turns.is_empty()).then(|| button(CLEAR));
+    let clear = (!turns.is_empty()).then(|| {
+        let w = measure(CLEAR, Font::Small).ceil() + 2.;
+        rect(width - SIDE - w, layout.top + 6., w, 16.)
+    });
     let top = layout.top + 28.;
     Talk {
         area: rect(SIDE, top, width - 2. * SIDE, input.origin.y - 8. - top),
         input,
         hint,
         clear,
-        draw,
     }
 }
 
@@ -539,7 +529,7 @@ pub(crate) fn field_frame(scene: &Scene) -> NSRect {
     let Below::Chat { turns, hint } = &scene.face.below else {
         return rect(0., 0., 0., 0.);
     };
-    let talk = talk(&scene.layout, turns, hint, scene.draws);
+    let talk = talk(&scene.layout, turns, hint);
     rect(
         talk.input.origin.x + 12.,
         talk.input.origin.y + 5.,
@@ -582,12 +572,11 @@ pub(crate) fn spots(scene: &Scene) -> Vec<Spot> {
             .into_iter()
             .collect(),
         Below::Chat { turns, hint } => {
-            let talk = talk(&scene.layout, turns, hint, scene.draws);
+            let talk = talk(&scene.layout, turns, hint);
             let clear = talk.clear.map(|frame| spot(frame, Input::Clear));
-            let draw = talk.draw.map(|frame| spot(frame, Input::Draw));
             let allow = matches!(hint, Hint::Allow(_))
                 .then(|| spot(talk.hint, Input::Settings(Pane::InputMonitoring)));
-            clear.into_iter().chain(draw).chain(allow).collect()
+            clear.into_iter().chain(allow).collect()
         }
         _ => Vec::new(),
     }
@@ -749,12 +738,9 @@ fn below(scene: &Scene, accent: &NSColor) {
             }
         }
         Below::Chat { turns: said, hint } => {
-            let talk = talk(layout, said, hint, scene.draws);
+            let talk = talk(layout, said, hint);
             if let Some(frame) = talk.clear {
                 write(CLEAR, Font::Small, &ink(MUTED), frame);
-            }
-            if let Some(frame) = talk.draw {
-                write(DRAW, Font::Small, accent, frame);
             }
             turns(said, talk.area, accent);
             pill(talk.input, &ink(PILL));

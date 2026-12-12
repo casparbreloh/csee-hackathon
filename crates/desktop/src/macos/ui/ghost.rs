@@ -1,132 +1,122 @@
-use super::draw::{frame, hex, overlay, text_field, width};
+use super::draw::{displays, frame, hex, overlay, text_field};
 use carry_agent::{Cell, Field};
-use carry_desktop::marker::{INSET, Rect, SINGLE_LINE};
+use carry_desktop::marker::{INSET, Placed, Rect, SINGLE_LINE, Spot, lines, place};
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{NSColor, NSFont, NSPanel, NSTextField, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 const GHOST: u32 = 0x9aa0b2;
-const ACCEPTED: u32 = 0x151823;
 const GUESS: u32 = 0xe08a00;
 const FILE_FONT: f64 = 13.;
 const BODY_FONT: f64 = 13.;
 const BACKING: f64 = 3.;
-
-#[derive(Clone)]
-pub(crate) struct Area {
-    pub(crate) x: f64,
-    pub(crate) y: f64,
-    pub(crate) width: f64,
-    pub(crate) height: f64,
-}
-
-impl From<Rect> for Area {
-    fn from(rect: Rect) -> Self {
-        Self {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-        }
-    }
-}
-
-impl Area {
-    pub(crate) fn rect(&self) -> Rect {
-        Rect {
-            x: self.x,
-            y: self.y,
-            width: self.width,
-            height: self.height,
-        }
-    }
-}
+const LABEL_INSET: f64 = 2.;
 
 pub(crate) struct Ghost {
     pub(crate) panel: Retained<NSPanel>,
-    pub(crate) end: f64,
-    ink: Retained<NSTextField>,
+    pub(crate) at: Placed,
+    pub(crate) follow: bool,
 }
 
 impl Ghost {
-    pub(crate) fn accept(&self) {
-        self.ink.setTextColor(Some(&hex(ACCEPTED)));
+    fn new(
+        panel: Retained<NSPanel>,
+        follow: bool,
+        spot: Spot,
+        line: Rect,
+        mtm: MainThreadMarker,
+    ) -> Option<Self> {
+        let at = place(spot, line, &displays(mtm))?;
+        Some(Self { panel, at, follow })
     }
 }
 
-fn line(
-    text: &str,
-    font: &NSFont,
-    color: &NSColor,
-    mtm: MainThreadMarker,
-) -> Retained<NSTextField> {
-    let label = text_field(text, font, mtm);
-    label.setTextColor(Some(color));
-    label
+fn measured(label: &NSTextField) -> f64 {
+    label.sizeToFit();
+    (label.frame().size.width - 2. * LABEL_INSET).max(0.)
 }
 
-fn centred(label: &NSTextField, x: f64, width: f64, height: f64, size: f64) {
-    let line = (size * 1.3).min(height);
-    label.setFrame(NSRect::new(
-        NSPoint::new(x, (height - line) / 2.),
-        NSSize::new(width.max(0.), line),
+fn centre(label: &NSTextField, x: f64, y: f64, height: f64) {
+    let size = label.frame().size;
+    label.setFrameOrigin(NSPoint::new(
+        x - LABEL_INSET,
+        y + (height - size.height) / 2.,
     ));
 }
 
-pub(crate) fn cell(area: &Area, cell: &Cell, mtm: MainThreadMarker) -> Ghost {
+fn fitted(
+    value: &str,
+    room: f64,
+    rows: usize,
+    font: &NSFont,
+    mtm: MainThreadMarker,
+) -> Vec<String> {
+    let probe = text_field("", font, mtm);
+    lines(value, room, rows, |text| {
+        probe.setStringValue(&NSString::from_str(text));
+        measured(&probe)
+    })
+}
+
+pub(crate) fn cell(area: &Rect, cell: &Cell, mtm: MainThreadMarker) -> Option<Ghost> {
+    let room = area.room(&displays(mtm))?;
     let size = (area.height * 0.34).clamp(11., 24.);
     let font = NSFont::systemFontOfSize(size);
-    let filled = cell
-        .before
-        .as_deref()
-        .is_some_and(|before| !before.trim().is_empty());
+    let height = (room.height - 2.).max(1.);
     let panel = overlay(
         frame(
             area.x + 1.,
             area.y + 1.,
             (area.width - 2.).max(1.),
-            (area.height - 2.).max(1.),
+            height,
             mtm,
         ),
         mtm,
     );
-    let view = panel.contentView().unwrap();
-    if filled {
-        view.layer()
-            .unwrap()
+    let view = panel.contentView()?;
+    if cell
+        .before
+        .as_deref()
+        .is_some_and(|before| !before.trim().is_empty())
+    {
+        view.layer()?
             .setBackgroundColor(Some(&NSColor::whiteColor().CGColor()));
     }
-    let height = (area.height - 2.).max(1.);
-    let mark = if cell.guessed { size * 0.8 } else { 0. };
-    let room = (area.width - 2. * INSET - mark).max(0.);
-    let shown = width(&cell.value, &font, mtm).min(room);
-    let ink = line(&cell.value, &font, &hex(GHOST), mtm);
-    centred(&ink, INSET - 1., shown + 4., height, size);
+    let guess = cell
+        .guessed
+        .then(|| text_field("?", &NSFont::boldSystemFontOfSize(size * 0.8), mtm));
+    let mark = guess.as_ref().map_or(0., |label| measured(label) + 2.);
+    let value = fitted(&cell.value, room.width - mark, 1, &font, mtm).pop()?;
+    let ink = text_field(&value, &font, mtm);
+    ink.setTextColor(Some(&hex(GHOST)));
+    let shown = measured(&ink);
+    centre(&ink, INSET - 1., 0., height);
     view.addSubview(&ink);
-    if cell.guessed {
-        let guess = line(
-            "?",
-            &NSFont::boldSystemFontOfSize(size * 0.8),
-            &hex(GUESS),
-            mtm,
-        );
-        centred(&guess, INSET + shown + 1., mark + 2., height, size);
+    if let Some(guess) = guess {
+        guess.setTextColor(Some(&hex(GUESS)));
+        centre(&guess, INSET + shown + 1., 0., height);
         view.addSubview(&guess);
     }
-    panel.orderFrontRegardless();
-    Ghost {
+    Ghost::new(
         panel,
-        end: area.x + INSET + shown + mark,
-        ink,
-    }
+        true,
+        Spot::Cell,
+        Rect {
+            width: shown + mark,
+            ..room
+        },
+        mtm,
+    )
 }
 
-pub(crate) fn text(area: &Area, field: &Field, mtm: MainThreadMarker) -> Ghost {
-    let panel = overlay(frame(area.x, area.y, area.width, area.height, mtm), mtm);
-    let view = panel.contentView().unwrap();
-    let room = (area.width - 2. * INSET).max(0.);
-    let (ink, end) = if area.height < SINGLE_LINE {
-        let inner = (area.height - 2. * BACKING).max(1.);
+pub(crate) fn text(area: &Rect, field: &Field, mtm: MainThreadMarker) -> Option<Ghost> {
+    let room = area.room(&displays(mtm))?;
+    let panel = overlay(frame(area.x, area.y, area.width, room.height, mtm), mtm);
+    let view = panel.contentView()?;
+    let spot = Spot::text(area);
+    let single = spot == Spot::Field;
+    if single {
+        let inner = (room.height - 2. * BACKING).max(1.);
         let backing = NSView::initWithFrame(
             NSView::alloc(mtm),
             NSRect::new(
@@ -135,51 +125,86 @@ pub(crate) fn text(area: &Area, field: &Field, mtm: MainThreadMarker) -> Ghost {
             ),
         );
         backing.setWantsLayer(true);
-        let layer = backing.layer().unwrap();
+        let layer = backing.layer()?;
         layer.setBackgroundColor(Some(&NSColor::whiteColor().CGColor()));
         layer.setCornerRadius(inner / 2.);
         view.addSubview(&backing);
-        let size = (area.height * 0.55).clamp(11., 16.);
-        let font = NSFont::systemFontOfSize(size);
-        let shown = width(&field.value, &font, mtm).min(room);
-        let ink = line(&field.value, &font, &hex(GHOST), mtm);
-        centred(&ink, INSET - 2., shown + 4., area.height, size);
-        (ink, area.x + INSET + shown)
+    }
+    let size = if single {
+        (area.height * 0.55).clamp(11., 16.)
     } else {
-        let ink = NSTextField::wrappingLabelWithString(&NSString::from_str(&field.value), mtm);
-        ink.setFont(Some(&NSFont::systemFontOfSize(BODY_FONT)));
-        ink.setTextColor(Some(&hex(GHOST)));
-        ink.setFrame(NSRect::new(
-            NSPoint::new(INSET - 2., INSET / 2.),
-            NSSize::new(room, (area.height - INSET / 2.).max(0.)),
-        ));
-        (ink, area.x + INSET)
+        BODY_FONT
     };
-    view.addSubview(&ink);
-    panel.orderFrontRegardless();
-    Ghost { panel, end, ink }
+    let font = NSFont::systemFontOfSize(size);
+    let (top, height, rows) = if single {
+        (0., room.height, 1)
+    } else {
+        let probe = text_field("Mg", &font, mtm);
+        probe.sizeToFit();
+        let height = probe.frame().size.height.max(1.);
+        (BACKING, height, ((room.height - BACKING) / height) as usize)
+    };
+    let values = fitted(&field.value, room.width, rows, &font, mtm);
+    let mut last = None;
+    for (row, value) in values.iter().enumerate() {
+        let label = text_field(value, &font, mtm);
+        label.setTextColor(Some(&hex(GHOST)));
+        let width = measured(&label);
+        let y = top + row as f64 * height;
+        centre(&label, INSET, room.height - y - height, height);
+        view.addSubview(&label);
+        last = Some(Rect {
+            x: room.x,
+            y: room.y + y,
+            width,
+            height,
+        });
+    }
+    Ghost::new(panel, true, spot, last?, mtm)
 }
 
-pub(crate) fn file(area: &Area, name: &str, to: &str, mtm: MainThreadMarker) -> Ghost {
+pub(crate) fn file(area: &Rect, name: &str, to: &str, mtm: MainThreadMarker) -> Option<Ghost> {
     let font = NSFont::systemFontOfSize(FILE_FONT);
     let destination = format!("→ {to}");
-    let shown = width(&destination, &font, mtm);
+    let ink = text_field(&destination, &font, mtm);
+    let shown = measured(&ink);
     let x = if area.height < SINGLE_LINE {
-        area.x + width(name, &font, mtm) + 6.
+        area.x + measured(&text_field(name, &font, mtm)) + INSET
     } else {
         area.x + (area.width - shown) / 2.
     };
     let height = area.height.min(SINGLE_LINE);
     let y = area.y + (area.height - height) / 2.;
-    let panel = overlay(frame(x, y, shown + 6., height, mtm), mtm);
-    let faint = NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 0.78);
-    let ink = line(&destination, &font, &faint, mtm);
-    centred(&ink, 0., shown + 4., height, FILE_FONT);
-    panel.contentView().unwrap().addSubview(&ink);
-    panel.orderFrontRegardless();
-    Ghost {
-        panel,
-        end: x + shown,
-        ink,
+    let room = Rect {
+        x: x - INSET,
+        y,
+        width: shown + 2. * INSET,
+        height,
     }
+    .room(&displays(mtm))?;
+    if room.width < shown {
+        let value = fitted(&destination, room.width, 1, &font, mtm).pop()?;
+        ink.setStringValue(&NSString::from_str(&value));
+    }
+    let shown = measured(&ink);
+    let height = room.height;
+    let panel = overlay(
+        frame(x - LABEL_INSET, y, shown + 2. * LABEL_INSET, height, mtm),
+        mtm,
+    );
+    ink.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+        1., 1., 1., 0.78,
+    )));
+    centre(&ink, LABEL_INSET, 0., height);
+    panel.contentView()?.addSubview(&ink);
+    Ghost::new(
+        panel,
+        area.height < SINGLE_LINE,
+        Spot::File,
+        Rect {
+            width: shown,
+            ..room
+        },
+        mtm,
+    )
 }

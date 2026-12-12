@@ -25,8 +25,6 @@ struct View {
     status: Status,
     headline: String,
     paused: bool,
-    drawing: bool,
-    draws: bool,
     remembered: Vec<String>,
     allow: Option<String>,
     recent: Vec<(String, String, Vec<String>)>,
@@ -100,7 +98,6 @@ impl Bar {
     pub(super) fn render(
         &mut self,
         shell: &Shell,
-        drawing: bool,
         hint: &Hint,
         remembered: Vec<String>,
         now: Instant,
@@ -110,8 +107,6 @@ impl Bar {
             status: shell.status(now),
             headline: shell.headline(now),
             paused: shell.paused(now),
-            drawing,
-            draws: ui::draws(),
             remembered,
             allow: hint.pane().map(|_| hint.line().to_owned()),
             recent: shell
@@ -222,10 +217,6 @@ impl Bar {
         active.setState(isize::from(!view.paused));
         if !view.paused {
             self.add("Pause for 1 hour", Some(Action::PauseHour), mtm);
-        }
-        if view.draws {
-            let draw = self.add("Draw mode", Some(Action::Draw), mtm);
-            draw.setState(isize::from(view.drawing));
         }
         self.separator(mtm);
         let remembers = self.add("Carry remembers", None, mtm);

@@ -1,9 +1,6 @@
-use super::{
-    Result,
-    ui::{self, Area},
-};
+use super::{Result, ui::Area};
 use agent_desktop_core::{
-    AccessibilityNode, CommandContext, Rect, TreeOptions,
+    CommandContext, Rect, TreeOptions,
     commands::{
         get::{self, GetArgs, GetProperty},
         set_value::{self, SetValueArgs},
@@ -15,7 +12,7 @@ use carry_agent::{
     Change, Field, Target,
     text::{Form, Slot, fields, same_label},
 };
-use carry_desktop::draw::{Element, Spot};
+use carry_desktop::talk::form::{FocusedField, FormSnapshot};
 use objc2::MainThreadMarker;
 use std::{
     error::Error,
@@ -24,88 +21,17 @@ use std::{
 };
 
 const SESSION: &str = "carry-text";
-const UNLABELLED: &str = "Body";
 const SNAPSHOT_MS: u64 = 1_500;
 const READ_MS: u64 = 800;
 const SUBJECT: &str = "Re: Invoice INV-2041";
 const BODY: &str = "Hi Dana,\n\nFollowing up on invoice INV-2041 for 1,240.00 EUR, due 3 December. Could you confirm when payment is scheduled?\n\nThanks,\nAlex";
 
-struct Found {
-    slot: Slot,
-    reference: String,
-    bounds: Option<Rect>,
-}
-
 pub(super) struct Accessibility {
     desktop: MacOSAdapter,
     context: CommandContext,
     app: Option<String>,
-    found: Vec<Found>,
-}
-
-fn label(node: &AccessibilityNode) -> String {
-    [
-        &node.identity.name,
-        &node.identity.description,
-        &node.presentation.hint,
-    ]
-    .into_iter()
-    .flatten()
-    .map(|text| text.trim())
-    .find(|text| !text.is_empty())
-    .unwrap_or(UNLABELLED)
-    .to_owned()
-}
-
-fn collect(node: &AccessibilityNode, found: &mut Vec<Found>) {
-    if node.role == "textfield"
-        && let Some(reference) = &node.ref_id
-    {
-        found.push(Found {
-            slot: Slot {
-                label: label(node),
-                value: node.identity.value.clone().unwrap_or_default(),
-                secure: node.presentation.states.iter().any(|s| s == "secure"),
-            },
-            reference: reference.clone(),
-            bounds: node.presentation.bounds,
-        });
-    }
-    for child in &node.children {
-        collect(child, found);
-    }
-}
-
-fn file_name(node: &AccessibilityNode) -> Option<String> {
-    if node.role == "textfield" || node.role == "statictext" {
-        let name = node
-            .identity
-            .value
-            .as_deref()
-            .or(node.identity.name.as_deref())
-            .map(str::trim)
-            .filter(|name| !name.is_empty());
-        if let Some(name) = name {
-            return Some(name.to_owned());
-        }
-    }
-    node.children.iter().find_map(file_name)
-}
-
-fn rows(node: &AccessibilityNode, spots: &mut Vec<Spot>) {
-    if matches!(node.role.as_str(), "row" | "treeitem")
-        && let Some(rect) = node.presentation.bounds.and_then(area)
-        && let Some(name) = file_name(node)
-    {
-        spots.push(Spot {
-            element: Element::File { name },
-            rect: rect.rect(),
-        });
-        return;
-    }
-    for child in &node.children {
-        rows(child, spots);
-    }
+    form: FormSnapshot,
+    expected: Option<FocusedField>,
 }
 
 fn area(rect: Rect) -> Option<Area> {
@@ -127,12 +53,20 @@ impl Accessibility {
             desktop: MacOSAdapter::new(),
             context: CommandContext::new(Some(SESSION.into()), None, false)?,
             app: app.map(str::to_owned),
-            found: Vec::new(),
+            form: FormSnapshot::default(),
+            expected: None,
         })
     }
 
-    fn read(&mut self) -> Result<()> {
-        self.found.clear();
+    pub(super) fn bound(app: &str, expected: FocusedField) -> Result<Self> {
+        Ok(Self {
+            expected: Some(expected),
+            ..Self::of(Some(app))?
+        })
+    }
+
+    pub(super) fn read(&mut self) -> Result<&FormSnapshot> {
+        self.form = FormSnapshot::default();
         let options = TreeOptions {
             include_bounds: true,
             interactive_only: true,
@@ -150,9 +84,11 @@ impl Accessibility {
             &self.context,
             SNAPSHOT_MS,
         )?;
-        let mut found = Vec::new();
-        collect(&result.tree, &mut found);
-        for entry in found.iter_mut().filter(|entry| !entry.slot.secure) {
+        let mut form = FormSnapshot::read(&result);
+        if let Some(expected) = &self.expected {
+            form.retain(expected).ok_or("The focused field changed")?;
+        }
+        for entry in form.fields.iter_mut().filter(|entry| !entry.slot.secure) {
             let read = get::execute(
                 GetArgs {
                     ref_id: entry.reference.clone(),
@@ -164,57 +100,17 @@ impl Accessibility {
             )?;
             entry.slot.value = read["value"].as_str().unwrap_or_default().to_owned();
         }
-        self.found = found;
-        Ok(())
-    }
-
-    pub(super) fn spots(&mut self) -> Result<Vec<Spot>> {
-        self.read()?;
-        Ok(self
-            .found
-            .iter()
-            .filter(|entry| !entry.slot.secure)
-            .filter_map(|entry| {
-                Some(Spot {
-                    element: Element::Field {
-                        label: entry.slot.label.clone(),
-                    },
-                    rect: entry.bounds.and_then(area)?.rect(),
-                })
-            })
-            .collect())
-    }
-
-    pub(super) fn files(&mut self) -> Result<Vec<Spot>> {
-        let options = TreeOptions {
-            include_bounds: true,
-            interactive_only: false,
-            max_depth: 40,
-            ..TreeOptions::default()
-        };
-        let target = SnapshotTarget {
-            app_name: self.app.as_deref(),
-            window_id: None,
-        };
-        let result = snapshot::run_with_context(
-            &self.desktop,
-            &options,
-            &target,
-            &self.context,
-            SNAPSHOT_MS,
-        )?;
-        let mut spots = Vec::new();
-        rows(&result.tree, &mut spots);
-        Ok(spots)
+        self.form = form;
+        Ok(&self.form)
     }
 
     pub(super) fn locate(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
-        self.read()?;
+        let form = self.read()?;
         Ok(fields(change)
             .iter()
             .map(|field| {
-                let mut matches = self
-                    .found
+                let mut matches = form
+                    .fields
                     .iter()
                     .filter(|entry| same_label(&entry.slot.label, &field.label));
                 match (matches.next(), matches.next()) {
@@ -230,13 +126,18 @@ impl Form for Accessibility {
     type Error = Box<dyn Error>;
 
     fn slots(&mut self) -> Result<Vec<Slot>> {
-        self.read()?;
-        Ok(self.found.iter().map(|entry| entry.slot.clone()).collect())
+        Ok(self
+            .read()?
+            .fields
+            .iter()
+            .map(|entry| entry.slot.clone())
+            .collect())
     }
 
     fn write(&mut self, label: &str, value: &str) -> Result<()> {
         let entry = self
-            .found
+            .form
+            .fields
             .iter()
             .find(|entry| entry.slot.label == label)
             .ok_or_else(|| format!("{label} is no longer on screen"))?;
@@ -305,8 +206,7 @@ pub(super) fn probe(mtm: MainThreadMarker) -> Result<()> {
         thread::sleep(Duration::from_millis(500));
     };
     let areas = surface.locate(&change)?;
-    let (ghosts, stops) = super::offer::shown(&change, &areas, mtm);
-    ui::Offer::new(ghosts, stops, mtm)
+    super::offer::staged(&change, &areas, mtm)
         .ok_or("Couldn’t place ghost text in the focused window")?
         .linger(10.);
     Ok(())

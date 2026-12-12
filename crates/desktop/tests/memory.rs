@@ -4,7 +4,6 @@ use carry_agent::{
     request::Focus,
 };
 use carry_desktop::{
-    draw,
     island::{FORGET_ALL, answer, forgotten, recalls, remembered, remembers},
     talk::files,
 };
@@ -139,16 +138,5 @@ fn selected_finder_files_become_a_file_focus_inside_the_root() {
         &[][..],
     ] {
         assert_eq!(files(root, &picked(outside)), None, "{outside:?}");
-    }
-}
-
-#[test]
-fn drawing_is_hidden_unless_the_default_turns_it_on() {
-    assert_eq!(draw::DRAW_KEY, "CarryDraw");
-    assert!(!draw::enabled(None));
-    assert!(!draw::enabled(Some("0")));
-    assert!(!draw::enabled(Some("no")));
-    for on in ["1", "true", "YES"] {
-        assert!(draw::enabled(Some(on)), "{on}");
     }
 }

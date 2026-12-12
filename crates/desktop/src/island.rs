@@ -9,6 +9,28 @@ use std::collections::VecDeque;
 pub const DONE_MS: u64 = 1_000;
 pub const SAID_MS: u64 = 4_000;
 pub const CHOICES: usize = 9;
+
+pub struct QuestionKeys {
+    owner: Option<i32>,
+    choices: usize,
+}
+
+impl QuestionKeys {
+    pub fn new(owner: Option<i32>, choices: usize) -> Self {
+        Self { owner, choices }
+    }
+
+    pub fn press(&mut self, current: Option<i32>, key: Option<char>, plain: bool) -> Option<char> {
+        let owner = self.owner.take()?;
+        let key = key?;
+        let offered = key == '\u{1b}'
+            || key
+                .to_digit(10)
+                .is_some_and(|digit| (1..=self.choices.min(CHOICES)).contains(&(digit as usize)));
+        (plain && current == Some(owner) && offered).then_some(key)
+    }
+}
+
 pub const FORGET_ALL: &str = "Forget all";
 const FORGET: &str = "✕ ";
 const RECALLS: [&str; 6] = [
@@ -258,50 +280,10 @@ pub fn job_choice(view: &View, choice: usize) -> Option<JobAnswer> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Listen {
-    Off,
-    Digits,
-    Escape,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Keystroke {
-    pub code: i64,
-    pub modified: bool,
-    pub repeat: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Caught {
-    Digit(char),
-    Escape,
-}
-
-const ESCAPE_KEY: i64 = 53;
-const DIGIT_KEYS: [i64; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
-
-pub fn listen(view: &View, chatting: bool, drawing: bool) -> Listen {
+pub fn listened(view: &View, chatting: bool) -> usize {
     match view {
-        View::Question { .. } if !chatting => Listen::Digits,
-        View::Compact | View::Missed(_) | View::Replied(_) | View::Done { .. } if drawing => {
-            Listen::Escape
-        }
-        _ => Listen::Off,
-    }
-}
-
-pub fn caught(listen: Listen, key: Keystroke) -> Option<Caught> {
-    if listen == Listen::Off || key.modified || key.repeat {
-        return None;
-    }
-    match (listen, key.code) {
-        (_, ESCAPE_KEY) => Some(Caught::Escape),
-        (Listen::Digits, code) => DIGIT_KEYS
-            .iter()
-            .position(|digit| *digit == code)
-            .map(|at| Caught::Digit(char::from(b'1' + at as u8))),
-        _ => None,
+        View::Question { options, .. } if !chatting => options.len(),
+        _ => 0,
     }
 }
 
@@ -310,7 +292,6 @@ pub struct Island {
     view: View,
     chat: bool,
     active: bool,
-    drawing: bool,
     since_ms: u64,
     history: History,
     key: &'static str,
@@ -325,7 +306,6 @@ impl Island {
             view: View::Compact,
             chat: false,
             active,
-            drawing: false,
             since_ms: 0,
             history: History::default(),
             key: "right ⌥",
@@ -377,10 +357,6 @@ impl Island {
         self.chat
     }
 
-    pub fn drawing(&self) -> bool {
-        self.drawing
-    }
-
     pub fn expanded(&self) -> bool {
         self.chat || self.view != View::Compact
     }
@@ -407,10 +383,6 @@ impl Island {
 
     pub fn activate(&mut self, active: bool) {
         self.active = active;
-    }
-
-    pub fn draw(&mut self, drawing: bool) {
-        self.drawing = drawing;
     }
 
     pub fn tap(&mut self) {

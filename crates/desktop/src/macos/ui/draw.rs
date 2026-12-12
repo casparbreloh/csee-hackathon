@@ -1,3 +1,4 @@
+use carry_desktop::marker::Rect;
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSFloatingWindowLevel, NSFont, NSPanel, NSScreen, NSTextField,
@@ -48,9 +49,27 @@ pub(crate) fn screen_height(mtm: MainThreadMarker) -> f64 {
     NSScreen::screens(mtm).objectAtIndex(0).frame().size.height
 }
 
-pub(crate) fn screen(mtm: MainThreadMarker) -> carry_desktop::marker::Rect {
+pub(crate) fn displays(mtm: MainThreadMarker) -> Vec<Rect> {
+    let screens = NSScreen::screens(mtm);
+    let height = screens.objectAtIndex(0).frame().size.height;
+    screens
+        .iter()
+        .map(|screen| {
+            let frame = screen.frame();
+            Rect {
+                x: frame.origin.x,
+                y: frame.origin.y,
+                width: frame.size.width,
+                height: frame.size.height,
+            }
+            .flipped(height)
+        })
+        .collect()
+}
+
+pub(crate) fn screen(mtm: MainThreadMarker) -> Rect {
     let size = NSScreen::screens(mtm).objectAtIndex(0).frame().size;
-    carry_desktop::marker::Rect {
+    Rect {
         x: 0.,
         y: 0.,
         width: size.width,

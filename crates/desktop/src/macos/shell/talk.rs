@@ -16,12 +16,16 @@ use carry_agent::{
 use carry_desktop::{
     island::{Miss, View, ask, language},
     shell::Wake,
-    talk::{HOLD_MS, KEY_SETTING, Key, TalkKey, Transcript, listen},
+    talk::{
+        KEY_SETTING, Key, Shortcut, TalkKey, Transcript, form::FocusedField, listen,
+        listen_shortcut,
+    },
 };
 use objc2::MainThreadMarker;
 use objc2_foundation::{NSString, NSUserDefaults};
 use std::{
     env,
+    task::Poll,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -44,10 +48,6 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-fn woken() {
-    wake::post(Wake::Talk);
-}
-
 pub(super) fn key() -> TalkKey {
     let stored = NSUserDefaults::standardUserDefaults()
         .stringForKey(&NSString::from_str(KEY_SETTING))
@@ -56,7 +56,7 @@ pub(super) fn key() -> TalkKey {
 }
 
 fn heard_key(key: TalkKey) -> bool {
-    match talk::watch(key, woken) {
+    match talk::watch(key, super::island_woke) {
         Ok(()) => true,
         Err(error) => {
             println!("Talk: {error}");
@@ -142,21 +142,18 @@ impl Talking {
     }
 
     pub(super) fn press(&self) -> Option<Key> {
-        if !talk::pressed() {
-            return None;
+        loop {
+            match talk::poll() {
+                Poll::Pending => tick(0.01),
+                Poll::Ready(key) => return key,
+            }
         }
-        let began = Instant::now();
-        while talk::talk_down() && began.elapsed() < Duration::from_millis(HOLD_MS) {
-            tick(0.01);
-        }
-        Some(if talk::talk_down() {
-            Key::Hold
-        } else {
-            Key::Tap
-        })
     }
 
-    pub(super) fn listen(&mut self, mtm: MainThreadMarker) -> Option<String> {
+    pub(super) fn listen(
+        &mut self,
+        mtm: MainThreadMarker,
+    ) -> Option<(String, Option<FocusedField>)> {
         let began = Instant::now();
         {
             let mut front = self.front.borrow_mut();
@@ -165,10 +162,14 @@ impl Talking {
         }
         wake::mark("talk · listening");
         let front = self.front.clone();
-        let heard = listen(&mut self.speech, || {
+        let heard = listen_shortcut(&mut self.speech, || {
             tick(0.02);
             front.borrow().panel.pulse();
-            talk::talk_down() && began.elapsed() < LONGEST
+            if began.elapsed() < LONGEST {
+                talk::shortcut()
+            } else {
+                Shortcut::Idle
+            }
         });
         wake::mark(format_args!(
             "talk · released after {:.0} ms",
@@ -176,7 +177,11 @@ impl Talking {
         ));
         let mut front = self.front.borrow_mut();
         let text = match heard {
-            Ok(Transcript::Heard(text)) => {
+            Ok(None) => {
+                front.island.dismissed();
+                None
+            }
+            Ok(Some(Transcript::Heard(text))) => {
                 wake::mark("talk · transcribed");
                 println!("Heard: {text}");
                 front.island.partial(&text);
@@ -185,7 +190,7 @@ impl Talking {
                 front.island.heard(&text);
                 Some(text)
             }
-            Ok(Transcript::Silence) => {
+            Ok(Some(Transcript::Silence)) => {
                 println!("Talk: nothing heard");
                 front.island.miss(Miss::Silence, now_ms());
                 None
@@ -207,7 +212,7 @@ impl Talking {
         if text.is_some() {
             self.heard = Some(Instant::now());
         }
-        text
+        text.map(|text| (text, self.speech.take_field()))
     }
 
     pub(super) fn request(
@@ -225,6 +230,16 @@ impl Talking {
         } else {
             println!("Carry stays quiet");
             self.miss(Miss::Unknown(text.trim().to_owned()), mtm);
+        }
+        asked
+    }
+
+    pub(super) fn question(&mut self, coordinator: &mut Coordinator, text: &str) -> bool {
+        println!("Talk: question without a selection");
+        let asked = coordinator.question(text, &self.session, now_ms());
+        if asked {
+            self.heard.get_or_insert_with(Instant::now);
+            wake::post(Wake::Talk);
         }
         asked
     }

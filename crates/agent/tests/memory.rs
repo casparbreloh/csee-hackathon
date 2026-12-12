@@ -760,7 +760,7 @@ fn completion(answer: Value) -> Value {
 }
 
 #[tokio::test]
-async fn memory_values_reach_neither_langfuse_nor_the_model() {
+async fn memory_values_never_reach_langfuse_and_reach_the_opt_in_model_only_as_context() {
     let (dir, path) = path();
     let mut memory = Memory::open(&path).unwrap();
     memory
@@ -819,16 +819,13 @@ async fn memory_values_reach_neither_langfuse_nor_the_model() {
         Some(&cells("Category", "New vendor", "Vendor review"))
     );
     let prompt = String::from_utf8(http.requests()[0].body.to_vec()).unwrap();
-    for value in [
-        "Moth & Wick",
-        "Renewal",
-        "Purchasing",
-        "L-500",
-        "L-504",
-        "New vendor\"",
-    ] {
+    for value in ["Moth & Wick", "L-500", "New vendor\""] {
         assert!(!prompt.contains(value), "{value} reached the model");
     }
+    assert!(
+        prompt.contains("Category Renewal → Queue Purchasing"),
+        "the opt-in model sees remembered rules as context"
+    );
     let (_, trace) = coordinator.confirm(offered, 2_100);
     let exported = shared::langfuse_body(&trace).await;
     for secret in ["new vendors", "New vendor", "Vendor review", "Category"] {

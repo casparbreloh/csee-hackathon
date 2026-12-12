@@ -1,11 +1,10 @@
 use super::{
     super::{
         Result, Settled, demonstrations,
-        draw::Surface,
         island::Shared,
         keyframes::WindowShots,
         numbers::Numbers,
-        offer::{Kind, adapter, bundle, retained, shown as ghosts, staged},
+        offer::{Kind, adapter, bundle, for_field, retained, shown as ghosts},
         text::Accessibility,
         ui::{self, Area, Offer, Pick},
     },
@@ -18,16 +17,17 @@ use carry_agent::{
     Change, OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
     memory::Memory,
-    request::{Focus, Said, parse},
+    request::{Focus, Said, asks, parse},
     table::Sheet,
     text::{Form, Slot},
 };
 use carry_desktop::{
     island::{Asked, Miss, answer, clarify, forgotten, recalls, remembered, remembers},
     locate::Locator,
+    marker::last_marker,
     preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, progress},
-    talk::Key,
+    talk::{Key, form::FocusedField},
 };
 use carry_observation::{
     changes::{ChangeConfig, ChangeEvent, Edit, Presence},
@@ -198,6 +198,7 @@ pub(super) struct Live {
     front: Shared,
     asking: bool,
     question: Option<(String, Focus)>,
+    voice_field: Option<FocusedField>,
     forgetting: bool,
     recorder: Option<Recorder<WindowShots>>,
     operating: Option<String>,
@@ -281,6 +282,7 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         front,
         asking: false,
         question: None,
+        voice_field: None,
         forgetting: false,
         recorder,
         operating: None,
@@ -402,62 +404,35 @@ impl Live {
         }))
     }
 
-    fn placed(&mut self, candidate: &Staged) -> Option<Placement<Box<dyn Kind>, Area>> {
+    fn placed(
+        &mut self,
+        candidate: &Staged,
+        field: Option<&FocusedField>,
+    ) -> Option<Placement<Box<dyn Kind>, Area>> {
         wake::timed("locate", || {
-            Placement::live(
+            let mut verified = field.is_none();
+            let placement = Placement::live(
                 candidate.changes(),
                 candidate.explicit(),
                 bundle,
-                adapter,
-                |target, change| target.locate(change),
+                |change| match field {
+                    Some(field) => for_field(change, field),
+                    None => adapter(change),
+                },
+                |target, change| {
+                    let areas = target.locate(change)?;
+                    verified = true;
+                    Ok(areas)
+                },
                 &mut self.desk.locator,
                 &mut self.desk.board,
-            )
+            )?;
+            verified.then_some(placement)
         })
     }
 }
 
 impl Live {
-    fn drawn_focus(&mut self, mtm: MainThreadMarker) -> Option<Option<Focus>> {
-        let mut front = self.front.borrow_mut();
-        let overlay = front.overlay.as_ref()?;
-        let drawing = overlay.drawing();
-        if drawing.marks().is_empty() {
-            return None;
-        }
-        let focus = match overlay.surface()? {
-            Surface::Table {
-                app,
-                table,
-                columns,
-            } => drawing.table(app, table, columns),
-            Surface::Form { app, labels } => drawing.form(app, labels),
-            Surface::Files { app } => {
-                println!(
-                    "Draw: {} files marked in {app}; files are not a request focus yet",
-                    drawing.files().len()
-                );
-                None
-            }
-        };
-        println!("Draw: {} marked → focus", drawing.marks().len());
-        front.draw(false, mtm);
-        Some(focus)
-    }
-
-    fn focus(&mut self, mtm: MainThreadMarker) -> Option<Focus> {
-        if let Some(drawn) = self.drawn_focus(mtm) {
-            return drawn;
-        }
-        match wake::timed("talk · focus", talk_focus) {
-            Ok(focus) => focus,
-            Err(error) => {
-                println!("Talk: {error}");
-                None
-            }
-        }
-    }
-
     fn hand_over(&mut self, goal: String, mtm: MainThreadMarker) {
         println!("Talk: operate · {} characters", goal.chars().count());
         self.operating = Some(goal);
@@ -497,7 +472,7 @@ impl Live {
         }
     }
 
-    fn submit(&mut self, text: &str, mtm: MainThreadMarker) {
+    fn submit(&mut self, text: &str, initial: Option<FocusedField>, mtm: MainThreadMarker) {
         self.question = None;
         self.forgetting = false;
         if let Said::Operate { goal } = parse(text) {
@@ -508,15 +483,26 @@ impl Live {
             self.list(mtm);
             return;
         }
-        let Some(focus) = self.focus(mtm) else {
-            if let Said::Reply { text: reply } = parse(text) {
+        let said = parse(text);
+        let refers_to_focus = said.refers_to_focus();
+        let field = initial.filter(|_| refers_to_focus);
+        let Some(focus) = talk_focus(field.as_ref()) else {
+            if let Said::Reply { text: reply } = said {
                 self.talk.quiet_reply(Some(reply), mtm);
+                return;
+            }
+            if asks(text) {
+                self.asking |= self.talk.question(&mut self.coordinator, text);
                 return;
             }
             println!("Talk: nothing is selected");
             self.talk.miss(Miss::Unselected, mtm);
             return;
         };
+        if refers_to_focus && matches!(focus, Focus::Form { field: None, .. }) {
+            self.talk.miss(Miss::Unknown(text.to_owned()), mtm);
+            return;
+        }
         let grid = match &focus {
             Focus::Table {
                 app,
@@ -530,7 +516,10 @@ impl Live {
         };
         match clarify(focus, text, grid.as_deref()) {
             Asked::Ready(focus) => {
-                self.asking |= self.talk.request(&mut self.coordinator, text, focus, mtm);
+                if self.talk.request(&mut self.coordinator, text, focus, mtm) {
+                    self.voice_field = field;
+                    self.asking = true;
+                }
             }
             Asked::Question {
                 question,
@@ -644,7 +633,7 @@ impl Live {
         };
         println!("{}", receipt.title);
         self.ended(true, Some(&receipt), mtm);
-        shown.settle(receipt.verified, mtm);
+        shown.settle(receipt.verified, ui::AfterTab::Stay, mtm);
         if let Err(error) = trace.export_if_configured().await {
             eprintln!("{error}");
         }
@@ -655,24 +644,26 @@ impl Live {
     }
 }
 
-fn talk_focus() -> Result<Option<Focus>> {
-    super::super::talk::focus()
-}
-
-fn drawn(changes: &[Change], placed: &[Vec<Option<Area>>], mtm: MainThreadMarker) -> Offer {
-    if placed.len() == 1 {
-        return staged(&changes[0], &placed[0], mtm);
-    }
-    let mut shown = Vec::new();
-    let mut stops = Vec::new();
-    for (change, areas) in changes.iter().zip(placed) {
-        let (more, at) = ghosts(change, areas, mtm);
-        shown.extend(more);
-        if stops.is_empty() {
-            stops.extend(at);
+fn talk_focus(field: Option<&FocusedField>) -> Option<Focus> {
+    match wake::timed("talk · focus", || super::super::talk::focus(field)) {
+        Ok(focus) => focus,
+        Err(error) => {
+            println!("Talk: {error}");
+            None
         }
     }
-    Offer::new(shown, stops, mtm).unwrap_or_else(|| ui::anchored(mtm))
+}
+
+fn drawn(changes: &[Change], placed: &[Vec<Option<Area>>], mtm: MainThreadMarker) -> Option<Offer> {
+    if changes.len() != placed.len() {
+        return None;
+    }
+    let mut shown = Vec::new();
+    for (change, areas) in changes.iter().zip(placed) {
+        shown.extend(ghosts(change, areas, mtm)?.0);
+    }
+    let active = last_marker(placed.iter().flatten().flatten().copied())?;
+    Offer::new(shown, active, mtm)
 }
 
 impl Watch for Live {
@@ -764,8 +755,8 @@ impl Watch for Live {
                 front.show(mtm);
             }
             Some(Key::Hold) => {
-                if let Some(text) = self.talk.listen(mtm) {
-                    self.submit(&text, mtm);
+                if let Some((text, field)) = self.talk.listen(mtm) {
+                    self.submit(&text, field, mtm);
                 }
             }
         }
@@ -775,7 +766,7 @@ impl Watch for Live {
     fn ask(&mut self, text: &str) {
         if let Some(mtm) = MainThreadMarker::new() {
             println!("Chat: {} characters", text.chars().count());
-            self.submit(text, mtm);
+            self.submit(text, None, mtm);
         }
     }
 
@@ -816,7 +807,10 @@ impl Watch for Live {
         };
         println!("Chose: {option}");
         let focus = Asked::choose(focus, option);
-        self.asking |= self.talk.request(&mut self.coordinator, &text, focus, mtm);
+        if self.talk.request(&mut self.coordinator, &text, focus, mtm) {
+            self.voice_field = None;
+            self.asking = true;
+        }
     }
 
     fn cancel(&mut self) {
@@ -851,12 +845,17 @@ impl Watch for Live {
         }
         let mut released = None;
         let explicit = candidate.explicit();
+        let field = if explicit {
+            self.voice_field.take()
+        } else {
+            None
+        };
         let (offered, targets, shown, summary, pick) = 'offer: loop {
             let Some(Placement {
                 app,
                 targets,
                 areas,
-            }) = self.placed(&candidate)
+            }) = self.placed(&candidate, field.as_ref())
             else {
                 candidate.unavailable();
                 println!("Carry stays quiet");
@@ -874,7 +873,14 @@ impl Watch for Live {
                 return Ok(None);
             };
             let first = offered.changes()[0].clone();
-            let mut shown = drawn(offered.changes(), &areas, mtm);
+            let Some(mut shown) = drawn(offered.changes(), &areas, mtm) else {
+                self.ended(explicit, None, mtm);
+                let trace = self.coordinator.end(offered, OfferExit::ContextChanged);
+                if let Err(error) = trace.export_if_configured().await {
+                    eprintln!("{error}");
+                }
+                return Ok(None);
+            };
             offered.presentation(Presentation::Shown);
             shown.talking();
             for row in items(offered.changes(), |_| true).unwrap_or_default() {
@@ -916,7 +922,9 @@ impl Watch for Live {
                     continue;
                 };
                 let Some(Some(next)) = self.settled().await else {
-                    self.coordinator.reply();
+                    if let Some(reply) = self.coordinator.reply() {
+                        self.talk.quiet_reply(Some(reply), mtm);
+                    }
                     println!("Carry stays quiet");
                     shown.ready(mtm);
                     continue;
@@ -971,7 +979,7 @@ impl Watch for Live {
                 }
                 self.saved();
                 self.ended(explicit, Some(&receipt), mtm);
-                shown.settle(receipt.verified, mtm);
+                shown.settle(receipt.verified, ui::AfterTab::Follow, mtm);
                 (
                     Some(Settled {
                         offer: summary,

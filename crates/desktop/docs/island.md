@@ -12,8 +12,6 @@ The island is Carry's one pop-up. Carry lives inside the hardware notch: a pure 
 | **Hold right ⌥** | Talk, as in [Talk to Carry](talk.md). The island shows the waveform and the transcript. |
 | **Carry remembers** (menu) | Lists every rule in [memory](../../agent/README.md#memory) in plain words. ✕ forgets one, **Forget all** forgets every rule. |
 
-Draw mode is hidden for now. It comes back with `defaults write carry-desktop CarryDraw -bool true`, which adds **Draw mode** to the menu and `✎ draw` to the chat (see [Draw](#draw)).
-
 The key is the `TalkKey` setting. `carry_desktop::talk::Press` decides tap or hold; `Island::enter(Entry::Tap | Menu | Click)` maps the ways in.
 
 If the key watcher can't hear the key (no Input Monitoring), live mode keeps running. The chat hint and the menu then read `Allow Input Monitoring to use right ⌥`, and both open `Privacy_ListenEvent`. Carry retries the watcher every 2 s and switches the hint back once it hears the key. The Permissions window lists **Input Monitoring · talk key** and the **Talk key** itself.
@@ -51,7 +49,7 @@ Pure black `#000`, text `#F2F2F4`, secondary `#9A9CA4` and `#B9BBC2`, inner pill
 | background job | `VM` | progress ring and `4/12` | — | the job finishes |
 | operator running | `Step 4` or `VM` at startup | progress ring and count, or `…` without a total | `Press Save` with a **Stop** pill | Clicking Stop stops the job. A verified result opens an answer for approval. |
 | operator waiting | cursor glyph | — | `Waiting for you: Send?` with **Approve** and **Stop** pills | Only a click on Approve continues and a click on Stop stops. While a job works or waits Carry listens to no global key, so Tab, Shift+Tab, a held Tab and Esc typed in another app reach that app and never answer the gate ([scenarios](../tests/job_keys.rs)). A Stop in the same batch takes priority. |
-| chat | cursor glyph | — | 460 × 300: the last turns (your bubbles right, Carry left), `clear`, `✎ draw` with `CarryDraw`, and `Ask Carry…  hold ⌥ to talk` | Enter sends and returns focus to the app; Esc or a tap closes |
+| chat | cursor glyph | — | 460 × 300: the last turns (your bubbles right, Carry left), `clear`, and `Ask Carry…  hold ⌥ to talk` | Enter sends and returns focus to the app; Esc or a tap closes |
 
 There is no `Carry · watching` label anymore. The log still names every state (`Island: watching`, `Island: hover`, `Island: answer · …`), and clickable parts log `Island button: <what> x y w h` for the live checks.
 
@@ -93,31 +91,13 @@ The history lives in process memory only. It is never written to disk, logged or
 
 Enter sends the text as a `Request` through `carry_desktop::island::ask`, with the same focus as speech. The rest of the path is shared: the grammar runs first, the model only with `CARRY_TALK_MODEL=1`, and Langfuse gets no text.
 
-Before the request, `island::clarify` checks a table focus that names no column, for example several columns selected or whole rows drawn. A column named in the request wins. Otherwise, if the value already appears in exactly one column, that column is used. If not, the island asks `Which column gets <value>?` with the candidate columns. `Asked::choose` continues the same request. Clarification questions from the demo paths (`Decision::Ask`, `--preview`) go to the island as well. They don't print as numbered lists anymore.
-
-## Draw
-
-Draw mode is off unless the `CarryDraw` default is set. `carry_desktop::draw::enabled` reads it. The overlay and its element reads stay in the code so the mode can return without a rewrite.
-
-Draw mode puts a transparent panel over the main screen. It catches the mouse and draws strokes in the cursor colour. Marked elements get a light tint. On entering draw mode, Carry reads the front app once:
-
-| App | Elements | Source |
-| --- | --- | --- |
-| Numbers | Cells, as row key · column | The front table's survey and `locate::layout`, the same geometry as ghost placement |
-| Finder | Rows, as file names | Accessibility rows and their name text |
-| Other apps | Fields, as labels | Accessibility text fields, as for forms |
-
-`carry_desktop::draw` maps each finished stroke to elements, covered by [`tests/draw.rs`](../tests/draw.rs). A closed stroke (the ends within 30 pt or 35% of its size) marks every element whose centre lies inside it. An open stroke marks what it crosses, and a dot marks what is under it. Strokes add up without duplicates.
-
-The next request, spoken or typed, uses the marks as its `Focus` and leaves draw mode. With files, select them in Finder instead: the Finder selection is a `Focus::Files` (see [Talk to Carry](talk.md#intent-and-the-coordinator)). Marked cells become `Focus::Table` with their row keys, and with the column when every mark shares one. A marked field becomes `Focus::Form` with that field. "Set these to Vendor review" with three Queue cells circled is the same request as three cells selected ([`tests/ask.rs`](../tests/ask.rs)). Marked files have no request focus. Strokes and names stay in the process. The log prints element names and geometry only while drawing.
+Before the request, `island::clarify` checks a table focus that names no column, for example a selection spanning multiple columns or entire rows. A column named in the request wins. Otherwise, if the value already appears in exactly one column, that column is used. If not, the island asks `Which column gets <value>?` with the candidate columns. `Asked::choose` continues the same request. Clarification questions from the demo paths (`Decision::Ask`, `--preview`) go to the island as well. They don't print as numbered lists anymore.
 
 ## Code
 
 - [`src/island.rs`](../src/island.rs): states, the history, misses and hints, answer lines, clarification, the remember and forget wording, and the request builder.
 - [`src/notch.rs`](../src/notch.rs): the cutout, faces (what each ear and the area below show) and the layout.
-- [`src/draw.rs`](../src/draw.rs): strokes, hit-testing, and marks → `Focus`.
-- [`src/macos/island/`](../src/macos/island/mod.rs): the panel (it can become key only while the chat is open), the painted notch view, the offscreen preview, the shared `Front`, and a key tap for questions, drawing and active operator jobs. It takes Esc, 1–9 for choices and Tab at the operator gate.
-- [`src/macos/draw/`](../src/macos/draw/mod.rs): the overlay and the per-app element read.
+- [`src/macos/island/`](../src/macos/island/mod.rs): the panel (it can become key only while the chat is open), the painted notch view, the offscreen preview, the shared `Front`, and a key tap that exists only during a question and takes 1–9 and Esc. Operator jobs take no keys: their Approve and Stop pills are clicked.
 - [`src/macos/shell/live.rs`](../src/macos/shell/live.rs): `submit` (focus → clarify → `Coordinator::request`), and the answer and done updates.
 
 The live checks are [`e2e/island.sh`](../../../e2e/island.sh), [`e2e/chat.sh`](../../../e2e/chat.sh) and, for remember and forget, [`e2e/memory.sh`](../../../e2e/memory.sh). The scenarios are in [`tests/island.rs`](../tests/island.rs), [`tests/notch.rs`](../tests/notch.rs), [`tests/chat.rs`](../tests/chat.rs) and [`tests/memory.rs`](../tests/memory.rs).
