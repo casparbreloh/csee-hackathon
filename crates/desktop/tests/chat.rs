@@ -236,3 +236,18 @@ fn a_tap_after_a_reply_or_miss_opens_the_chat_to_answer_it() {
     assert!(!island.chatting());
     assert_eq!(island.view(), &View::Compact);
 }
+
+#[test]
+fn an_open_chat_is_not_collapsed_under_the_typing() {
+    let mut island = Island::new(true);
+    island.send("hello");
+    island.reply("Yes, I hear you.", 0);
+    island.enter(Entry::Click);
+    assert!(
+        !island.tick(SAID_MS * 2),
+        "the chat stays as it is while open"
+    );
+    assert!(island.chatting());
+    island.escape();
+    assert_eq!(island.view(), &View::Compact);
+}

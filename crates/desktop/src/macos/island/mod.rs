@@ -828,6 +828,7 @@ impl Panel {
     }
 
     fn refocus(&self) {
+        self.panel.makeKeyWindow();
         let field: &NSResponder = &self.field;
         self.panel.makeFirstResponder(Some(field));
         if let Some(editor) = self.field.currentEditor() {

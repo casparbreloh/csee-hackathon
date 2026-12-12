@@ -439,6 +439,9 @@ impl Island {
     }
 
     pub fn tick(&mut self, now_ms: u64) -> bool {
+        if self.chat {
+            return false;
+        }
         let lasts = match self.view {
             View::Done { .. } => DONE_MS,
             View::Missed(_) | View::Replied(_) => SAID_MS,
