@@ -4,7 +4,7 @@ use super::{
         draw::Surface,
         island::Shared,
         numbers::Numbers,
-        offer::{adapter, bundle, locate, shown as ghosts, staged},
+        offer::{Kind, adapter, bundle, retained, shown as ghosts, staged},
         text::Accessibility,
         ui::{self, Area, Offer, Pick},
     },
@@ -13,7 +13,7 @@ use super::{
     wake,
 };
 use carry_agent::{
-    Adapter, Change, OfferExit, Receipt, Target,
+    Change, OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
     memory::Memory,
     request::Focus,
@@ -23,7 +23,7 @@ use carry_agent::{
 use carry_desktop::{
     island::{Asked, View, answer, clarify, forgotten, recalls, remembered, remembers},
     locate::Locator,
-    preview::{CHANGED, UNREAD, items},
+    preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, progress},
     talk::Key,
 };
@@ -51,40 +51,6 @@ struct Native {
 
 fn read<T>(stage: &str, kind: &str, app: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
     wake::timed(format_args!("{stage} read {kind} · {app}"), work)
-}
-
-impl Native {
-    fn rows(&mut self, changes: &[Change]) -> Option<Vec<Vec<Option<Area>>>> {
-        self.locator
-            .locate_all(&mut self.board, changes)
-            .into_iter()
-            .map(|placed| {
-                Some(
-                    placed
-                        .ok()?
-                        .into_iter()
-                        .map(|rect| rect.map(Area::from))
-                        .collect(),
-                )
-            })
-            .collect()
-    }
-
-    fn locate(&mut self, change: &Change) -> Option<Vec<Option<Area>>> {
-        match &change.target {
-            Target::Cells { .. } if change.app.eq_ignore_ascii_case("Numbers") => {
-                let placed = self.locator.locate(&mut self.board, change).ok()?;
-                Some(
-                    placed
-                        .into_iter()
-                        .map(|rect| rect.map(Area::from))
-                        .collect(),
-                )
-            }
-            Target::Cells { .. } => None,
-            _ => Some(locate(change).unwrap_or_default()),
-        }
-    }
 }
 
 impl Desk for Native {
@@ -331,19 +297,18 @@ impl Live {
         }))
     }
 
-    fn placed(&mut self, candidate: &Staged) -> Option<Vec<Vec<Option<Area>>>> {
-        let changes = candidate.changes();
-        let rows = candidate.explicit()
-            && changes.len() > 1
-            && changes.iter().all(|change| {
-                matches!(change.target, Target::Cells { .. })
-                    && change.app.eq_ignore_ascii_case("Numbers")
-            });
-        if rows {
-            return wake::timed("locate rows", || self.desk.rows(changes));
-        }
-        let first = &changes[0];
-        Some(vec![wake::timed("locate", || self.desk.locate(first))?])
+    fn placed(&mut self, candidate: &Staged) -> Option<Placement<Box<dyn Kind>, Area>> {
+        wake::timed("locate", || {
+            Placement::live(
+                candidate.changes(),
+                candidate.explicit(),
+                bundle,
+                adapter,
+                |target, change| target.locate(change),
+                &mut self.desk.locator,
+                &mut self.desk.board,
+            )
+        })
     }
 }
 
@@ -738,13 +703,13 @@ impl Watch for Live {
         }
         let mut released = None;
         let explicit = candidate.explicit();
-        let (offered, shown, summary, pick) = 'offer: loop {
-            let Some(app) = bundle(&candidate.changes()[0].app) else {
-                println!("Carry stays quiet");
-                self.quiet(mtm);
-                return Ok(None);
-            };
-            let Some(placed) = self.placed(&candidate) else {
+        let (offered, targets, shown, summary, pick) = 'offer: loop {
+            let Some(Placement {
+                app,
+                targets,
+                areas,
+            }) = self.placed(&candidate)
+            else {
                 println!("Carry stays quiet");
                 self.quiet(mtm);
                 return Ok(None);
@@ -760,7 +725,7 @@ impl Watch for Live {
                 return Ok(None);
             };
             let first = offered.changes()[0].clone();
-            let mut shown = drawn(offered.changes(), &placed, mtm);
+            let mut shown = drawn(offered.changes(), &areas, mtm);
             shown.talking();
             for row in items(offered.changes(), |_| true).unwrap_or_default() {
                 println!("Offer · {row}");
@@ -782,7 +747,7 @@ impl Watch for Live {
                     })
                 })?;
                 if pick != Pick::Talk {
-                    break 'offer (offered, shown, summary, pick);
+                    break 'offer (offered, targets, shown, summary, pick);
                 }
                 let Some(at) = self
                     .talk
@@ -811,15 +776,12 @@ impl Watch for Live {
             Pick::Primary => {
                 self.drain();
                 self.desk.stage = "tab";
-                let built = |change: &Change| {
-                    adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
-                };
                 let known = self.coordinator.memory().rules().to_vec();
                 let (result, trace) = self.coordinator.accept(
                     offered,
                     &mut self.desk,
                     |coordinator| sync(&self.source, &mut self.deferred, coordinator),
-                    built,
+                    retained(targets),
                 );
                 let receipt = match result {
                     Ok(done) => {
