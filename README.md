@@ -11,6 +11,8 @@ Carry notices repeated work and offers the next change where you are working. Ta
 
 [Vision and architecture](VISION.md) · [Contributor guide](AGENTS.md) · [Live observation inspector](crates/observation/docs/inspector.md)
 
+Each Rust package lives under [crates/](crates/) with its own source and integration tests. [Carry](crates/carry/) runs the portable inline app and its evaluator. The [desktop shell](crates/desktop/) combines [observation and workflow matching](crates/observation/), [agent decisions and execution](crates/agent/) and [model access](crates/model/). Both apps have their own approval loop.
+
 ## Inline suggestions
 
 In a dedicated Agent Browser session, open a trusted test form over HTTPS or localhost. Each record needs a stable identifier, context and labelled text fields. Use a named session. Carry attaches to that session and pins its first usable origin. You can also target a desktop app by name.
@@ -22,9 +24,9 @@ cargo run --locked -p carry -- --app 'Print Desk' --item Ticket --match Kind --t
 
 Choose one command and substitute your own session, app and labels. Run one watcher per app so two listeners cannot compete for Tab. For browser discovery, omit both labels if just one context value contains digits. Enter the same kind of change on two different records, then focus a matching empty field. The browser shows the proposed values together. Tab advances the marker. The final Tab applies the preview and reads it back. Escape or typing cancels. A failed readback stops the remaining writes. Earlier writes may remain.
 
-The [agent](src/agent/) learns settled [activity](src/agent/activity.rs) and binds each [review](src/agent/review.rs) to its original target. [Agent Browser](src/adapters/browser/) handles pages. [Agent Desktop](src/adapters/desktop.rs) reads native controls and [Rune](src/bin/carry/overlay.rs) draws one field hint at a time. On macOS grant Accessibility and keyboard access. Windows and Linux support clicking the marker where placement is available. Native runs have been verified on macOS only.
+The [inline agent](crates/carry/src/agent/) learns settled [activity](crates/carry/src/agent/activity.rs) and binds each [review](crates/carry/src/agent/review.rs) to its original target. [Agent Browser](crates/carry/src/adapters/browser/) handles pages. [Agent Desktop](crates/carry/src/adapters/desktop.rs) reads native controls and [Rune](crates/carry/src/bin/carry/overlay.rs) draws one field hint at a time. On macOS grant Accessibility and keyboard access. Windows and Linux support clicking the marker where placement is available. Native runs have been verified on macOS only.
 
-[Memory](src/memory.rs) lasts for the session. `--memory PATH` persists labels and values in local plaintext. Use a private directory. Stop the watcher and run `cargo run --locked -p carry -- --memory PATH --forget` to clear it.
+[Memory](crates/carry/src/memory.rs) lasts for the session. `--memory PATH` persists labels and values in local plaintext. Use a private directory. Stop the watcher and run `cargo run --locked -p carry -- --memory PATH --forget` to clear it.
 
 For optional local inference add `--infer Issue` to an explicit `--item` command. Set `CARRY_MODEL_URL` to a loopback Responses API root such as `http://127.0.0.1:8080/v1`. Scope `CARRY_MODEL` to the inline command because the shell also reads that variable for its own provider. Only the named descriptions enter inference. They may contain sensitive text. The model selects a learned group or abstains. It can still interrupt on unfamiliar work. The workflow shell and operator use the connection settings below.
 

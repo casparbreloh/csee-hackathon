@@ -1,5 +1,13 @@
+use super::Turn;
 use crate::{Agent, Change, Cue, Decision, Observation, Surface};
-use std::{collections::VecDeque, io};
+use std::{
+    collections::VecDeque,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use tokio::time::{Duration, Instant};
 
 struct Sample {
@@ -19,7 +27,13 @@ pub(crate) struct Watch {
 struct Work {
     first: Observation,
     edits: Vec<Change>,
-    dispatched: bool,
+    dispatched: Arc<AtomicBool>,
+}
+
+impl Work {
+    fn dispatched(&self) -> bool {
+        self.dispatched.load(Ordering::Relaxed)
+    }
 }
 
 impl Observation {
@@ -44,6 +58,15 @@ impl Observation {
 }
 
 impl Watch {
+    pub(super) fn turn(&self, before: &Observation) -> Turn {
+        let dispatched = self
+            .work
+            .iter()
+            .find(|work| work.first.same_work(before))
+            .map(|work| Arc::clone(&work.dispatched));
+        Turn { dispatched }
+    }
+
     fn in_scope(&self, view: &Observation) -> Option<usize> {
         self.work.iter().position(|w| w.first.scope == view.scope)
     }
@@ -77,23 +100,12 @@ impl Agent {
     ) -> io::Result<Option<Decision<&'a mut S>>> {
         let start = Instant::now();
         let watch = &mut self.watch;
-        if self
-            .active
-            .dispatched
-            .load(std::sync::atomic::Ordering::Relaxed)
-            && let Some(last) = watch.work.back_mut()
-        {
-            last.dispatched = true;
-        }
         let now = match surface.read() {
             Ok(view) if view.valid() && !view.facts.is_empty() => view,
             result => {
-                self.active = Default::default();
+                self.active = None;
                 watch.pending = None;
                 watch.settled = None;
-                watch
-                    .work
-                    .retain(|work| !work.dispatched && !work.edits.is_empty());
                 return result.map(|_| None);
             }
         };
@@ -105,7 +117,7 @@ impl Agent {
         }
         let index = watch.in_scope(&now);
         if !watch.pending.as_ref().is_some_and(same) {
-            self.active = Default::default();
+            self.active = None;
             if let Some(work) = index.map(|i| &mut watch.work[i]) {
                 let first = &work.first;
                 if first.same_work(&now)
@@ -114,7 +126,7 @@ impl Agent {
                 {
                     work.edits.clear();
                 }
-                if !work.dispatched
+                if !work.dispatched()
                     && let Some(commit) = surface.committed().filter(|o| first.same_work(o))
                     && (!now.same_work(first) || *commit == now)
                 {
@@ -145,7 +157,7 @@ impl Agent {
             let first = &work.first;
             if first.same_work(&now) && first != &now {
                 let changes = first.edits(&now);
-                if !work.dispatched
+                if !work.dispatched()
                     && first.permits(&changes)
                     && changes.iter().all(|edit| surface.demonstrated(&edit.field))
                 {
@@ -154,7 +166,7 @@ impl Agent {
                 watch.work.push_back(work);
                 return Ok(None);
             }
-            if !work.edits.is_empty() && first.item != now.item && !work.dispatched {
+            if !work.edits.is_empty() && first.item != now.item && !work.dispatched() {
                 self.memory
                     .remember(&first.scope, &first.item, &first.facts, &work.edits)?;
                 self.recent
@@ -167,7 +179,7 @@ impl Agent {
         watch.work.push_back(Work {
             first: now.clone(),
             edits: vec![],
-            dispatched: false,
+            dispatched: Arc::default(),
         });
         Ok(Some(self.decide(surface, Cue::Focus, Ok(now), start).await))
     }

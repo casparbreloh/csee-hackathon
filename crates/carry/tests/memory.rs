@@ -35,6 +35,7 @@ fn current() -> Form {
         },
         focus: "tray".into(),
         manual: false,
+        committed: None,
     }
 }
 

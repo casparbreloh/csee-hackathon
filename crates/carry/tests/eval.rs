@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::process::{Command, Output};
 
-const CASES: &str = include_str!("../evals/focus.jsonl");
+const CASES: &str = include_str!("../../../evals/focus.jsonl");
 
 fn run(input: &str, args: &[&str]) -> Output {
     invoke(input, args, &[("LANGFUSE_BASE_URL", "private-setting")])
