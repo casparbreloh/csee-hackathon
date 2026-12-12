@@ -1,10 +1,12 @@
 use crate::{
-    Change, Executed, Matcher, OfferExit, Prepared, Routine, RoutineOffer, Trace,
-    learn::{self, Landing, Learned, ObservedEdit},
+    Applied, Change, Executed, Matcher, OfferExit, Outcome, Prepared, Routine, RoutineOffer,
+    Target, Trace,
+    learn::{self, ItemKey, Landing, Learned, ObservedEdit, Place},
     text::Slot,
     text::same_label,
 };
 use carry_observation::{
+    changes::{ChangeEvent, Presence, Spot},
     event_workflow::{SignalValue, Workflow},
     live_source::{Trigger, WatchConfig},
     request_profiles::RequestProfiles,
@@ -21,6 +23,8 @@ use std::{
 
 const REMEMBERED: usize = 256;
 const LEARNED: &str = "learned";
+const LANDING_MS: u64 = 30_000;
+const ECHO_MS: u64 = 60_000;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -376,6 +380,24 @@ struct Identity {
     session: String,
 }
 
+impl Identity {
+    fn at(presence: &Presence) -> Option<Self> {
+        let item = match &presence.at {
+            Spot::Row { row_key, .. } => row_key.clone(),
+            Spot::Field { .. } => presence
+                .window
+                .as_ref()
+                .filter(|w| !w.trim().is_empty())?
+                .clone(),
+            Spot::File { name, .. } => learn::stem(name)?,
+        };
+        Some(Self {
+            item,
+            session: presence.session_id.clone(),
+        })
+    }
+}
+
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct Key {
     item: String,
@@ -486,6 +508,138 @@ impl Offered {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Noticed {
+    Recorded,
+    Own,
+    Rejected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Mark {
+    Cell {
+        table: String,
+        row: String,
+        column: String,
+        before: Option<String>,
+        after: String,
+    },
+    Field {
+        label: String,
+        before: Option<String>,
+        after: String,
+    },
+    File {
+        name: String,
+        from: String,
+        to: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct Echo {
+    app: String,
+    mark: Mark,
+    from_ms: u64,
+}
+
+fn same_before(mark: &Option<String>, seen: &Option<String>) -> bool {
+    mark.as_ref()
+        .is_none_or(|before| before.as_str() == seen.as_deref().unwrap_or_default())
+}
+
+impl Echo {
+    fn of(change: &Change, at_ms: u64) -> Vec<Self> {
+        let marks: Vec<Mark> = match &change.target {
+            Target::Cells { table, row, values } => values
+                .iter()
+                .map(|cell| Mark::Cell {
+                    table: table.clone(),
+                    row: row.clone(),
+                    column: cell.column.clone(),
+                    before: cell.before.clone(),
+                    after: cell.value.clone(),
+                })
+                .collect(),
+            Target::Text { fields } => fields
+                .iter()
+                .map(|field| Mark::Field {
+                    label: field.label.clone(),
+                    before: field.before.clone(),
+                    after: field.value.clone(),
+                })
+                .collect(),
+            Target::File { name, from, to } => vec![Mark::File {
+                name: name.clone(),
+                from: from.clone(),
+                to: to.clone(),
+            }],
+        };
+        marks
+            .into_iter()
+            .map(|mark| Self {
+                app: change.app.clone(),
+                mark,
+                from_ms: at_ms,
+            })
+            .collect()
+    }
+
+    fn matches(&self, edit: &ObservedEdit) -> bool {
+        if edit.app != self.app
+            || edit.at_ms < self.from_ms
+            || edit.at_ms > self.from_ms.saturating_add(ECHO_MS)
+        {
+            return false;
+        }
+        match (&self.mark, &edit.target) {
+            (
+                Mark::Cell {
+                    table,
+                    row,
+                    column,
+                    before,
+                    after,
+                },
+                Target::Cells {
+                    table: seen,
+                    row: at,
+                    values,
+                },
+            ) => {
+                table == seen
+                    && row == at
+                    && values.iter().all(|cell| {
+                        cell.column == *column
+                            && cell.value == *after
+                            && same_before(before, &cell.before)
+                    })
+            }
+            (
+                Mark::Field {
+                    label,
+                    before,
+                    after,
+                },
+                Target::Text { fields },
+            ) => fields.iter().all(|field| {
+                same_label(&field.label, label)
+                    && field.value == *after
+                    && same_before(before, &field.before)
+            }),
+            (
+                Mark::File { name, from, to },
+                Target::File {
+                    name: n,
+                    from: f,
+                    to: t,
+                },
+            ) => name == n && from == f && to == t,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Coordinator {
     templates: Vec<RoutineTemplate>,
@@ -497,6 +651,8 @@ pub struct Coordinator {
     order: VecDeque<Key>,
     links: VecDeque<(String, Evidence)>,
     history: learn::History,
+    session: Option<String>,
+    echoes: Vec<Echo>,
 }
 
 pub(crate) fn revision(value: &impl Hash) -> u64 {
@@ -571,6 +727,108 @@ impl Coordinator {
 
     pub fn forget(&mut self) {
         self.history.clear();
+        self.echoes.clear();
+    }
+
+    fn session(&mut self, id: &str) {
+        if self.session.as_deref() != Some(id) {
+            if self.session.is_some() {
+                self.forget();
+            }
+            self.session = Some(id.to_owned());
+        }
+    }
+
+    pub fn notice(&mut self, change: &ChangeEvent) -> Noticed {
+        self.session(&change.session_id);
+        let Some(edit) = ObservedEdit::from_change(change) else {
+            return Noticed::Rejected;
+        };
+        if let Some(at) = self.echoes.iter().position(|echo| echo.matches(&edit)) {
+            self.echoes.remove(at);
+            return Noticed::Own;
+        }
+        if self.record(edit) {
+            Noticed::Recorded
+        } else {
+            Noticed::Rejected
+        }
+    }
+
+    pub fn arrive<D: Desk>(&mut self, presence: &Presence, desk: &mut D) -> bool {
+        self.session(&presence.session_id);
+        let app = presence.app.name.as_str();
+        let Some(identity) = Identity::at(presence) else {
+            return false;
+        };
+        self.leave(app, &identity);
+        let place = match &presence.at {
+            Spot::Row { table, .. } => Place::Table(table.clone()),
+            Spot::File { folder, .. } => Place::Folder(folder.clone()),
+            Spot::Field { .. } => {
+                if !self.history.learns(app, "text") {
+                    return false;
+                }
+                if self.keeps(&identity, presence.at_ms) {
+                    return true;
+                }
+                let Ok(slots) = desk.fields(app) else {
+                    return false;
+                };
+                Place::Form(
+                    slots
+                        .into_iter()
+                        .filter(|slot| !slot.secure)
+                        .map(|slot| slot.label)
+                        .collect(),
+                )
+            }
+        };
+        self.land(Landing {
+            app: app.to_owned(),
+            place,
+            item: ItemKey::new(identity.item),
+            session_id: presence.session_id.clone(),
+            at_ms: presence.at_ms,
+            expires_at_ms: presence.at_ms.saturating_add(LANDING_MS),
+        })
+    }
+
+    pub fn check_presence(&mut self, presence: &Presence) {
+        if let Some(identity) = Identity::at(presence) {
+            self.leave(&presence.app.name, &identity);
+        }
+    }
+
+    fn leave(&mut self, app: &str, here: &Identity) {
+        let left = |source: &Source, identity: &Identity| {
+            matches!(source, Source::Learned(_)) && source.anchor() == app && identity != here
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| left(&p.source, &p.identity))
+            || self.in_flight.upgrade().is_some_and(|context| {
+                context.generation == self.generation && left(&context.source, &context.identity)
+            })
+        {
+            self.interrupt();
+        }
+    }
+
+    fn written<E>(&mut self, done: &Executed<E>, now_ms: u64) {
+        for (change, applied) in done.changes.iter().zip(&done.applied) {
+            if matches!(
+                applied,
+                Applied::Outcome(Outcome::Verified | Outcome::Unverified)
+            ) {
+                self.echoes.extend(Echo::of(change, now_ms));
+            }
+        }
+        self.echoes
+            .retain(|echo| echo.from_ms.saturating_add(ECHO_MS) >= now_ms);
+        let excess = self.echoes.len().saturating_sub(REMEMBERED);
+        self.echoes.drain(..excess);
     }
 
     pub fn land(&mut self, landing: Landing) -> bool {
@@ -794,10 +1052,10 @@ impl Coordinator {
         context: &Context,
         desk: &mut impl Desk,
         sync: impl FnOnce(&mut Self) -> u64,
-    ) -> bool {
+    ) -> Option<u64> {
         let focused = desk.frontmost(context.source.anchor());
         let now_ms = sync(self);
-        focused && context.valid(self.generation, now_ms)
+        (focused && context.valid(self.generation, now_ms)).then_some(now_ms)
     }
 
     pub fn present(
@@ -807,9 +1065,7 @@ impl Coordinator {
         sync: impl FnOnce(&mut Self) -> u64,
     ) -> Option<Offered> {
         let Staged { key, offered } = staged;
-        if !self.current(&offered.context, desk, sync) {
-            return None;
-        }
+        self.current(&offered.context, desk, sync)?;
         self.remember(key);
         self.links.push_back((
             offered.trace_id().to_owned(),
@@ -849,13 +1105,13 @@ impl Coordinator {
             offer,
             trace,
         } = offered;
-        if !self.current(&context, desk, &mut sync) {
+        let Some(now_ms) = self.current(&context, desk, &mut sync) else {
             offer.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
-        }
+        };
         let Identity { item, session, .. } = &context.identity;
         let current = context.source.fresh(item, session, desk);
-        if !self.current(&context, desk, &mut sync) {
+        if self.current(&context, desk, &mut sync).is_none() {
             offer.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
         }
@@ -865,9 +1121,12 @@ impl Coordinator {
         };
         let result = offer
             .accept_if(&current, adapter, &mut || {
-                self.current(&context, desk, &mut sync)
+                self.current(&context, desk, &mut sync).is_some()
             })
             .ok_or(Declined::Changed);
+        if let Ok(done) = &result {
+            self.written(done, now_ms);
+        }
         (result, trace)
     }
 }
@@ -877,7 +1136,10 @@ impl Coordinator {
 struct ConfigFile {
     #[serde(default)]
     profiles: Option<PathBuf>,
+    #[serde(default)]
     workflows: Vec<Pair>,
+    #[serde(default)]
+    learn: bool,
 }
 
 #[derive(Deserialize)]
@@ -891,6 +1153,7 @@ pub struct LiveConfig {
     profiles: RequestProfiles,
     workflows: Vec<(String, Workflow)>,
     templates: Vec<RoutineTemplate>,
+    learn: bool,
 }
 
 fn invalid(message: String) -> io::Error {
@@ -906,8 +1169,10 @@ impl LiveConfig {
             Some(profiles) => RequestProfiles::load(&base.join(profiles))?,
             None => RequestProfiles::default(),
         };
-        if file.workflows.is_empty() {
-            return Err(invalid("a live config needs at least one workflow".into()));
+        if file.workflows.is_empty() && !file.learn {
+            return Err(invalid(
+                "a live config needs at least one workflow or \"learn\": true".into(),
+            ));
         }
         let mut workflows = Vec::new();
         let mut templates = Vec::new();
@@ -943,7 +1208,12 @@ impl LiveConfig {
             profiles,
             workflows,
             templates,
+            learn: file.learn,
         })
+    }
+
+    pub fn learns(&self) -> bool {
+        self.learn
     }
 
     pub fn workflow_ids(&self) -> Vec<&str> {

@@ -9,7 +9,7 @@ use super::{
 };
 use carry_agent::{
     Adapter, Change, OfferExit, Receipt, Target,
-    live::{Coordinator, Declined, Desk, LiveConfig, Staged},
+    live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
     table::Sheet,
     text::{Form, Slot},
 };
@@ -19,7 +19,10 @@ use carry_desktop::{
     preview::{CHANGED, UNREAD, items},
     shell::{Wake, progress},
 };
-use carry_observation::live_source::{LiveSource, SourceStatus};
+use carry_observation::{
+    changes::{ChangeConfig, Edit, Presence},
+    live_source::{LiveSource, SourceStatus},
+};
 use objc2::MainThreadMarker;
 use std::{
     env,
@@ -124,6 +127,7 @@ fn listed(root: PathBuf, app: &str, folder: &str) -> Result<Vec<String>> {
 
 pub(super) struct Live {
     source: LiveSource,
+    deferred: Vec<Presence>,
     coordinator: Coordinator,
     desk: Native,
     prepared: bool,
@@ -140,17 +144,25 @@ pub(super) fn open(config: &str) -> Result<Live> {
     for id in config.workflow_ids() {
         println!("Watching workflow {id}");
     }
+    let learns = config.learns();
     let (watch, coordinator) = config.into_parts();
     let root = env::var_os("CARRY_FILE_ROOT")
         .or_else(|| env::var_os("HOME"))
         .map(PathBuf::from)
         .ok_or("Set CARRY_FILE_ROOT to the folder that holds the workflow's files")?;
+    let watch = if learns {
+        println!("Learning from repeated edits");
+        watch.with_changes(ChangeConfig::new().with_file_root(&root))
+    } else {
+        watch
+    };
     let watch = watch.on_trigger(|| {
         wake::mark("trigger queued");
         wake::post(Wake::Trigger);
     });
     Ok(Live {
         source: LiveSource::capture(watch, false)?,
+        deferred: Vec::new(),
         coordinator,
         desk: Native {
             root,
@@ -162,7 +174,7 @@ pub(super) fn open(config: &str) -> Result<Live> {
     })
 }
 
-fn sync(source: &LiveSource, coordinator: &mut Coordinator) -> u64 {
+fn triggers(source: &LiveSource, coordinator: &mut Coordinator) {
     while let Some(trigger) = source.try_recv() {
         let workflow = trigger.candidate.workflow_id.clone();
         let began = Instant::now();
@@ -172,7 +184,55 @@ fn sync(source: &LiveSource, coordinator: &mut Coordinator) -> u64 {
             println!("Trigger: {workflow}");
         }
     }
+}
+
+fn sync(source: &LiveSource, deferred: &mut Vec<Presence>, coordinator: &mut Coordinator) -> u64 {
+    triggers(source, coordinator);
+    while let Some(presence) = source.try_recv_presence() {
+        coordinator.check_presence(&presence);
+        deferred.push(presence);
+    }
     now_ms()
+}
+
+fn kind(edit: &Edit) -> &'static str {
+    match edit {
+        Edit::Cell { .. } => "cells",
+        Edit::Field { .. } => "text",
+        Edit::FileMove { .. } => "file",
+    }
+}
+
+impl Live {
+    fn drain(&mut self) {
+        triggers(&self.source, &mut self.coordinator);
+        while let Some(change) = self.source.try_recv_change() {
+            let (app, kind) = (&change.app.name, kind(&change.change));
+            match self.coordinator.notice(&change) {
+                Noticed::Recorded => println!(
+                    "Learn: recorded {kind} edit in {app} · {} in history",
+                    self.coordinator.history().len()
+                ),
+                Noticed::Own => {
+                    println!("Learn: Carry's own {kind} write in {app} is not an example")
+                }
+                Noticed::Rejected => println!("Learn: skipped a {kind} edit in {app}"),
+            }
+        }
+        for presence in self
+            .deferred
+            .drain(..)
+            .chain(std::iter::from_fn(|| self.source.try_recv_presence()))
+        {
+            self.desk.stage = "arrive";
+            let began = Instant::now();
+            let landed = self.coordinator.arrive(&presence, &mut self.desk);
+            wake::took("arrive", began.elapsed());
+            if landed {
+                println!("Learn: landed on a new item in {}", presence.app.name);
+            }
+        }
+    }
 }
 
 fn declined(title: &str) -> Receipt {
@@ -194,21 +254,22 @@ impl Watch for Live {
         if let SourceStatus::Failed(reason) = self.source.status() {
             return Err(format!("Capture stopped: {reason}").into());
         }
-        let now = sync(&self.source, &mut self.coordinator);
+        self.drain();
         self.desk.stage = "due";
         let began = Instant::now();
-        let Some(ready) = self.coordinator.due(&mut self.desk, now) else {
+        let Some(ready) = self.coordinator.due(&mut self.desk, now_ms()) else {
             return Ok(None);
         };
         wake::took("due", began.elapsed());
         let began = Instant::now();
         let decided = Coordinator::decide(ready, None).await;
         wake::took("decide", began.elapsed());
+        self.drain();
         self.desk.stage = "fresh";
         let staged = wake::timed("settle", || {
             self.coordinator
                 .settle(decided, &mut self.desk, |coordinator| {
-                    sync(&self.source, coordinator)
+                    sync(&self.source, &mut self.deferred, coordinator)
                 })
         });
         if staged.is_none() {
@@ -226,13 +287,18 @@ impl Watch for Live {
 
     fn rearm(&mut self) {
         self.source.resume();
+        self.deferred.clear();
         while self.source.try_recv().is_some() {}
+        while self.source.try_recv_change().is_some() {}
+        while self.source.try_recv_presence().is_some() {}
         self.coordinator.interrupt();
     }
 
     fn pause(&mut self) {
         self.source.pause();
+        self.deferred.clear();
         self.coordinator.interrupt();
+        self.coordinator.forget();
     }
 
     fn note(&self) -> Option<String> {
@@ -252,7 +318,7 @@ impl Watch for Live {
         let Some(offered) = self
             .coordinator
             .present(candidate, &mut self.desk, |coordinator| {
-                sync(&self.source, coordinator)
+                sync(&self.source, &mut self.deferred, coordinator)
             })
         else {
             return Ok(None);
@@ -269,11 +335,13 @@ impl Watch for Live {
         wake::mark("offer drawn");
         let summary = format!("{} · {}", first.app, first.summary);
         let pick = shown.hold_while(&app, false, mtm, || {
-            self.coordinator
-                .retirement(&offered, |coordinator| sync(&self.source, coordinator))
+            self.coordinator.retirement(&offered, |coordinator| {
+                sync(&self.source, &mut self.deferred, coordinator)
+            })
         })?;
         let (settled, trace) = match pick {
             Pick::Primary => {
+                self.drain();
                 self.desk.stage = "tab";
                 let built = |change: &Change| {
                     adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
@@ -281,7 +349,7 @@ impl Watch for Live {
                 let (result, trace) = self.coordinator.accept(
                     offered,
                     &mut self.desk,
-                    |coordinator| sync(&self.source, coordinator),
+                    |coordinator| sync(&self.source, &mut self.deferred, coordinator),
                     built,
                 );
                 let receipt = match result {

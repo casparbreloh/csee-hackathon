@@ -141,6 +141,23 @@ Use the one-based `ordinal` to locate a fixture. The input’s supported targets
 - **Offers.** `Coordinator::record(edit)` stores an edit. `Coordinator::land(landing)` follows the same [live lifecycle](../desktop/docs/live-loop.md#lifecycle) as workflow triggers. Call `present` after layout to check the foreground app, generation and deadline before display. Tab repeats these checks around a fresh read. Deduplication uses the item, session and a hash of the built routine. Learned routines never call a model. `Coordinator::evidence(trace_id)` names the last two example items in process. `Coordinator::forget()` clears the history, for example when a new capture session starts.
 - **Privacy:** the edit values stay in process. The trace exports the same kinds, counts and scores as any routine offer.
 
+### From live capture
+
+The host does not build `ObservedEdit`s or `Landing`s itself. It passes what [change capture](../observation/docs/change-capture.md) reports:
+
+- **`Coordinator::notice(&ChangeEvent) -> Noticed`** maps the change with `ObservedEdit::from_change`, then records it.
+  - A cell becomes `Cells { table, row: row_key }` with item = row key.
+  - A field becomes `Text` with item = window title.
+  - A file move becomes `File { name, from, to }` with item = name stem.
+  - A change without a window, label or name stem, or one that `record` rejects, returns `Rejected`.
+- **`Coordinator::arrive(&Presence, desk) -> bool`** turns where the user is into a `land` with a 30 s deadline.
+  - A selected row gives `Place::Table`.
+  - A selected file gives `Place::Folder` of its parent.
+  - A focused field lands only when a text shape is already learned for that app and the window is not the one already pending. Then one `desk.fields` read supplies `Place::Form(labels)`; secure fields are left out.
+  - A presence on another item in the same app ends the learned offer that is pending, prepared, deciding or showing. A form offer read in one window can't write into the next.
+- **Carry's own writes are not examples.** After a Tab, `accept(offered, desk, sync, adapters)` marks the app, target and before and after values for each written cell, field or file move. The first clock reading from `sync` starts the window. A captured change that matches a mark within 60 s consumes it and returns `Own`. The same value on another item, a different value, or a match after 60 s is recorded as usual.
+- **Sessions.** A change or presence from a new capture session calls `forget()` first. `forget()` also drops the marks.
+
 ## Langfuse
 
 Set `LANGFUSE_BASE_URL` to your project’s HTTPS origin, plus `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the process environment. Omit all three to disable export. Only loopback endpoints allow plain HTTP. Keep keys out of fixture files.

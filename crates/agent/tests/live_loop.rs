@@ -37,6 +37,8 @@ const NUMBERS_FINDER_ROUTINE: &str =
     include_str!("../../observation/workflows/numbers-finder.routine.json");
 const FINDER_NUMBERS_ROUTINE: &str =
     include_str!("../../observation/workflows/finder-numbers.routine.json");
+const HANDOFF: &str =
+    include_str!("../../observation/tests/fixtures/purchase/live-loop-handoff.ndjson");
 const INTAKE: &str = "Carry Observation Intake";
 const TABLE: &str = "Purchase requests";
 const SESSION: &str = "desk-session-7";
@@ -1530,4 +1532,209 @@ async fn losing_the_window_before_presentation_does_not_send_an_exact_match_to_t
     office.0.borrow_mut().unreadable = false;
     coordinator.observe(trigger);
     assert!(offered(&mut coordinator, &mut office, 2000).await.is_some());
+}
+
+fn handoff_office() -> Shared {
+    let office = office();
+    {
+        let mut desk = office.0.borrow_mut();
+        let grid = desk.tables.get_mut(TABLE).unwrap();
+        for row in [
+            ["P-104", "Northstar Print", "New vendor", ""],
+            ["P-105", "Harbor Ink", "Renewal", ""],
+        ] {
+            grid.push(row.map(str::to_owned).to_vec());
+        }
+        desk.folders
+            .insert(INTAKE.into(), vec!["P-104.txt".into(), "P-105.txt".into()]);
+    }
+    office
+}
+
+fn handoff(events: usize) -> (Vec<Trigger>, Coordinator) {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/live/purchase.json");
+    let (config, coordinator) = LiveConfig::load(&path).unwrap().into_parts();
+    let lines: String = HANDOFF
+        .lines()
+        .take(events)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let source = LiveSource::replay_observations(config, Cursor::new(lines), Duration::ZERO);
+    source.wait(Duration::from_secs(5));
+    (
+        std::iter::from_fn(|| source.try_recv()).collect(),
+        coordinator,
+    )
+}
+
+fn evidence(trigger: &Trigger) -> (&str, &str, [&str; 2]) {
+    (
+        trigger.candidate.workflow_id.as_str(),
+        trigger.candidate.request_id.as_str(),
+        trigger
+            .candidate
+            .evidence_event_ids
+            .each_ref()
+            .map(String::as_str),
+    )
+}
+
+#[tokio::test]
+async fn the_recorded_handoff_waits_in_finder_and_offers_once_on_the_return_to_numbers() {
+    let (before, _) = handoff(5);
+    assert!(before.is_empty(), "the wrong file must not match");
+
+    let (triggers, mut coordinator) = handoff(6);
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(
+        evidence(&triggers[0]),
+        (
+            "numbers-to-finder",
+            "P-104",
+            ["live-loop-handoff:3", "live-loop-handoff:6"]
+        )
+    );
+    let facts: Vec<_> = triggers[0]
+        .facts
+        .iter()
+        .map(|fact| fact.value.clone())
+        .collect();
+    assert!(
+        facts
+            .iter()
+            .all(|value| *value == Some(SignalValue::Text("P-104".into()))),
+        "{facts:?}"
+    );
+    let mut office = handoff_office();
+    assert!(coordinator.observe(triggers[0].clone()));
+    office.front("Finder");
+    assert!(
+        offered(&mut coordinator, &mut office, 1_550)
+            .await
+            .is_none()
+    );
+    assert_eq!(coordinator.waiting(), Some("Numbers"));
+
+    office.front("Numbers");
+    let offer = offered(&mut coordinator, &mut office, 1_700).await.unwrap();
+    let shown = serde_json::to_string(offer.changes()).unwrap();
+    assert!(
+        shown.contains("P-104") && !shown.contains("P-105"),
+        "{shown}"
+    );
+    assert_eq!(offer.changes().len(), 2);
+    assert!(office.log().is_empty());
+
+    let (returned, _) = handoff(8);
+    assert_eq!(
+        evidence(&returned[1]),
+        (
+            "finder-to-numbers",
+            "P-104",
+            ["live-loop-handoff:6", "live-loop-handoff:8"]
+        )
+    );
+    assert!(coordinator.observe(returned[1].clone()));
+    assert!(
+        offered(&mut coordinator, &mut office, 1_800)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn the_recorded_handoff_does_not_renew_its_deadline_on_return() {
+    let (triggers, mut coordinator) = handoff(6);
+    let deadline = triggers[0].candidate.expires_at_ms;
+    let mut office = handoff_office();
+    coordinator.observe(triggers[0].clone());
+    office.front("Finder");
+    assert!(
+        offered(&mut coordinator, &mut office, 1_550)
+            .await
+            .is_none()
+    );
+
+    office.front("Numbers");
+    assert!(
+        offered(&mut coordinator, &mut office, deadline + 1)
+            .await
+            .is_none()
+    );
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_late_first_decision_cannot_surface_after_the_second_request_matches() {
+    let (all, mut coordinator) = handoff(12);
+    let seen: Vec<_> = all.iter().map(evidence).collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                "numbers-to-finder",
+                "P-104",
+                ["live-loop-handoff:3", "live-loop-handoff:6"]
+            ),
+            (
+                "finder-to-numbers",
+                "P-104",
+                ["live-loop-handoff:6", "live-loop-handoff:8"]
+            ),
+            (
+                "numbers-to-finder",
+                "P-105",
+                ["live-loop-handoff:9", "live-loop-handoff:12"]
+            ),
+        ]
+    );
+    let mut office = handoff_office();
+    office.front("Numbers");
+    coordinator.observe(all[0].clone());
+    let ready = coordinator.due(&mut office, 1_700).unwrap();
+    let late = Coordinator::decide(ready, None);
+    assert!(coordinator.observe(all[1].clone()));
+    assert!(coordinator.observe(all[2].clone()));
+    let decided = late.await;
+    assert!(settle(&mut coordinator, decided, &mut office, 2_150).is_none());
+    assert!(office.log().is_empty());
+
+    let offer = offered(&mut coordinator, &mut office, 2_200).await.unwrap();
+    let shown = serde_json::to_string(offer.changes()).unwrap();
+    assert!(
+        shown.contains("P-105") && !shown.contains("P-104"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn on_the_recorded_handoff_esc_and_a_changed_target_write_nothing_and_tab_verifies_both() {
+    let (triggers, mut coordinator) = handoff(8);
+    let mut office = handoff_office();
+    office.front("Numbers");
+    coordinator.observe(triggers[0].clone());
+    let offer = offered(&mut coordinator, &mut office, 1_700).await.unwrap();
+    offer.end(OfferExit::Dismissed);
+    assert!(office.log().is_empty());
+
+    let (triggers, mut coordinator) = handoff(8);
+    coordinator.observe(triggers[0].clone());
+    let offer = offered(&mut coordinator, &mut office, 1_700).await.unwrap();
+    office.set("P-104", "Category", "Renewal");
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(done.err(), Some(Declined::Changed));
+    assert!(office.log().is_empty());
+    office.set("P-104", "Category", "New vendor");
+
+    let (triggers, mut coordinator) = handoff(8);
+    coordinator.observe(triggers[0].clone());
+    let offer = offered(&mut coordinator, &mut office, 1_700).await.unwrap();
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    let done = done.unwrap();
+    assert!(verified(&done.applied));
+    assert_eq!(done.receipt().title, "Both changes verified");
+    assert_eq!(office.cell("P-104", "Queue"), "Vendor review");
+    assert_eq!(office.files("Vendor review"), ["P-104.txt"]);
+    assert_eq!(office.files(INTAKE), ["P-105.txt"]);
 }

@@ -28,6 +28,12 @@ The live config names the [request profiles](../../observation/docs/request-prof
 
 `LiveConfig::load` rejects a routine template whose `workflow_id` differs from its workflow's, and a workflow listed twice.
 
+Add `"learn": true` to also learn from repeated edits, next to the workflows. With learning on, `workflows` may be empty. [`learn.json`](../live/learn.json) runs the two purchase workflows and learning together:
+
+```sh
+CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
+```
+
 ## Routine templates
 
 A template sits next to its workflow as `<workflow>.routine.json`. It says how to build a `Routine` from trusted app reads:
@@ -73,10 +79,12 @@ observe(trigger) → due(desk, now) → decide(ready, model).await → settle(de
 The coordinator can also offer routines learned from repeated edits, with no workflow or template. See [learn from repetition](../../agent/README.md#learn-from-repetition).
 
 ```text
-record(observed_edit) … land(landing) → due(desk, now) → decide → settle → present → accept | end
+notice(change) … arrive(presence, desk) → due(desk, now) → decide → settle → present → accept | end
 ```
 
-The host maps each captured change to an `ObservedEdit` and calls `record`. When the user lands on a new item of a learned shape, the host calls `land` with the app, the place (table, form labels or folder), the item key, the session and a deadline. From there the lifecycle above applies unchanged.
+With learning on, the shell turns on change capture (`WatchConfig::with_changes`, rooted at `CARRY_FILE_ROOT`). On each wake it drains triggers, then changes into `notice`, then presences into `arrive`. During layout, key handling and final reads, `sync` checks new presences for a switch immediately. It defers learning and form reads until the next drain so these checks do not block on Accessibility or learn from a write before its receipt is available. The first clock reading on Tab starts the 60-second window for matching Carry’s own writes. See [from live capture](../../agent/README.md#from-live-capture) for the mapping, landing per kind and the own-write rule.
+
+The log names the kind and app only: `Learn: recorded cells edit in Numbers · 2 in history`, `Learn: Carry's own cells write in Numbers is not an example`, `Learn: skipped a text edit in …` and `Learn: landed on a new item in Numbers`. **Pause** also forgets the learned history. **Resume** discards changes and presences queued before it.
 
 ## Shell
 
@@ -106,4 +114,6 @@ Moving the table inside an unchanged window can still misplace a marker. The geo
 - [Agent scenarios](../../agent/tests/live_loop.rs) replay signal streams through `LiveSource` into fictional desks. They cover the two workflows, quiet prefixes and duplicates, app and item switches, expiry, pause, verified Tab, Esc without writes, stale or unreadable snapshots, local evidence links and privacy. Preparation reads once while away and once on return. A form waits for focus. A prepared answer needs no second model call, and a superseded exact match never triggers inference.
 - [Placement scenarios](../tests/locate.rs) check reuse of the fresh grid, one bounds check, fallback after a window move, and cancellation on a changed document, fact or target.
 - [Shell scenarios](../tests/shell.rs) check immediate wakes, the safety tick and deferred wakes during a pause or offer. [Live source scenarios](../../observation/tests/live_source_scenarios.rs) check that `on_trigger` fires once per delivered trigger after it can be received.
+- [Learned scenarios](../../agent/tests/learned_loop.rs) replay edits and presences for tables, forms and files. They cover verified Tab, silence, session changes, filtering Carry’s own writes and switching items even during the last read. The [recorded handoff](../../../e2e/numbers-finder-live-loop.md) exercises the purchase workflows.
+- [Learning on a VM](../../../e2e/learn.sh) uses real keystrokes to [check learning](../../../e2e/README.md#what-learn-proves).
 - [Live VM checks](../../../e2e/live-loop.sh) cover Numbers → Finder with the cross-app return, Tab and readback, Finder → Numbers with Esc, a quiet prefix, and pause and resume.
