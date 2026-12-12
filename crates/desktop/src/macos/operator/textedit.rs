@@ -13,15 +13,15 @@ pub(super) struct TextEdit {
 impl TextEdit {
     pub(super) fn open() -> Result<Self> {
         let folder = tempfile::Builder::new().prefix("Carry-").tempdir()?.keep();
-        let path: PathBuf = folder.join("Reminder draft.txt");
+        let session = folder.file_name().unwrap_or_default().to_string_lossy();
+        let title = format!("Reminder draft {}", session.trim_start_matches("Carry-"));
+        let path: PathBuf = folder.join(format!("{title}.txt"));
         fs::write(&path, "")?;
         let status = Command::new("open").args(["-b", APP]).arg(&path).status()?;
         if !status.success() {
             return Err("Could not open the reminder draft in TextEdit".into());
         }
-        Ok(Self {
-            title: "Reminder draft.txt".into(),
-        })
+        Ok(Self { title })
     }
 
     fn body(&self) -> Result<Option<String>> {
@@ -31,11 +31,10 @@ impl TextEdit {
         };
         let desktop = MacOSAdapter::new();
         let windows = desktop.list_windows(&filter, Deadline::standard()?)?;
-        let Some(window) = windows.iter().find(|window| {
-            window
-                .title
-                .starts_with(self.title.trim_end_matches(".txt"))
-        }) else {
+        let Some(window) = windows
+            .iter()
+            .find(|window| window.title.starts_with(&self.title))
+        else {
             return Ok(None);
         };
         let options = TreeOptions {
