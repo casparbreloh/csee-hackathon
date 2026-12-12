@@ -284,7 +284,8 @@ final class Collector {
                   let children = limitedElements(sibling, kAXChildrenAttribute, 3), children.count == 2,
                   children.indices.contains(profile.summaryLabelIndex), children.indices.contains(profile.summaryValueIndex),
                   profile.summaryLabelIndex != profile.summaryValueIndex,
-                  children.allSatisfy({ stringAttribute($0, kAXRoleAttribute) == profile.summaryChildRole }),
+                  children.allSatisfy({ stringAttribute($0, kAXRoleAttribute) == profile.summaryChildRole &&
+                      stringAttribute($0, kAXSubroleAttribute) != kAXSecureTextFieldSubrole }),
                   stringAttribute(children[profile.summaryLabelIndex], kAXValueAttribute) == profile.summaryLabel,
                   let value = stringAttribute(children[profile.summaryValueIndex], kAXValueAttribute), id.matches(value) else { return nil }
             return value
