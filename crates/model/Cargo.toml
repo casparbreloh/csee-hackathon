@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.23"
 dotenvy = "0.15"
 rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }
 http = "1"

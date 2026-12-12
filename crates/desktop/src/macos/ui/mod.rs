@@ -2,6 +2,7 @@ mod draw;
 mod ghost;
 mod keys;
 mod marker;
+mod pointer;
 mod preview;
 
 pub(crate) use self::{
@@ -9,6 +10,7 @@ pub(crate) use self::{
     ghost::{Area, Ghost, cell, file, text},
     keys::{front_bundle, frontmost, in_front},
     marker::{Offer, Stop, cursor_colour, set_cursor_colour},
+    pointer::AgentCursor,
     preview::{anchored, anchored_at, preview, suggest},
 };
 
