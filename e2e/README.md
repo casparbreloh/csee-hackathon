@@ -137,7 +137,7 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Own write | Selecting an example row commits the cell Carry wrote. The log reports it as Carry's own write, not an example. No offer follows, and the history stays at 2. |
 | Esc | Selecting T-205 offers it. Esc writes nothing. |
 | Disagreement | `Refund` on X-11 and `Exchange` on X-12, then X-13: Carry stays quiet and writes nothing. |
-| Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. Tab through both writes them, and System Events reads them back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
+| Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. One plain Tab fills both fields. System Events reads each value back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
 | Finder | Scan-01 and Scan-02 moved from Inbox to Filed with ⌘C and ⌥⌘V. Selecting Scan-03 offers the move. Tab moves it, and the read-back shows Scan-04 still in Inbox. Carry's own move is not an example, with no new offer. Only the three accepted offers wrote. |
 
 ## What `demo` proves

@@ -317,7 +317,41 @@ fn folded(text: &str) -> String {
     flat(text).trim_end_matches(['.', '!', '?']).to_lowercase()
 }
 
+pub(crate) fn cancels(transcript: &str) -> bool {
+    let text = folded(transcript);
+    let separators = [' ', ',', '.', '!', '?', ':', '—', '–'];
+    let command = text
+        .split_once(separators)
+        .filter(|(word, _)| NO.contains(word))
+        .map_or(text.as_str(), |(_, rest)| {
+            rest.trim_start_matches(separators)
+        });
+    let first = command
+        .split([',', '.', '!', '?', ':', '—', '–'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    matches!(
+        first,
+        "stop"
+            | "stopp"
+            | "stop it"
+            | "stop that"
+            | "cancel"
+            | "cancel it"
+            | "cancel that"
+            | "never mind"
+            | "nevermind"
+            | "abbrechen"
+            | "brich ab"
+            | "brich das ab"
+    )
+}
+
 pub fn parse(transcript: &str) -> Said {
+    if cancels(transcript) {
+        return Said::Unclear;
+    }
     let text = flat(transcript)
         .trim_end_matches(['.', '!', '?'])
         .to_owned();
@@ -860,6 +894,12 @@ pub(crate) fn changes(focus: &Focus, intent: &Intent) -> Option<Vec<Change>> {
 
 pub async fn hear(request: &Request, reads: &Reads, model: Option<Matcher<'_>>) -> (Intent, Trace) {
     let mut measurement = Measurement::start(0);
+    if cancels(&request.transcript) {
+        return (
+            Intent::Unclear,
+            measurement.finish("wait", Details::Request(Vec::new())),
+        );
+    }
     let heard = match model {
         Some(Matcher::Description { client, model, .. }) => {
             let Some(focus) = request.focus.names() else {
