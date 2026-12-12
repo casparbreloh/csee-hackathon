@@ -1,3 +1,4 @@
 /target/
 /mockups/
 .env
+__pycache__/

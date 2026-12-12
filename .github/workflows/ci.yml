@@ -50,6 +50,9 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --all-features --no-deps
 
+      - name: Watcher scenarios
+        run: python3 -B .github/digest/test_digest.py
+
   macos:
     name: macOS
     runs-on: macos-latest
