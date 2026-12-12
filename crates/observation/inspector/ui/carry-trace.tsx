@@ -16,7 +16,7 @@ type Selection = { kind: 'attempt'; id: number } | { kind: 'event'; id: number }
 type EventDetailsProps = { event?: TraceEvent; observations?: ReadonlyMap<string, Observation>; onEvidence(id: string): void; onGraph(id: number): void };
 function EventDetails({ event, observations, onEvidence, onGraph }: EventDetailsProps) {
   const attempt = event?.attempt_id;
-  return <aside className="carry-details" aria-label="Event details">
+  return <aside className="carry-details" aria-label="Event details" tabIndex={0}>
     {!event ? <div className="carry-placeholder"><IconBraces size={26} aria-hidden/><p>Select an item to inspect</p></div> : <>
       <h2 className="text-xs font-semibold">Event details</h2>
       <h3 className="mt-3 text-sm font-semibold">{eventLabel(event)}</h3>
@@ -154,30 +154,34 @@ export function CarryTrace({ mode, liveObservations }: { mode: InspectorMode; li
         <div className="carry-list">
           {watches.size > 0 && <section className="carry-watches" aria-labelledby="carry-watch-title">
             <header className="carry-list-header"><h2 id="carry-watch-title">{watching ? 'Watching' : 'Last recorded watches'}</h2><span>{watches.size} {watching ? 'active' : 'pending'}</span></header>
-            {[...watches.entries()].map(([key, watch]) => <button key={key} type="button" className="carry-watch" aria-pressed={selectedWatch?.key === key} onClick={() => select({ kind: 'watch', id: key })}>
-              <IconSitemap size={16} aria-hidden/>
-              <span><strong>{watch.title}</strong><small>{nextInputLabel(watch.next)}</small></span>
-              <Badge color={watch.source === 'workflow' ? 'gray' : 'violet'} variant="light" tt="none">{watch.source === 'workflow' ? 'Workflow' : 'Learning'}</Badge>
-            </button>)}
+            <div className="carry-scroll" role="region" aria-label="Active watch list" tabIndex={0}>
+              {[...watches.entries()].map(([key, watch]) => <button key={key} type="button" className="carry-watch" aria-pressed={selectedWatch?.key === key} onClick={() => select({ kind: 'watch', id: key })}>
+                <IconSitemap size={16} aria-hidden/>
+                <span><strong>{watch.title}</strong><small>{nextInputLabel(watch.next)}</small></span>
+                <Badge color={watch.source === 'workflow' ? 'gray' : 'violet'} variant="light" tt="none">{watch.source === 'workflow' ? 'Workflow' : 'Learning'}</Badge>
+              </button>)}
+            </div>
           </section>}
-          <section aria-labelledby="carry-timeline-title">
+          <section className="carry-timeline" aria-labelledby="carry-timeline-title">
             <header className="carry-list-header"><h2 id="carry-timeline-title">Timeline</h2><span>{attempts.size} {attempts.size === 1 ? 'attempt' : 'attempts'}</span></header>
-            {timeline.map(row => {
-              if ('id' in row) {
-                const outcome = attemptOutcome(row);
-                return <section className="carry-attempt" key={`attempt-${row.id}`} aria-label={`Attempt ${row.id}`}>
-                  <h3><button className="carry-attempt-button" type="button" aria-pressed={selectedAttempt?.id === row.id} onClick={() => selectAttempt(row.id)}>
-                    <IconSitemap size={16} aria-hidden/><span>Attempt {row.id}</span><span className="carry-origin">{attemptTitle(row)}</span>
-                    <Badge variant="light" color={colors[outcome]} tt="none">{outcome}</Badge>
-                  </button></h3>
-                  {row.events.map(event => <EventButton key={event.sequence} event={event} selected={selectedEvent?.sequence === event.sequence} onSelect={() => selectEvent(event.sequence)}/>)}
-                </section>;
-              }
-              return <div className="carry-unscoped" key={`event-${row.sequence}`}>
-                <EventButton event={row} selected={selectedEvent?.sequence === row.sequence} onSelect={() => selectEvent(row.sequence)}/>
-              </div>;
-            })}
-            {attempts.size === 0 && <div className="carry-placeholder"><IconActivity size={24} aria-hidden/><h3>No attempts recorded</h3></div>}
+            <div className="carry-scroll" role="region" aria-label="Attempt history" tabIndex={timeline.length ? 0 : undefined}>
+              {timeline.map(row => {
+                if ('id' in row) {
+                  const outcome = attemptOutcome(row);
+                  return <section className="carry-attempt" key={`attempt-${row.id}`} aria-label={`Attempt ${row.id}`}>
+                    <h3><button className="carry-attempt-button" type="button" aria-pressed={selectedAttempt?.id === row.id} onClick={() => selectAttempt(row.id)}>
+                      <IconSitemap size={16} aria-hidden/><span>Attempt {row.id}</span><span className="carry-origin">{attemptTitle(row)}</span>
+                      <Badge variant="light" color={colors[outcome]} tt="none">{outcome}</Badge>
+                    </button></h3>
+                    {row.events.map(event => <EventButton key={event.sequence} event={event} selected={selectedEvent?.sequence === event.sequence} onSelect={() => selectEvent(event.sequence)}/>)}
+                  </section>;
+                }
+                return <div className="carry-unscoped" key={`event-${row.sequence}`}>
+                  <EventButton event={row} selected={selectedEvent?.sequence === row.sequence} onSelect={() => selectEvent(row.sequence)}/>
+                </div>;
+              })}
+              {attempts.size === 0 && <div className="carry-placeholder"><IconActivity size={24} aria-hidden/><h3>No attempts recorded</h3></div>}
+            </div>
           </section>
         </div>
         {selectedWatch ? <DetectionGraph watch={selectedWatch} observations={observations} onEvidence={setEvidence}/>

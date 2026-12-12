@@ -164,7 +164,7 @@ export function groupTimeline(events: TraceEvent[]) {
     attempts.set(id, attempt);
     timeline.push(attempt);
   }
-  return { attempts, timeline };
+  return { attempts, timeline: timeline.reverse() };
 }
 
 export function attemptOutcome({ events }: Attempt): Outcome {

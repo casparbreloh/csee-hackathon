@@ -13,6 +13,16 @@ test('opens a header-only recording inside the existing Inspector', async () => 
   await trace.shouldShowNoAttempts();
 });
 
+test('shows newest attempts first and scrolls the history without moving the Inspector controls', async () => {
+  await trace.open();
+  await trace.openTraceTab();
+  await trace.openLongRecording();
+
+  await trace.shouldShowLatestAttemptWithoutScrolling();
+  await trace.scrollToOldestAttempt();
+  await trace.shouldKeepInspectorControlsVisible();
+});
+
 test('inspects an interrupted run served by the Inspector after Carry quits', async () => {
   await trace.open('saved-trace');
   await trace.shouldShowIncomplete();

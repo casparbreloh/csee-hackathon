@@ -83,6 +83,31 @@ export class TraceDriver {
     await (await chooser).setFiles({ name: filename, mimeType: 'application/x-ndjson', buffer: Buffer.from(body) });
   }
   async openHeaderOnlyFile() { await this.openFile('Open recording', 'interrupted.ndjson', lines(header)); }
+  async openLongRecording() {
+    await this.page.setViewportSize({ width: 1200, height: 620 });
+    const attempts = Array.from({ length: 20 }, (_, index) => {
+      const attempt = index + 1;
+      return row(attempt, 'observation', { kind: 'matched', workflow: 'numbers-to-finder' }, attempt);
+    });
+    await this.openFile('Open recording', 'long-run.ndjson', lines(header, ...attempts, { record: 'complete', last_sequence: attempts.length }));
+  }
+  async shouldShowLatestAttemptWithoutScrolling() {
+    const timeline = this.page.getByRole('region', { name: 'Timeline' });
+    const newest = timeline.getByRole('button', { name: /^Attempt \d+/ }).first();
+    await expect(newest).toHaveAccessibleName(/^Attempt 20 /);
+    await expect(newest).toBeInViewport();
+  }
+  async scrollToOldestAttempt() {
+    const timeline = this.page.getByRole('region', { name: 'Timeline' });
+    const oldest = timeline.getByRole('button', { name: /^Attempt 1 / });
+    await oldest.scrollIntoViewIfNeeded();
+    await expect(oldest).toBeInViewport();
+  }
+  async shouldKeepInspectorControlsVisible() {
+    await expect(this.page.getByRole('tab', { name: 'Carry Trace' })).toBeInViewport();
+    await expect(this.page.getByRole('heading', { name: 'Timeline' })).toBeInViewport();
+    await expect.poll(() => this.page.evaluate(() => window.scrollY)).toBe(0);
+  }
   async openTruncatedFile() { await this.openFile('Open recording', 'truncated.ndjson', lines(header, matched) + '{"record":'); }
   async openCompleteFileWithGap() { await this.openFile('Open recording', 'gap.ndjson', lines(header, gap, { record: 'complete', last_sequence: 1 })); }
   async openCompletedWorkflowFile() { await this.openFile('Open recording', 'workflow.ndjson', lines(header, matched, ready, shown, tab, firstVerified, secondVerified, readAgain, executionFinished, { record: 'complete', last_sequence: 8 })); }

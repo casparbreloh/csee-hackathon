@@ -34,7 +34,7 @@ export function AttemptGraph({ attempt, observations, onEvidence, onEvent }: {
     const observation = observations?.get(id);
     return { title: (observation && appName(observation)) || 'Evidence observation', seen: true, observation_id: id };
   });
-  return <aside className="carry-details carry-graph" aria-label={`Graph for attempt ${attempt.id}`}>
+  return <aside className="carry-details" aria-label={`Graph for attempt ${attempt.id}`} tabIndex={0}>
     <p className="mb-1 text-xs text-muted">Attempt {attempt.id}</p>
     <h2 className="mb-3 text-[13px] font-semibold">{origin}</h2>
     {evidence.length ? <>
@@ -83,7 +83,7 @@ export function activeWatches(events: TraceEvent[]) {
 }
 
 export function DetectionGraph({ watch, observations, onEvidence }: { watch: Watch; observations?: ReadonlyMap<string, Observation>; onEvidence(id: string): void }) {
-  return <aside className="carry-details carry-graph" aria-label={`Detection graph for ${watch.title}`}>
+  return <aside className="carry-details" aria-label={`Detection graph for ${watch.title}`} tabIndex={0}>
     <p className="mb-1 text-xs text-muted">{watch.source === 'workflow' ? 'Configured workflow' : 'Learning'}</p>
     <h2 className="mb-3 text-[13px] font-semibold">{watch.title}</h2>
     <div className="carry-inputs" aria-label="Detector inputs">
