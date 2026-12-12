@@ -20,11 +20,12 @@ Fix lints instead of silencing them. The [`no-suppressions`](lint/rules/no-suppr
 
 ## Verification
 
-Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust changes. CI repeats clippy, tests and docs on macOS, where `carry-desktop` compiles; on Linux it is a stub.
+Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust changes. CI runs Clippy, tests and docs on Linux and macOS and checks Windows compilation.
 
 ```sh
 cargo fmt --all --check
 lint/scan
+lint/approval
 cargo clippy --locked --workspace --all-targets --all-features
 cargo test --locked --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
@@ -32,6 +33,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-de
 
 - **SonarQube Cloud** — See [setup and scan scope](.github/sonar.md).
 - **Inspector** — Run the [inspector suite](.pi/pipeline.yaml).
+- **Inline fields** — Run the [headless browser scenarios](README.md#verify-inline-fields). Check the Rune overlay on a dedicated Mac with fictional inputs, including a change of focus before Tab.
 - **macOS** — Check [capture](crates/observation/docs/capture.md#live-verification) or [demo](README.md#try-carry-on-macos) behavior with fictional data. Verify dismissal changes nothing and read back accepted changes. Run the [live end-to-end checks](e2e/README.md) on a dedicated Mac or VM.
 - **Model** — [Replay](README.md#replay-a-decision) held-out cases, including silence, with future events hidden. Compare accuracy, interruptions and latency. Keep live calls opt-in.
 
