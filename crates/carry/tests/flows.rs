@@ -105,8 +105,11 @@ struct Event {
 #[tokio::test(start_paused = true)]
 async fn replay_activity() {
     let source = match std::env::var_os("CARRY_FLOWS") {
-        Some(path) => std::fs::read_to_string(path).expect("cannot read activity cases"),
-        None => include_str!("../evals/activity.jsonl").to_owned(),
+        Some(path) => {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            std::fs::read_to_string(root.join(path)).expect("cannot read activity cases")
+        }
+        None => include_str!("../../../evals/activity.jsonl").to_owned(),
     };
     let mut ids = BTreeSet::new();
     let (mut hits, mut missed, mut wrong, mut quiet, mut interruptions) = (0, 0, 0, 0, 0);
