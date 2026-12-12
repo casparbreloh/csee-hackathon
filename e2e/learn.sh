@@ -338,6 +338,7 @@ for number in 04 05; do
         grep '^Offer change: ' "$LOG" | tail -1 | grep -qF "\"name\":\"$name\""
     check "$name is offered before the file changes" $? || finish
     returned=$(count_of '^Back to watching$')
+    blocked=$(count_of '^Finder: .*Outcome\(ContextChanged\)')
     if [ "$number" = 04 ]; then
         printf 'Edited before Tab.\n' >> "$file"
     else
@@ -347,6 +348,7 @@ for number in 04 05; do
     before=$(stat -f '%i %z' "$file")
     press tab
     wait_count '^Back to watching$' $((returned + 1)) 10 &&
+        [ "$(count_of '^Finder: .*Outcome\(ContextChanged\)')" = "$((blocked + 1))" ] &&
         in_folder Inbox "$name" && ! in_folder Filed "$name" &&
         [ "$(stat -f '%i %z' "$file")" = "$before" ] &&
         [ "$(count_of '^Finder: .*Outcome\(Verified\)')" = 1 ]
