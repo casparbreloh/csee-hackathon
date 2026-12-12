@@ -608,7 +608,11 @@ impl Live {
         let lines = staged
             .rule()
             .map_or_else(|| answer(staged.changes()), remembered);
+        let said = self.coordinator.reply();
         let mut front = self.front.borrow_mut();
+        if let Some(said) = said {
+            front.island.reply(&said, now_ms());
+        }
         front.island.answer(lines);
         front.show(mtm);
     }

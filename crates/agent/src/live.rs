@@ -6,7 +6,7 @@ use crate::{
     Target, Trace, inventory,
     learn::{self, ItemKey, Landing, Learned, ObservedEdit, Place},
     memory::{self, Memory, Origin, Recalled, Rule as Remembered},
-    request::{self, Focus, Held, Intent, Reads, Request},
+    request::{self, Focus, Heard, Held, Intent, Reads, Request},
     text::Slot,
     text::same_label,
     trace::{Details, Measurement},
@@ -605,7 +605,21 @@ enum Work {
     Hear(Box<(Request, Reads, String)>),
     Recall(Vec<Change>, Vec<Remembered>),
     Prepared(Box<(Bound, Trace)>),
-    Explain(Box<(String, String)>),
+    Explain(Box<(String, Option<Focus>, String)>),
+}
+
+fn bound(focus: &Focus, heard: Heard) -> (Option<String>, Option<Bound>, Option<String>) {
+    let Heard { reply, intent } = heard;
+    match intent {
+        Intent::Remember { rule } => (reply, Some(Bound::Rule(Box::new(rule))), None),
+        Intent::Reply { text } => (reply.or(Some(text)), None, None),
+        Intent::Operate { goal } => (reply, None, Some(goal)),
+        intent => (
+            reply,
+            request::changes(focus, &intent).map(Bound::Request),
+            None,
+        ),
+    }
 }
 
 enum Bound {
@@ -1631,25 +1645,20 @@ impl Coordinator {
             }
             Work::Hear(heard) => {
                 let (request, reads, known) = *heard;
-                let (intent, trace) = request::hear_with(&request, &reads, &known, model).await;
-                let bound = match intent {
-                    Intent::Remember { rule } => Some(Bound::Rule(Box::new(rule))),
-                    Intent::Reply { text } => {
-                        reply = Some(text);
-                        None
-                    }
-                    Intent::Operate { goal: asked } => {
-                        goal = Some(asked);
-                        None
-                    }
-                    intent => request::changes(&request.focus, &intent).map(Bound::Request),
-                };
+                let (heard, trace) = request::hear_with(&request, &reads, &known, model).await;
+                let (said, bound, asked) = bound(&request.focus, heard);
+                reply = said;
+                goal = asked;
                 (Ok(bound), trace)
             }
             Work::Explain(asked) => {
-                let (question, known) = *asked;
-                let (text, trace) = request::explain(&question, &known, model).await;
-                reply = Some(text);
+                let (question, focus, known) = *asked;
+                let (heard, trace) =
+                    request::explain(&question, focus.as_ref(), &known, model).await;
+                reply = heard.reply;
+                if let Intent::Operate { goal: asked } = heard.intent {
+                    goal = Some(asked);
+                }
                 (Ok(None), trace)
             }
             Work::Recall(changes, rules) => {
@@ -2032,7 +2041,7 @@ impl Coordinator {
         Ready {
             context,
             key,
-            work: Work::Explain(Box::new((asked.transcript, known))),
+            work: Work::Explain(Box::new((asked.transcript, asked.focus, known))),
         }
     }
 
