@@ -1,8 +1,9 @@
 use super::{
     super::{
-        Result, Settled,
+        Result, Settled, demonstrations,
         draw::Surface,
         island::Shared,
+        keyframes::WindowShots,
         numbers::Numbers,
         offer::{Kind, adapter, bundle, retained, shown as ghosts, staged},
         text::Accessibility,
@@ -28,7 +29,8 @@ use carry_desktop::{
     talk::Key,
 };
 use carry_observation::{
-    changes::{ChangeConfig, Edit, Presence},
+    changes::{ChangeConfig, ChangeEvent, Edit, Presence},
+    demonstrations::Recorder,
     live_source::{Captured, LiveSource, SourceStatus},
 };
 use carry_trace::{Presentation, replay_inputs::InputSink};
@@ -170,6 +172,7 @@ pub(super) struct Live {
     front: Shared,
     asking: bool,
     question: Option<(String, Focus)>,
+    recorder: Option<Recorder<WindowShots>>,
 }
 
 fn now_ms() -> u64 {
@@ -189,9 +192,15 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         .or_else(|| env::var_os("HOME"))
         .map(PathBuf::from)
         .ok_or("Set CARRY_FILE_ROOT to the folder that holds the workflow's files")?;
-    let watch = if learns {
+    let changes = ChangeConfig::new().with_file_root(&root);
+    let recorder = demonstrations::enabled()
+        .then(|| demonstrations::recorder(changes.clone()))
+        .transpose()?;
+    if learns {
         println!("Learning from repeated edits");
-        watch.with_changes(ChangeConfig::new().with_file_root(&root))
+    }
+    let watch = if learns || recorder.is_some() {
+        watch.with_changes(changes)
     } else {
         watch
     };
@@ -235,6 +244,7 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         front,
         asking: false,
         question: None,
+        recorder,
     })
 }
 
@@ -274,9 +284,15 @@ fn kind(edit: &Edit) -> &'static str {
 impl Live {
     fn drain(&mut self) {
         triggers(&self.source, &mut self.coordinator);
+        let mut own: Vec<ChangeEvent> = Vec::new();
+        let mut seen: Vec<Presence> = Vec::new();
         while let Some(change) = self.source.try_recv_captured_change() {
             let (app, kind) = (&change.value.app.name, kind(&change.value.change));
-            match self.coordinator.notice_captured(&change) {
+            let noticed = self.coordinator.notice_captured(&change);
+            if self.recorder.is_some() && !matches!(noticed, Noticed::Own) {
+                own.push(change.value.clone());
+            }
+            match noticed {
                 Noticed::Recorded => println!(
                     "Learn: recorded {kind} edit in {app} · {} in history",
                     self.coordinator.history().len()
@@ -290,6 +306,9 @@ impl Live {
         for presence in self.deferred.drain(..).chain(std::iter::from_fn(|| {
             self.source.try_recv_captured_presence()
         })) {
+            if self.recorder.is_some() {
+                seen.push(presence.value.clone());
+            }
             self.desk.stage = "arrive";
             let began = Instant::now();
             let landed = self.coordinator.arrive_captured(&presence, &mut self.desk);
@@ -297,6 +316,11 @@ impl Live {
             if landed {
                 println!("Learn: landed on a new item in {}", presence.value.app.name);
             }
+        }
+        if let Some(recorder) = &mut self.recorder
+            && (!own.is_empty() || !seen.is_empty())
+        {
+            demonstrations::note(recorder, &own, &seen);
         }
     }
 }

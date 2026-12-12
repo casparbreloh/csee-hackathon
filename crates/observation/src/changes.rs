@@ -84,9 +84,11 @@ impl ChangeConfig {
     }
 
     pub fn denies(&self, app: &AppIdentity) -> bool {
-        app.bundle_id
-            .as_ref()
-            .is_none_or(|id| self.denied.iter().any(|denied| denied == id))
+        self.denies_bundle(app.bundle_id.as_deref())
+    }
+
+    pub fn denies_bundle(&self, bundle_id: Option<&str>) -> bool {
+        bundle_id.is_none_or(|id| self.denied.iter().any(|denied| denied == id))
     }
 
     #[cfg(target_os = "macos")]

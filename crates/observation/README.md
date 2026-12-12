@@ -9,6 +9,7 @@
 - [Configurable event workflows](docs/event-workflows.md): offline named-signal replay and candidate handoff.
 - [Live source](docs/live-source.md): one library path from capture or replay through profiles and any number of workflows to triggers and progress.
 - [Change capture](docs/change-capture.md): opt-in committed field, Numbers cell and file-move changes as typed events through the live source, with replay fixtures.
+- [Demonstrations](docs/demonstrations.md): opt-in local cases of the user's own steps per item, with window keyframes, a step plan, retrieval by shape and an event log.
 - [Numbers → Finder purchase trigger](docs/purchase-trigger.md): observation-only decision rule for live capture or NDJSON replay.
 - [Historical Marble purchase replay](docs/marble-purchase.md): offline import with time-bounded replay and separate evaluation labels.
 - [Mail → Numbers request correlation](docs/mail-numbers.md): subject-only Mail capture and a matching selected request, without Finder.
