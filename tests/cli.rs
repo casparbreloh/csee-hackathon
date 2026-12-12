@@ -1,0 +1,67 @@
+use std::process::Command;
+
+#[test]
+fn ambient_observation_requires_an_explicit_scope_and_rejects_replayed_keys() {
+    for args in [
+        vec![],
+        vec!["--browser", "default"],
+        vec!["--browser", "work", "--app", "Studio"],
+        vec!["--browser", "work", "--script", "tab"],
+        vec!["--app", "Studio"],
+        vec!["--match", "Kind"],
+        vec!["--memory", "absent", "--forget", "--browser", "work"],
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_carry"))
+            .args(args)
+            .env_clear()
+            .current_dir(temp.path())
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        assert_eq!(temp.path().read_dir().unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn forget_erases_recognized_private_examples_under_new_rules_and_spares_unrelated_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = tempfile::NamedTempFile::new_in(&dir)
+        .unwrap()
+        .into_temp_path();
+    let example = r#"[{"scope":"studio","item":"A","facts":{"kind":"cobalt"},"changes":[{"field":"PINCode","value":"fictional"}]}]"#;
+    for (input, erase) in [
+        ("unrelated", false),
+        (r#"[{"other":true}]"#, false),
+        (example, true),
+    ] {
+        std::fs::write(&path, input).unwrap();
+        assert!(carry::memory::Memory::open(&path).is_err());
+        let result = Command::new(env!("CARGO_BIN_EXE_carry"))
+            .arg("--memory")
+            .arg(&path)
+            .arg("--forget")
+            .env_clear()
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(if erase { 0 } else { 2 }));
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("fictional"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            if erase { "[]" } else { input }
+        );
+    }
+}
+
+#[test]
+fn inference_requires_named_evidence_and_an_explicit_loopback_model() {
+    let result = Command::new(env!("CARGO_BIN_EXE_carry"))
+        .args(["--browser", "work", "--item", "Ticket", "--infer", "Issue"])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("CARRY_MODEL_URL"));
+    assert!(result.stdout.is_empty());
+}

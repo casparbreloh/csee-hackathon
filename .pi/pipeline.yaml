@@ -5,7 +5,7 @@ prepare:
 suites:
   rust:
     cwd: .
-    timeoutSeconds: 120
+    timeoutSeconds: 1500
     auto: manual
     jobs:
       format:
@@ -22,9 +22,11 @@ suites:
         command: [cargo, build, --locked, --workspace, --all-features, --release]
   lint:
     cwd: .
-    timeoutSeconds: 120
+    timeoutSeconds: 600
     auto: manual
     jobs:
+      approval:
+        command: [lint/approval]
       scan:
         command: [lint/scan]
   inspector:

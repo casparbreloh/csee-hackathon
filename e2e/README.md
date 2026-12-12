@@ -13,6 +13,12 @@ These scripts drive the real `carry-desktop` app with real mouse and key events,
 
 On a VM, grant the permissions above once to the terminal app inside the guest. Then run the scripts from that terminal, not over SSH, which usually lacks these permissions.
 
+### The shared `carry-play` VM
+
+`carry-play` stays running **with the Carry share**, which [Run in background](../crates/desktop/docs/background.md) needs. Start or restart it only through `e2e/vm-start.sh` (or `vm_start` in [`vmlib.sh`](vmlib.sh)). It reuses a warm VM that already has the share. Otherwise it takes the lock, stops the VM and runs `tart run carry-play --no-graphics --dir=carry:$HOME/CarryWork`. Never start it with a bare `tart run`, which drops the share.
+
+Every runner must hold the one lock in the **main checkout**, `<repo>/target/vm.lock` (an `mkdir` with an `owner` line), while it restarts the VM or drives the guest's GUI. `vmlib.sh` finds that path through `git rev-parse --git-common-dir`, so it is the same from every worktree. Set `E2E_VM_LOCK` or `CARRY_VM_LOCK` to override it.
+
 ## Run
 
 ```sh
