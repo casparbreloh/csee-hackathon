@@ -1,5 +1,7 @@
 # Live event inspector
 
+- To inspect the host's decision and execution timeline without starting Observation capture, use the [Carry trace stream](../../trace/README.md#inspect-or-record).
+
 - Standalone developer tool: one Rust process uses `MacosCapture`, serves built React + Mantine assets and streams normalized `Observation` JSON over server-sent events. Capture does not invoke Desktop, Agent, or a model.
 - Build the frontend with a compatible Node.js version (22.12+ on the Node 22 line): `npm --prefix crates/observation/inspector ci && npm --prefix crates/observation/inspector run build`.
 - Run `cargo run --locked -p carry-observation --bin observation-inspector` and open the printed `127.0.0.1` address. Capture starts on the first stream connection. Stop with Ctrl-C.

@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use carry_trace::{Attempt, Cause, Fact, Producer, Reason};
 use serde::Serialize;
 
 use crate::{
@@ -29,12 +30,15 @@ pub use source::{LiveSource, SourceStatus};
 const DELIVERED_LIMIT: usize = 1024;
 
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
+type ObservationInput = Box<dyn Fn(&Observation) + Send>;
 
 pub struct WatchConfig {
     profiles: RequestProfiles,
     workflows: Vec<(Workflow, DecisionMode)>,
     wake: Option<Wake>,
     changes: Option<ChangeConfig>,
+    trace: Option<Producer>,
+    input: Option<ObservationInput>,
 }
 
 impl WatchConfig {
@@ -44,7 +48,19 @@ impl WatchConfig {
             workflows: Vec::new(),
             wake: None,
             changes: None,
+            trace: None,
+            input: None,
         }
+    }
+
+    pub fn on_observation(mut self, capture: impl Fn(&Observation) + Send + 'static) -> Self {
+        self.input = Some(Box::new(capture));
+        self
+    }
+
+    pub fn with_trace(mut self, trace: Producer) -> Self {
+        self.trace = Some(trace);
+        self
     }
 
     pub fn on_trigger(mut self, wake: impl Fn() + Send + Sync + 'static) -> Self {
@@ -117,9 +133,39 @@ pub struct Trigger {
     pub session_id: String,
     pub cursor: u64,
     pub facts: Vec<NamedSignal>,
+    #[serde(skip)]
+    observation_id: String,
+    #[serde(skip)]
+    attempt: Option<Attempt>,
 }
 
 impl Trigger {
+    pub fn attempt(&self) -> Option<&Attempt> {
+        self.attempt.as_ref()
+    }
+
+    fn matched(&mut self, trace: &Producer) {
+        let attempt = trace.attempt(Cause {
+            session_id: self.session_id.clone(),
+            cursor: self.cursor,
+            observation_id: self.observation_id.clone(),
+            evidence_event_ids: self.candidate.evidence_event_ids.clone(),
+        });
+        attempt.emit(
+            Fact::Matched {
+                workflow: self.candidate.workflow_id.clone(),
+            },
+            None,
+        );
+        self.attempt = Some(attempt);
+    }
+
+    fn dropped(&self, reason: Reason) {
+        if let Some(attempt) = &self.attempt {
+            attempt.emit(Fact::Dropped { reason }, None);
+        }
+    }
+
     pub fn is_stale_at(&self, now_ms: u64) -> bool {
         self.candidate.is_stale_at(now_ms)
     }
@@ -291,6 +337,8 @@ impl Watch {
                     session_id: frame.event.session_id.clone(),
                     cursor: frame.event.sequence,
                     facts: std::mem::take(&mut slot.facts),
+                    observation_id: frame.event.event_id.clone(),
+                    attempt: None,
                 }),
                 Ok(None) => {}
                 Err(error) => {

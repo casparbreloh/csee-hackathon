@@ -3,6 +3,7 @@ mod permissions;
 mod source;
 mod status;
 mod target;
+mod trace;
 mod wake;
 
 use super::{Result, Settled, ui};
@@ -32,6 +33,10 @@ pub(super) trait Watch {
     fn rearm(&mut self);
 
     fn pause(&mut self) {}
+
+    fn shutdown(&mut self) -> Result<()> {
+        Ok(())
+    }
 
     fn note(&self) -> Option<String> {
         None
@@ -142,7 +147,7 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
                     window.close();
                     bar.remove();
                     println!("Quit");
-                    return Ok(());
+                    return source.shutdown();
                 }
             }
         }

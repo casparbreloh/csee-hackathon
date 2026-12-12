@@ -1,7 +1,9 @@
+use crate::execute::ExecutionTrace;
 use crate::{
     Adapter, Applied, Approval, Change, OfferExit, Receipt, Routine, Step, receipt::receipt,
     trace::Resolution,
 };
+use carry_trace::{Fact, ResultKind};
 use std::fmt::Display;
 
 pub struct RoutineOffer {
@@ -78,7 +80,16 @@ impl RoutineOffer {
     pub fn accept<'s, E: 's>(
         self,
         current: &Routine,
+        adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
+    ) -> Option<Executed<E>> {
+        self.accept_traced(current, adapter, None)
+    }
+
+    pub(crate) fn accept_traced<'s, E: 's>(
+        self,
+        current: &Routine,
         mut adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
+        trace: ExecutionTrace<'_>,
     ) -> Option<Executed<E>> {
         let Self {
             feedback,
@@ -90,7 +101,16 @@ impl RoutineOffer {
             feedback,
             changes: &changes,
         };
-        if routine != *current {
+        let fresh = routine == *current;
+        if let Some((attempt, id)) = trace {
+            let result = if fresh {
+                ResultKind::Passed
+            } else {
+                ResultKind::Rejected
+            };
+            attempt.emit(Fact::Acceptance { result }, Some(id));
+        }
+        if !fresh {
             approval.end(OfferExit::ContextChanged);
             return None;
         }
@@ -105,7 +125,7 @@ impl RoutineOffer {
             .zip(&mut adapters)
             .map(|(change, adapter)| (change, &mut **adapter as &mut dyn Adapter<Error = E>))
             .collect();
-        let applied = approval.accept_changes(&mut steps);
+        let applied = approval.accept_traced(&mut steps, trace);
         drop(steps);
         Some(Executed { changes, applied })
     }

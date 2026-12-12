@@ -2,10 +2,11 @@ use carry_observation::{
     capture::CaptureOptions,
     decision_step::OpenAiDecisionProvider,
     event_workflow::{DecisionMode, SignalFrame, Workflow},
-    inspector::Inspector,
+    inspector::{Inspector, TraceFeed},
     request_profiles::RequestProfiles,
 };
-use std::{error::Error, fs, path::PathBuf, time::Duration};
+use carry_trace::recording::Recording;
+use std::{error::Error, fs, io::BufReader, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Default)]
 struct ReplayOptions {
@@ -31,6 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = CaptureOptions::default();
     let mut profiles = None;
     let mut replay = ReplayOptions::default();
+    let mut trace = None;
     while let Some(arg) = args.next() {
         match arg.to_str().ok_or("invalid option encoding")? {
             "--port" => {
@@ -42,6 +44,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .parse()?
             }
             "--assets" => assets = args.next().ok_or("missing asset directory")?.into(),
+            "--carry-trace" => {
+                trace = Some(PathBuf::from(
+                    args.next().ok_or("missing Carry recording path")?,
+                ));
+            }
             "--signals" => {
                 replay.signals = Some(args.next().ok_or("missing signal trace path")?.into())
             }
@@ -74,15 +81,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--help" | "-h" => {
                 println!(
                     "observation-inspector [--port N] [--assets DIRECTORY] [--request-permission] [--purchase-selections] [--profiles PATH]\n\
-                     observation-inspector [--port N] [--assets DIRECTORY] --signals PATH --workflow PATH [--decision-record PATH | --live-decisions] [--replay-interval-ms N]"
+                     observation-inspector [--port N] [--assets DIRECTORY] --signals PATH --workflow PATH [--decision-record PATH | --live-decisions] [--replay-interval-ms N]\n\
+                     observation-inspector [--port N] --carry-trace PATH"
                 );
                 return Ok(());
             }
             arg => return Err(format!("unknown argument: {arg}").into()),
         }
     }
-    let replay = replay
-        .load(options.purchase_selections || options.request_permission || profiles.is_some())?;
+    let capture_options =
+        options.purchase_selections || options.request_permission || profiles.is_some();
+    let replay = replay.load(capture_options)?;
+    if let Some(path) = trace {
+        if replay.is_some() || capture_options {
+            return Err("Carry trace mode cannot start capture or signal replay".into());
+        }
+        let recording = Recording::read(BufReader::new(fs::File::open(path)?))?;
+        let listener = Inspector::listen(port).await?;
+        let address = listener.local_addr()?;
+        let router = TraceFeed::Saved(Arc::new(recording)).router(address);
+        println!("Carry Inspector stream: http://{address}/api/carry-trace");
+        axum::serve(listener, router).await?;
+        return Ok(());
+    }
     if let Some(path) = profiles {
         options.request_profiles = RequestProfiles::load(&path)?;
         options.purchase_selections = true;

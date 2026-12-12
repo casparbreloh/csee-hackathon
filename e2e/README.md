@@ -90,6 +90,7 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Numbers → Finder, then Tab | Numbers `P-104`, then Finder `P-104.txt` triggers in Finder. No offer while Finder is in front (`Progress: Offer waits for Numbers`). When Numbers is in front again, the offer sets the queue and moves the file. Tab verifies both, and the read-back shows `Vendor review` and the file in `Vendor review`. The same item is not offered again. |
 | Finder → Numbers, then Esc | Finder `P-105.txt`, then Numbers `P-105`: the queue offer appears in Numbers. Esc writes nothing. |
 | Pause, Resume | While paused, the same handoff for `P-106` gives no trigger and no offer. After Resume it triggers and offers again, and Esc writes nothing. Only the accepted offer wrote. |
+| Shared recording | With `jq` installed, check `carry.ndjson` for one ordered match → shown → Tab attempt with two verified read-backs, two Esc attempts with no effects, no gaps, and completion after Quit. |
 
 ## What `suggest` proves
 

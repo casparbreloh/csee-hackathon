@@ -63,7 +63,7 @@ pub(super) fn router(
         .layer(middleware::from_fn_with_state(address, local_requests_only))
 }
 
-async fn local_requests_only(
+pub(super) async fn local_requests_only(
     State(address): State<SocketAddr>,
     request: Request,
     next: Next,
@@ -104,7 +104,7 @@ fn same_origin(headers: &HeaderMap, address: SocketAddr) -> bool {
             .is_none_or(|site| site == "same-origin" || site == "none")
 }
 
-fn encode(name: &'static str, data: impl serde::Serialize) -> Event {
+pub(super) fn encode(name: &'static str, data: impl serde::Serialize) -> Event {
     Event::default()
         .event(name)
         .json_data(data)

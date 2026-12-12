@@ -63,7 +63,7 @@ observe(trigger) → due(desk, now) → decide(ready, model).await → settle(de
 - **Once per evidence.** Each (item, session, revision of the item's row) is decided once, offer or wait. Dismissing an offer and repeating the same handoff stays quiet.
 - **Fresh reads.** `fresh` rereads before presentation and `accept` rereads on Tab, both through `changes_at`. A changed read declines with `Changed`, a failed read with `Unread`.
 - **One model owner.** `decide` tries `Matcher::Identity` first. It calls the host's description matcher only when the template sets `model` and no exact match exists. The shell passes none, so live runs make no model calls.
-- **Telemetry.** The `Trace` exports kinds, counts and scores only. `Coordinator::evidence(trace_id)` returns the workflow, session, cursor and evidence ids, in process.
+- **Telemetry.** The [shared Carry trace](../../trace/README.md) connects matches, decisions, presentation and executor results without using console output as a contract. The existing Agent `Trace` still exports redacted timings and scores; `Coordinator::evidence(trace_id)` links to local evidence.
 
 ## Learned routines
 

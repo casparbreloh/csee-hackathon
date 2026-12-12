@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use carry_trace::Reason;
 use serde::Deserialize;
 
 use crate::{
@@ -35,7 +36,7 @@ pub enum SourceStatus {
 
 pub struct LiveSource {
     control: Arc<Control>,
-    triggers: mpsc::Receiver<Trigger>,
+    triggers: mpsc::Receiver<Queued>,
     changes: mpsc::Receiver<ChangeEvent>,
     progress: Arc<Mutex<Vec<WorkflowProgress>>>,
     clock: Clock,
@@ -61,13 +62,20 @@ struct ControlState {
     capture: Option<CaptureStop>,
 }
 
+struct Queued {
+    trigger: Trigger,
+    epoch: u64,
+}
+
 struct Worker {
     control: Arc<Control>,
     watch: Watch,
-    triggers: mpsc::Sender<Trigger>,
+    triggers: mpsc::Sender<Queued>,
     changes: Option<Changes>,
     edits: mpsc::Sender<ChangeEvent>,
     wake: Option<Wake>,
+    trace: Option<carry_trace::Producer>,
+    input: Option<super::ObservationInput>,
     progress: Arc<Mutex<Vec<WorkflowProgress>>>,
     runtime: tokio::runtime::Runtime,
 }
@@ -149,6 +157,8 @@ impl LiveSource {
     ) -> io::Result<Self> {
         let control = Arc::new(Control::new(SourceStatus::Running));
         let wake = config.take_wake();
+        let trace = config.trace.take();
+        let input = config.input.take();
         let changes = config.changes().cloned().map(Changes::new);
         let watch = Watch::new(config);
         let progress = Arc::new(Mutex::new(watch.progress()));
@@ -164,6 +174,8 @@ impl LiveSource {
             changes,
             edits,
             wake,
+            trace,
+            input,
             progress: progress.clone(),
             runtime,
         };
@@ -257,15 +269,21 @@ impl LiveSource {
             }
             self.control.changed.notify_all();
         }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            self.control
+                .finish(SourceStatus::Failed("capture worker panicked".into()));
+        }
+        while let Ok(queued) = self.triggers.try_recv() {
+            queued.trigger.dropped(Reason::Interrupted);
         }
     }
 
     pub fn try_recv(&self) -> Option<Trigger> {
-        while let Ok(trigger) = self.triggers.try_recv() {
-            if !trigger.is_stale_at(self.clock.now_ms()) {
-                return Some(trigger);
+        while let Ok(queued) = self.triggers.try_recv() {
+            if self.current(&queued) {
+                return Some(queued.trigger);
             }
         }
         None
@@ -275,11 +293,23 @@ impl LiveSource {
         let deadline = Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let trigger = self.triggers.recv_timeout(remaining).ok()?;
-            if !trigger.is_stale_at(self.clock.now_ms()) {
-                return Some(trigger);
+            let queued = self.triggers.recv_timeout(remaining).ok()?;
+            if self.current(&queued) {
+                return Some(queued.trigger);
             }
         }
+    }
+
+    fn current(&self, queued: &Queued) -> bool {
+        let reason = if self.control.interrupted(queued.epoch) {
+            Reason::Interrupted
+        } else if queued.trigger.is_stale_at(self.clock.now_ms()) {
+            Reason::Expired
+        } else {
+            return true;
+        };
+        queued.trigger.dropped(reason);
+        false
     }
 }
 
@@ -329,15 +359,15 @@ impl Control {
     fn finish(&self, status: SourceStatus) {
         let mut state = self.lock();
         state.capture = None;
-        state.status = if state.stopped {
-            SourceStatus::Stopped
-        } else {
-            status
+        state.status = match status {
+            SourceStatus::Failed(_) => status,
+            _ if state.stopped => SourceStatus::Stopped,
+            _ => status,
         };
         self.changed.notify_all();
     }
 
-    fn wait_while_paused(&self) -> bool {
+    fn active_epoch(&self) -> Option<u64> {
         let mut state = self.lock();
         while state.paused && !state.stopped {
             state = self
@@ -345,7 +375,7 @@ impl Control {
                 .wait(state)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
-        !state.stopped
+        (!state.stopped).then_some(state.epoch)
     }
 
     fn sleep(&self, interval: Duration) -> bool {
@@ -367,7 +397,7 @@ impl Control {
 
     fn interrupted(&self, epoch: u64) -> bool {
         let state = self.lock();
-        state.epoch != epoch || state.stopped
+        state.epoch != epoch || state.stopped || state.paused
     }
 
     fn attach(&self, capture: CaptureStop) -> u64 {
@@ -392,7 +422,7 @@ impl Worker {
             let capture = match next.take() {
                 Some(capture) => capture,
                 None => {
-                    if !self.control.wait_while_paused() {
+                    if self.control.active_epoch().is_none() {
                         return Ok(SourceStatus::Stopped);
                     }
                     MacosCapture::start(options.clone()).map_err(|error| error.to_string())?
@@ -400,14 +430,11 @@ impl Worker {
             };
             let epoch = self.control.attach(capture.stopper());
             for event in capture {
+                let event = event.map_err(|error| error.to_string())?;
                 if self.control.interrupted(epoch) {
                     break;
                 }
-                match event {
-                    Ok(event) => self.observe(&event)?,
-                    Err(_) if self.control.interrupted(epoch) => break,
-                    Err(error) => return Err(error.to_string()),
-                }
+                self.observe(epoch, &event)?;
             }
             if !self.control.interrupted(epoch) {
                 return Err("native capture ended".into());
@@ -423,11 +450,16 @@ impl Worker {
         mode: Replay,
         cursor: &AtomicU64,
     ) -> Result<SourceStatus, String> {
+        let mut previous = None;
         for (index, line) in input.lines().enumerate() {
-            if !self.control.wait_while_paused()
-                || (!interval.is_zero() && !self.control.sleep(interval))
-            {
+            if !interval.is_zero() && !self.control.sleep(interval) {
                 return Ok(SourceStatus::Stopped);
+            }
+            let Some(epoch) = self.control.active_epoch() else {
+                return Ok(SourceStatus::Stopped);
+            };
+            if previous.replace(epoch).is_some_and(|last| last != epoch) {
+                self.interrupt();
             }
             let line = line.map_err(|error| error.to_string())?;
             let invalid = || format!("replay line {} is not a valid record", index + 1);
@@ -445,7 +477,7 @@ impl Worker {
                     }
                     let event: Observation = serde_json::from_str(&line).map_err(|_| invalid())?;
                     cursor.store(event.observed_at_ms, Ordering::Release);
-                    self.observe(&event)?;
+                    self.observe(epoch, &event)?;
                 }
                 Replay::Signals => {
                     let frame: SignalFrame = serde_json::from_str(&line).map_err(|_| invalid())?;
@@ -454,7 +486,7 @@ impl Worker {
                         .runtime
                         .block_on(self.watch.ingest(&frame))
                         .map_err(|error| error.to_string());
-                    self.deliver(triggers)?;
+                    self.deliver(epoch, triggers)?;
                 }
                 Replay::Changes => {
                     let change: ChangeEvent = serde_json::from_str(&line).map_err(|_| invalid())?;
@@ -466,7 +498,10 @@ impl Worker {
         Ok(SourceStatus::Finished)
     }
 
-    fn observe(&mut self, event: &Observation) -> Result<(), String> {
+    fn observe(&mut self, epoch: u64, event: &Observation) -> Result<(), String> {
+        if let Some(input) = &self.input {
+            input(event);
+        }
         let triggers = self
             .runtime
             .block_on(self.watch.observe(event))
@@ -477,7 +512,7 @@ impl Worker {
             .map(|changes| changes.observe(event))
             .unwrap_or_default();
         self.deliver_changes(changes);
-        self.deliver(triggers)
+        self.deliver(epoch, triggers)
     }
 
     fn deliver_changes(&mut self, changes: Vec<ChangeEvent>) {
@@ -490,13 +525,27 @@ impl Worker {
         }
     }
 
-    fn deliver(&mut self, triggers: Result<Vec<Trigger>, String>) -> Result<(), String> {
+    fn deliver(
+        &mut self,
+        epoch: u64,
+        triggers: Result<Vec<Trigger>, String>,
+    ) -> Result<(), String> {
         *lock(&self.progress) = self.watch.progress();
-        for trigger in triggers? {
-            if self.triggers.send(trigger).is_ok()
-                && let Some(wake) = &self.wake
-            {
-                wake();
+        for mut trigger in triggers? {
+            if let Some(trace) = &self.trace {
+                trigger.matched(trace);
+            }
+            if self.control.interrupted(epoch) {
+                trigger.dropped(Reason::Interrupted);
+                continue;
+            }
+            match self.triggers.send(Queued { trigger, epoch }) {
+                Ok(()) => {
+                    if let Some(wake) = &self.wake {
+                        wake();
+                    }
+                }
+                Err(error) => error.0.trigger.dropped(Reason::Interrupted),
             }
         }
         Ok(())
