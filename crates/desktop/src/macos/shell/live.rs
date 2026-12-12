@@ -107,6 +107,32 @@ impl Desk for Native {
         grid
     }
 
+    fn recount_table(
+        &mut self,
+        document: &str,
+        table: &str,
+        item: &str,
+    ) -> Option<Vec<Vec<String>>> {
+        let grid = read(self.stage, "recount table", "Numbers", || {
+            Numbers::recount_grid(document, table, item)
+        })
+        .ok();
+        let grid = grid.filter(|grid| {
+            if self.stage != "fresh" {
+                return true;
+            }
+            self.board = Numbers::in_document(document);
+            self.locator
+                .read(&mut self.board, table)
+                .is_ok_and(|layout| layout == *grid)
+        });
+        self.record("Numbers", || Read::Table {
+            name: table.into(),
+            rows: grid.clone(),
+        });
+        grid
+    }
+
     fn fields(&mut self, app: &str) -> Result<Vec<Slot>> {
         let fields = read(self.stage, "fields", app, || {
             Accessibility::of(Some(app))?.slots()
@@ -406,7 +432,10 @@ impl Live {
                 candidate.changes(),
                 candidate.explicit(),
                 bundle,
-                adapter,
+                |change| match candidate.recount_document() {
+                    Some(document) => Ok(Box::new(Numbers::in_document(document)) as Box<dyn Kind>),
+                    None => adapter(change),
+                },
                 |target, change| target.locate(change),
                 &mut self.desk.locator,
                 &mut self.desk.board,
@@ -851,7 +880,9 @@ impl Watch for Live {
             let first = offered.changes()[0].clone();
             let mut shown = drawn(offered.changes(), &areas, mtm);
             offered.presentation(Presentation::Shown);
-            shown.talking();
+            if offered.can_correct() {
+                shown.talking();
+            }
             for row in items(offered.changes(), |_| true).unwrap_or_default() {
                 println!("Offer · {row}");
             }

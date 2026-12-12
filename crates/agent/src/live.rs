@@ -3,7 +3,7 @@ mod learning_trace;
 use self::learning_trace::LearningTrace;
 use crate::{
     Applied, Change, Executed, Matcher, OfferExit, Outcome, Prepared, Routine, RoutineOffer,
-    Target, Trace,
+    Target, Trace, inventory,
     learn::{self, ItemKey, Landing, Learned, ObservedEdit, Place},
     memory::{self, Memory, Origin, Recalled, Rule as Remembered},
     request::{self, Focus, Held, Intent, Reads, Request},
@@ -14,7 +14,10 @@ use crate::{
 use carry_observation::{
     changes::{ChangeEvent, Presence, Spot},
     event_workflow::{SignalValue, Workflow},
-    live_source::{Captured, Trigger, WatchConfig},
+    live_source::{
+        Captured, INVENTORY_RECOUNT, RecountEvidence, RecountPermit, Trigger, WatchConfig,
+        inventory_recount,
+    },
     request_profiles::RequestProfiles,
 };
 use carry_trace::{
@@ -106,6 +109,14 @@ pub trait Desk {
     type Error;
     fn frontmost(&mut self, app: &str) -> bool;
     fn table(&mut self, app: &str, table: &str) -> Result<Vec<Vec<String>>, Self::Error>;
+    fn recount_table(
+        &mut self,
+        _document: &str,
+        _table: &str,
+        _item: &str,
+    ) -> Option<Vec<Vec<String>>> {
+        None
+    }
     fn fields(&mut self, app: &str) -> Result<Vec<Slot>, Self::Error>;
     fn folder(&mut self, app: &str, folder: &str) -> Result<Vec<String>, Self::Error>;
     fn folders(&mut self, _app: &str, _folder: &str) -> Result<Vec<String>, Self::Error> {
@@ -386,6 +397,7 @@ struct Recall {
 #[derive(Clone)]
 enum Source {
     Workflow(RoutineTemplate),
+    Recount(RecountEvidence, RecountPermit),
     Learned(Learned),
     Request(Box<Request>),
     Recall(Box<Recall>),
@@ -395,6 +407,7 @@ impl Source {
     fn anchor(&self) -> &str {
         match self {
             Self::Workflow(template) => template.anchor(),
+            Self::Recount(..) => inventory::APP,
             Self::Learned(learned) => learned.app(),
             Self::Request(request) => request.focus.app().unwrap_or_default(),
             Self::Recall(recall) => &recall.app,
@@ -405,7 +418,7 @@ impl Source {
         match self {
             Self::Workflow(template) => template.reads_focus(),
             Self::Learned(learned) => learned.reads_focus(),
-            Self::Request(_) => true,
+            Self::Request(_) | Self::Recount(..) => true,
             Self::Recall(recall) => {
                 matches!(recall.at, Spot::Field { .. })
                     || recall.fallback.as_ref().is_some_and(Learned::reads_focus)
@@ -416,7 +429,7 @@ impl Source {
     fn model(&self) -> bool {
         match self {
             Self::Workflow(template) => template.model,
-            Self::Learned(_) | Self::Recall(_) => false,
+            Self::Learned(_) | Self::Recall(_) | Self::Recount(..) => false,
             Self::Request(_) => true,
         }
     }
@@ -425,12 +438,19 @@ impl Source {
         matches!(self, Self::Learned(_) | Self::Recall(_))
     }
 
+    fn observation_current(&self) -> bool {
+        match self {
+            Self::Recount(_, permit) => permit.current(),
+            _ => true,
+        }
+    }
+
     fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Routine, u64)> {
         match self {
             Self::Workflow(template) => template.build(item, session, desk),
             Self::Learned(learned) => learned.build(item, session, desk),
             Self::Recall(recall) => recall.fallback.as_ref()?.build(item, session, desk),
-            Self::Request(_) => None,
+            Self::Request(_) | Self::Recount(..) => None,
         }
     }
 
@@ -521,6 +541,8 @@ impl Context {
     fn retirement(&self, generation: u64, now_ms: u64) -> Option<OfferExit> {
         if self.generation != generation {
             Some(OfferExit::Superseded)
+        } else if !self.source.observation_current() {
+            Some(OfferExit::ContextChanged)
         } else if now_ms > self.deadline_ms {
             Some(OfferExit::TimedOut)
         } else {
@@ -535,6 +557,7 @@ impl Context {
 
 enum Work {
     Build(Routine),
+    Recount(Change),
     Hear(Box<(Request, Reads)>),
     Recall(Vec<Change>, Vec<Remembered>),
     Prepared(Box<(Bound, Trace)>),
@@ -620,6 +643,13 @@ impl Staged {
         self.offered.explicit()
     }
 
+    pub fn recount_document(&self) -> Option<&str> {
+        match &self.offered.context.source {
+            Source::Recount(evidence, _) => Some(&evidence.document),
+            _ => None,
+        }
+    }
+
     pub fn unavailable(self) {
         self.offered
             .presentation(carry_trace::Presentation::Unavailable);
@@ -684,6 +714,10 @@ impl Offered {
 
     pub fn trace_id(&self) -> &str {
         self.trace.id()
+    }
+
+    pub fn can_correct(&self) -> bool {
+        !matches!(self.context.source, Source::Recount(..))
     }
 
     pub fn presentation(&self, action: carry_trace::Presentation) {
@@ -837,6 +871,7 @@ impl Echo {
 #[derive(Default)]
 pub struct Coordinator {
     templates: Vec<RoutineTemplate>,
+    inventory_recount: bool,
     pending: Option<Pending>,
     warm: Option<Warm>,
     in_flight: Weak<Context>,
@@ -919,32 +954,16 @@ impl Coordinator {
             },
             None,
         );
-        let Some(template) = self
-            .templates
-            .iter()
-            .position(|t| t.workflow_id == trigger.candidate.workflow_id)
-        else {
-            emit(
-                attempt.as_ref(),
-                Fact::Dropped {
-                    reason: Reason::NoTemplate,
-                },
-                None,
-            );
-            return false;
+        let source = self.trigger_source(&trigger);
+        let (source, item) = match source {
+            Ok(source) => source,
+            Err(reason) => {
+                emit(attempt.as_ref(), Fact::Dropped { reason }, None);
+                return false;
+            }
         };
-        if !names_item(&trigger) {
-            emit(
-                attempt.as_ref(),
-                Fact::Dropped {
-                    reason: Reason::InvalidEvidence,
-                },
-                None,
-            );
-            return false;
-        }
         let identity = Identity {
-            item: trigger.candidate.request_id.clone(),
+            item,
             session: trigger.session_id.clone(),
             at_ms: trigger
                 .facts
@@ -966,7 +985,7 @@ impl Coordinator {
         self.start(Pending {
             attempt,
             held: None,
-            source: Source::Workflow(self.templates[template].clone()),
+            source,
             identity,
             evidence: Evidence {
                 workflow_id: trigger.candidate.workflow_id,
@@ -978,6 +997,38 @@ impl Coordinator {
             tried: false,
         });
         true
+    }
+
+    fn trigger_source(&self, trigger: &Trigger) -> Result<(Source, String), Reason> {
+        if trigger.candidate.workflow_id == INVENTORY_RECOUNT {
+            if !self.inventory_recount {
+                return Err(Reason::NoTemplate);
+            }
+            let recount = trigger.recount.as_ref().ok_or(Reason::InvalidEvidence)?;
+            let permit = trigger.recount_permit().ok_or(Reason::InvalidEvidence)?;
+            if !permit.current() {
+                return Err(Reason::Interrupted);
+            }
+            if inventory::discrepancy(recount).is_none() {
+                return Err(Reason::NoOffer);
+            }
+            return Ok((
+                Source::Recount(recount.clone(), permit.clone()),
+                recount.row_key.clone(),
+            ));
+        }
+        let template = self
+            .templates
+            .iter()
+            .find(|template| template.workflow_id == trigger.candidate.workflow_id)
+            .ok_or(Reason::NoTemplate)?;
+        if !names_item(trigger) {
+            return Err(Reason::InvalidEvidence);
+        }
+        Ok((
+            Source::Workflow(template.clone()),
+            trigger.candidate.request_id.clone(),
+        ))
     }
 
     pub fn record(&mut self, edit: ObservedEdit) -> bool {
@@ -1141,7 +1192,9 @@ impl Coordinator {
 
     fn leave(&mut self, app: &str, here: &Identity) {
         let left = |source: &Source, identity: &Identity| {
-            source.learns() && source.anchor() == app && !identity.keeps(here)
+            (source.learns() || matches!(source, Source::Recount(..)))
+                && source.anchor() == app
+                && !identity.keeps(here)
         };
         if self
             .pending
@@ -1338,6 +1391,17 @@ impl Coordinator {
             return None;
         }
         let source = &pending.source;
+        if !source.observation_current() {
+            emit(
+                pending.attempt.as_ref(),
+                Fact::Dropped {
+                    reason: Reason::Interrupted,
+                },
+                None,
+            );
+            self.pending = None;
+            return None;
+        }
         if !desk.frontmost(source.anchor()) {
             if pending.tried || source.reads_focus() {
                 pending.hold(Reason::AwaitingFocus);
@@ -1350,7 +1414,20 @@ impl Coordinator {
             Source::Recall(recall) => self.memory.recall(&recall.app, &recall.at, desk),
             _ => Recalled::Nothing,
         };
-        let (work, revision) = if let Source::Request(request) = source {
+        let (work, revision) = if let Source::Recount(evidence, _) = source {
+            let Some(change) = inventory::change(evidence, desk) else {
+                emit(
+                    pending.attempt.as_ref(),
+                    Fact::Dropped {
+                        reason: Reason::ContextChanged,
+                    },
+                    None,
+                );
+                self.pending = None;
+                return None;
+            };
+            (Work::Recount(change), revision(evidence))
+        } else if let Source::Request(request) = source {
             let Some(reads) = Reads::take(&request.focus, desk) else {
                 self.pending = None;
                 return None;
@@ -1444,6 +1521,11 @@ impl Coordinator {
                 let kinds = changes.iter().map(|change| change.target.kind()).collect();
                 let trace = Measurement::start(rules.len()).finish("offer", Details::Memory(kinds));
                 (Ok(Some(Bound::Recall(changes, rules))), trace)
+            }
+            Work::Recount(change) => {
+                let trace = Measurement::start(0)
+                    .finish("offer", Details::Routine(vec![change.target.kind()]));
+                (Ok(Some(Bound::Request(vec![change]))), trace)
             }
             Work::Build(routine) => {
                 emit(context.attempt.as_ref(), Fact::Preparing, None);
@@ -1583,7 +1665,7 @@ impl Coordinator {
         let current = match &prepared {
             Bound::Routine(_) => Fresh::Routine(context.source.fresh(item, session, desk)),
             Bound::Request(changes) | Bound::Recall(changes, _) => {
-                Fresh::Request(request::fresh(changes, desk) == Ok(true))
+                Fresh::Request(fresh_changes(&context.source, changes, desk) == Ok(true))
             }
             Bound::Rule(_) => Fresh::Request(true),
         };
@@ -1791,6 +1873,7 @@ impl Coordinator {
             held.accept_if(
                 |_| Err::<Box<dyn crate::Adapter<Error = ()>>, ()>(()),
                 &mut || true,
+                None,
             );
         } else {
             held.end(OfferExit::RefreshError);
@@ -1874,8 +1957,19 @@ impl Coordinator {
             Hold::Request(held) => (held, None),
             Hold::Recall(held, rules) => (held, Some(rules)),
         };
-        let fresh = request::fresh(held.changes(), desk);
-        if self.current(&context, desk, &mut sync).is_none() {
+        let fresh = fresh_changes(&context.source, held.changes(), desk);
+        let current = self.current(&context, desk, &mut sync).is_some();
+        let result = match (current, fresh) {
+            (false, _) | (true, Ok(false)) => ResultKind::Rejected,
+            (true, Err(())) => ResultKind::Error,
+            (true, Ok(true)) => ResultKind::Passed,
+        };
+        emit(
+            context.attempt.as_ref(),
+            Fact::Acceptance { result },
+            Some(&trace),
+        );
+        if !current {
             held.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
         }
@@ -1888,9 +1982,14 @@ impl Coordinator {
                 held.end(OfferExit::ContextChanged);
                 return (Err(Declined::Changed), trace);
             }
-            Ok(true) => held.accept_if(adapter, &mut || {
-                self.current(&context, desk, &mut sync).is_some()
-            }),
+            Ok(true) => held.accept_if(
+                adapter,
+                &mut || self.current(&context, desk, &mut sync).is_some(),
+                context
+                    .attempt
+                    .as_ref()
+                    .map(|attempt| (attempt, trace.id())),
+            ),
         };
         match (rules, &context.source) {
             (Some(rules), _) => {
@@ -1899,6 +1998,7 @@ impl Coordinator {
                     self.memory.used(&rules);
                 }
             }
+            (None, Source::Recount(..)) => self.written(&done, now_ms),
             (None, Source::Request(request)) => {
                 if let Focus::Suggestion { changes } = &request.focus {
                     let corrected: Vec<Change> = done
@@ -1915,6 +2015,14 @@ impl Coordinator {
             _ => {}
         }
         (Ok(done), trace)
+    }
+}
+
+fn fresh_changes(source: &Source, changes: &[Change], desk: &mut impl Desk) -> Result<bool, ()> {
+    if let Source::Recount(evidence, _) = source {
+        Ok(inventory::change(evidence, desk).is_some_and(|change| changes == [change]))
+    } else {
+        request::fresh(changes, desk)
     }
 }
 
@@ -1935,6 +2043,8 @@ struct ConfigFile {
     workflows: Vec<Pair>,
     #[serde(default)]
     learn: bool,
+    #[serde(default)]
+    inventory_recount: bool,
 }
 
 #[derive(Deserialize)]
@@ -1949,6 +2059,7 @@ pub struct LiveConfig {
     workflows: Vec<(String, Workflow)>,
     templates: Vec<RoutineTemplate>,
     learn: bool,
+    inventory_recount: bool,
 }
 
 fn invalid(message: String) -> io::Error {
@@ -1964,9 +2075,9 @@ impl LiveConfig {
             Some(profiles) => RequestProfiles::load(&base.join(profiles))?,
             None => RequestProfiles::default(),
         };
-        if file.workflows.is_empty() && !file.learn {
+        if file.workflows.is_empty() && !file.learn && !file.inventory_recount {
             return Err(invalid(
-                "a live config needs at least one workflow or \"learn\": true".into(),
+                "a live config needs a workflow, learning, or inventory_recount".into(),
             ));
         }
         let mut workflows = Vec::new();
@@ -1993,6 +2104,11 @@ impl LiveConfig {
                     template.workflow_id
                 )));
             }
+            if id == INVENTORY_RECOUNT {
+                return Err(invalid(format!(
+                    "enable the bundled {id} with inventory_recount"
+                )));
+            }
             if workflows.iter().any(|(seen, _)| *seen == id) {
                 return Err(invalid(format!("{id} is listed twice")));
             }
@@ -2004,6 +2120,7 @@ impl LiveConfig {
             workflows,
             templates,
             learn: file.learn,
+            inventory_recount: file.inventory_recount,
         })
     }
 
@@ -2012,7 +2129,11 @@ impl LiveConfig {
     }
 
     pub fn workflow_ids(&self) -> Vec<&str> {
-        self.workflows.iter().map(|(id, _)| id.as_str()).collect()
+        self.workflows
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .chain(self.inventory_recount.then_some(INVENTORY_RECOUNT))
+            .collect()
     }
 
     pub fn into_parts(self) -> (WatchConfig, Coordinator) {
@@ -2022,6 +2143,15 @@ impl LiveConfig {
             .fold(WatchConfig::new(self.profiles), |config, (_, workflow)| {
                 config.with_workflow(workflow)
             });
-        (config, Coordinator::new(self.templates))
+        let config = if self.inventory_recount {
+            config.with_workflow(inventory_recount())
+        } else {
+            config
+        };
+        let coordinator = Coordinator {
+            inventory_recount: self.inventory_recount,
+            ..Coordinator::new(self.templates)
+        };
+        (config, coordinator)
     }
 }

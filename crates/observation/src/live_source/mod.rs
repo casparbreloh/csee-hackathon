@@ -1,4 +1,5 @@
 mod progress;
+mod recount;
 mod signals;
 mod source;
 
@@ -25,7 +26,19 @@ use crate::{
 use self::signals::{Focus, ObservationSignals};
 
 pub use progress::{ProgressState, ProgressStep, WorkflowProgress};
+pub use recount::{INVENTORY_RECOUNT, RecountEvidence, RecountPermit, STOCK_TABLE};
 pub use source::{Captured, LiveSource, SourceStatus};
+
+pub fn inventory_recount() -> Workflow {
+    Workflow::from_json(include_str!("../../workflows/inventory-recount.json"))
+        .expect("bundled inventory recount workflow")
+}
+
+fn recount_capture() -> ChangeConfig {
+    ChangeConfig::new()
+        .for_numbers_table(STOCK_TABLE)
+        .with_numbers_document_ids()
+}
 
 const DELIVERED_LIMIT: usize = 1024;
 
@@ -82,6 +95,22 @@ impl WatchConfig {
         self
     }
 
+    fn watches_recount(&self) -> bool {
+        self.uses(recount::START) || self.uses(recount::COMMIT)
+    }
+
+    pub(crate) fn capture_changes(&self) -> Option<ChangeConfig> {
+        if self.watches_recount() {
+            Some(
+                self.changes
+                    .clone()
+                    .map_or_else(recount_capture, ChangeConfig::with_numbers_document_ids),
+            )
+        } else {
+            self.changes.clone()
+        }
+    }
+
     pub(crate) fn check_capturable(&self) -> io::Result<()> {
         if self.workflows.is_empty() && self.changes.is_none() {
             return Err(invalid_input(
@@ -95,10 +124,10 @@ impl WatchConfig {
                     workflow.id
                 )));
             }
-            if let Some(signal) = workflow
-                .wait_signals()
-                .find(|signal| !ObservationSignals::captures(signal))
-            {
+            if let Some(signal) = workflow.wait_signals().find(|signal| {
+                !ObservationSignals::captures(signal)
+                    && ![recount::START, recount::COMMIT].contains(signal)
+            }) {
                 return Err(invalid_input(format!(
                     "workflow {} waits for {signal}, which live capture does not produce",
                     workflow.id
@@ -137,11 +166,19 @@ pub struct Trigger {
     observation_id: String,
     #[serde(skip)]
     attempt: Option<Attempt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recount: Option<RecountEvidence>,
+    #[serde(skip)]
+    recount_permit: Option<RecountPermit>,
 }
 
 impl Trigger {
     pub fn attempt(&self) -> Option<&Attempt> {
         self.attempt.as_ref()
+    }
+
+    pub fn recount_permit(&self) -> Option<&RecountPermit> {
+        self.recount_permit.as_ref()
     }
 
     fn matched(&mut self, trace: &Producer) {
@@ -158,15 +195,36 @@ impl Trigger {
             },
             None,
         );
+        let inputs = if let Some(recount) = &self.recount {
+            [
+                (
+                    "Initial count committed",
+                    &self.candidate.evidence_event_ids[0],
+                ),
+                ("Independent recount committed", &recount.commit_events[0]),
+                (
+                    "Reason committed for the same document and bin",
+                    &recount.commit_events[1],
+                ),
+            ]
+            .into_iter()
+            .map(|(title, id)| Input {
+                title: title.into(),
+                observation_id: Some(id.clone()),
+                seen: true,
+            })
+            .collect()
+        } else {
+            self.facts
+                .iter()
+                .map(|signal| input(&signal.name, Some(signal)))
+                .collect()
+        };
         attempt.emit(
             Emitter::Observation,
             Fact::Inputs {
                 key: workflow_key(&self.candidate.workflow_id, self.candidate.workflow_version),
-                inputs: self
-                    .facts
-                    .iter()
-                    .map(|signal| input(&signal.name, Some(signal)))
-                    .collect(),
+                inputs,
             },
             None,
         );
@@ -190,6 +248,7 @@ struct Slot {
     progress: WorkflowProgress,
     waits: Vec<String>,
     facts: Vec<NamedSignal>,
+    resume_on_app_switch: bool,
     published: Option<carry_trace::Watch>,
 }
 
@@ -293,12 +352,14 @@ pub struct Watch {
     slots: Vec<Slot>,
     trace: Option<Producer>,
     signals: ObservationSignals,
+    recount: Option<recount::RecountSignals>,
     delivered: HashSet<(String, u32, [String; 2])>,
     order: VecDeque<(String, u32, [String; 2])>,
 }
 
 impl Watch {
     pub fn new(config: WatchConfig) -> Self {
+        let recount = config.watches_recount().then(recount::RecountSignals::new);
         let slots = config
             .workflows
             .into_iter()
@@ -311,6 +372,7 @@ impl Watch {
                     workflow.version,
                 );
                 Slot {
+                    resume_on_app_switch: workflow.resume_on_app_switch,
                     engine: WorkflowEngine::new(workflow).with_decisions(decisions),
                     labels,
                     progress,
@@ -324,6 +386,7 @@ impl Watch {
             slots,
             trace: config.trace,
             signals: ObservationSignals::new(config.profiles),
+            recount,
             delivered: HashSet::new(),
             order: VecDeque::new(),
         }
@@ -345,15 +408,29 @@ impl Watch {
         event: &Observation,
         mut on_progress: impl FnMut(&WorkflowProgress),
     ) -> io::Result<Vec<Trigger>> {
-        let extracted = self.signals.extract(event);
+        let mut extracted = self.signals.extract(event);
+        let recount = self.recount.as_mut().and_then(|recount| {
+            if extracted.discontinuity {
+                recount.interrupt();
+            } else if !matches!(extracted.focus, Focus::Kept) || !extracted.accepted {
+                recount.invalidate();
+            }
+            extracted
+                .accepted
+                .then(|| recount.extract(event, &mut extracted.frame))
+                .flatten()
+        });
         for slot in &mut self.slots {
             let keep = match &extracted.focus {
                 Focus::Kept => true,
                 Focus::Lost => false,
-                Focus::Activated(app) => slot
-                    .engine
-                    .awaiting()
-                    .is_none_or(|signal| self.signals.produces(app, signal)),
+                Focus::Activated(app) => {
+                    slot.resume_on_app_switch
+                        || slot
+                            .engine
+                            .awaiting()
+                            .is_none_or(|signal| self.signals.produces(app, signal))
+                }
             };
             if !keep && slot.engine.awaiting().is_some() {
                 slot.engine.clear_binding();
@@ -364,7 +441,7 @@ impl Watch {
                 }
             }
         }
-        self.ingest_with_progress(&extracted.frame, on_progress)
+        self.ingest_frame(&extracted.frame, recount.as_ref(), on_progress)
             .await
     }
 
@@ -375,6 +452,15 @@ impl Watch {
     pub async fn ingest_with_progress(
         &mut self,
         frame: &SignalFrame,
+        on_progress: impl FnMut(&WorkflowProgress),
+    ) -> io::Result<Vec<Trigger>> {
+        self.ingest_frame(frame, None, on_progress).await
+    }
+
+    async fn ingest_frame(
+        &mut self,
+        frame: &SignalFrame,
+        recount: Option<&RecountEvidence>,
         mut on_progress: impl FnMut(&WorkflowProgress),
     ) -> io::Result<Vec<Trigger>> {
         let mut candidates = Vec::new();
@@ -402,11 +488,24 @@ impl Watch {
                     }
                     marks.extend(Mark::of(&transition, waits).map(|mark| (mark, bound)));
                     if progress.apply(labels, transition) {
+                        if progress.rule == INVENTORY_RECOUNT && progress.state == ProgressState::Candidate
+                            && let Some(evidence) = recount
+                            && let Some(step) = progress.steps.last_mut()
+                        {
+                            step.evidence.insert(1, evidence.commit_events[0].clone());
+                            step.label = "Same-bin recount and reason committed".into();
+                            step.note = Some(format!("{}: recount {}, expected {}, reason {}. Agent checks whether to offer.", evidence.row_key, evidence.recount, evidence.expected, evidence.reason));
+                        }
                         on_progress(progress);
                     }
                 })
                 .await;
             if reset {
+                if slot.progress.rule == INVENTORY_RECOUNT
+                    && let Some(recount) = &mut self.recount
+                {
+                    recount.invalidate();
+                }
                 slot.clear_watch(self.trace.as_ref());
             }
             if !marks.is_empty() {
@@ -415,12 +514,17 @@ impl Watch {
             }
             match result {
                 Ok(Some(candidate)) => candidates.push(Trigger {
+                    recount: (candidate.workflow_id == INVENTORY_RECOUNT)
+                        .then_some(recount)
+                        .flatten()
+                        .cloned(),
                     candidate,
                     session_id: frame.event.session_id.clone(),
                     cursor: frame.event.sequence,
                     facts: std::mem::take(&mut slot.facts),
                     observation_id: frame.event.event_id.clone(),
                     attempt: None,
+                    recount_permit: None,
                 }),
                 Ok(None) => {}
                 Err(error) => {
@@ -445,6 +549,11 @@ impl Watch {
             return Err(error);
         }
         candidates.retain(|trigger| self.first_delivery(&trigger.candidate));
+        for trigger in &mut candidates {
+            if trigger.recount.is_some() {
+                trigger.recount_permit = self.recount.as_ref().map(recount::RecountSignals::permit);
+            }
+        }
         Ok(candidates)
     }
 
@@ -472,6 +581,9 @@ impl Watch {
     }
 
     pub fn interrupt(&mut self, mut on_progress: impl FnMut(&WorkflowProgress)) {
+        if let Some(recount) = &mut self.recount {
+            recount.interrupt();
+        }
         for slot in &mut self.slots {
             slot.engine.clear_binding();
             slot.facts.clear();

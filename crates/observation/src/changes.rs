@@ -48,6 +48,8 @@ const TEMPORARY_SUFFIXES: &[&str] = &[
 pub struct ChangeConfig {
     file_root: Option<PathBuf>,
     denied: Vec<String>,
+    numbers_document_ids: bool,
+    numbers_table_only: Option<&'static str>,
 }
 
 impl Default for ChangeConfig {
@@ -61,6 +63,8 @@ impl ChangeConfig {
         Self {
             file_root: std::env::var_os("HOME").map(PathBuf::from),
             denied: DENIED_APPS.iter().map(|&id| id.to_owned()).collect(),
+            numbers_document_ids: false,
+            numbers_table_only: None,
         }
     }
 
@@ -76,6 +80,17 @@ impl ChangeConfig {
 
     pub fn deny(mut self, bundle_id: impl Into<String>) -> Self {
         self.denied.push(bundle_id.into());
+        self
+    }
+
+    pub(crate) fn with_numbers_document_ids(mut self) -> Self {
+        self.numbers_document_ids = true;
+        self
+    }
+
+    pub(crate) fn for_numbers_table(mut self, table: &'static str) -> Self {
+        self.numbers_table_only = Some(table);
+        self.file_root = None;
         self
     }
 
@@ -96,6 +111,8 @@ impl ChangeConfig {
         serde_json::json!({
             "denied_bundle_ids": self.denied,
             "numbers_bundle_ids": NUMBERS_APPS,
+            "numbers_document_ids": self.numbers_document_ids,
+            "numbers_table_only": self.numbers_table_only,
             "file_root": self.file_root,
         })
         .to_string()
@@ -424,7 +441,7 @@ impl Changes {
                 });
                 previous
                     .map(|previous| {
-                        diff(&previous.table, table)
+                        diff(&previous.table, table, self.config.numbers_document_ids)
                             .into_iter()
                             .map(|edit| (app.clone(), previous.window.clone(), edit))
                             .collect()
@@ -497,7 +514,7 @@ fn is_numbers(app: &AppIdentity) -> bool {
         .is_some_and(|id| NUMBERS_APPS.contains(&id))
 }
 
-fn diff(before: &TableSnapshot, after: &TableSnapshot) -> Vec<Edit> {
+fn diff(before: &TableSnapshot, after: &TableSnapshot, stable_keys: bool) -> Vec<Edit> {
     let Some(selection) = before.selection else {
         return Vec::new();
     };
@@ -527,7 +544,7 @@ fn diff(before: &TableSnapshot, after: &TableSnapshot) -> Vec<Edit> {
             ) else {
                 continue;
             };
-            if old != new {
+            if old != new && (!stable_keys || cell(after, row, key) == Some(row_key)) {
                 edits.push(Edit::Cell {
                     document: before.document.clone(),
                     table: before.table.clone(),

@@ -1,6 +1,6 @@
 # Live loop
 
-`carry-desktop --shell --live <config.json>` runs the general loop in the menu-bar shell: capture → workflow trigger → routine → offer → Tab. Nothing in it is specific to one workflow, item or app pair.
+`carry-desktop --shell --live <config.json>` runs the general loop in the menu-bar shell: capture → workflow trigger → routine → offer → Tab. Purchase handoffs use routine templates; opt-in Inventory Recount uses a deterministic Agent policy.
 
 ```sh
 cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/purchase.json
@@ -33,6 +33,12 @@ Add `"learn": true` to also learn from repeated edits, next to the workflows. Wi
 ```sh
 CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
 ```
+
+### Inventory Recount
+
+- Use [inventory-recount.json](../live/inventory-recount.json) for the [INV-02 session](../../../e2e/scenarios/inventory-recount.md). No model, examples, or routine template are needed.
+- Agent stays quiet if the committed recount matches expected stock, the evidence is unreadable or has changed, or the review fields are already populated.
+- The existing Numbers offer writes and verifies only Review and Discrepancy on the matched row. Desktop rechecks the selected row and committed values before Tab, and the adapter stays pinned to that Numbers document. Esc never writes.
 
 ### Live Trace Inspector
 
@@ -67,7 +73,7 @@ observe(trigger) → due(desk, now) → decide(ready, model).await → settle(de
     → locate → present(staged, desk, sync) → accept(offered, desk, sync, adapters) | end(exit)
 ```
 
-- **Facts stay local.** `observe` checks that every text fact in the trigger names the candidate's item, then keeps only ids for a local link. Category, history and destinations come from `Desk` reads (`table`, `fields`, `folder`), never from capture. The routine's facts are history columns.
+- **Facts stay local.** For a routine template, `observe` checks that every text fact in the trigger names the candidate's item, then keeps only ids for a local link. Category, history and destinations come from `Desk` reads (`table`, `fields`, `folder`), never from capture. The routine's facts are history columns.
 - **Same target, no forced focus.** A candidate is offered only while its anchor app is frontmost and the anchor reads back the item, and only until the candidate's `expires_at_ms`. The match can finish in another app: a Numbers → Finder match is offered when Numbers is in front again. The menu shows `Offer waits for Numbers` meanwhile.
 - **Prepared ahead.** When a trigger arrives while the anchor app is elsewhere, the first `due` still reads the history and builds the routine, and `decide` binds it, the model included. `settle` then keeps the prepared decision in the coordinator and shows nothing. Later `due` calls only check the front app, so waiting reads nothing. Once the anchor app is in front, the next `due` hands back the prepared decision, `decide` returns it at once, and `settle` does the mandatory fresh read before anything is shown. Each candidate gets one background attempt. A template with a `text` slot never reads ahead, because its fields need the app in front. A new item, a pause or the deadline drops the prepared decision. `prepared()` reports one.
 - **Item switches.** A trigger for another item supersedes the pending one. `settle` drops a late decision for the old item. A duplicate for the same item and session keeps the active offer through Tab. Ending or dropping the offer releases that item for a later revision.

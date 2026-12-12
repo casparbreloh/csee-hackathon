@@ -80,6 +80,8 @@ struct RequestProfiles: Decodable {
 struct ChangeOptions: Decodable {
     let deniedBundleIds: [String]
     let numbersBundleIds: [String]
+    let numbersDocumentIds: Bool
+    let numbersTableOnly: String?
     let fileRoot: String?
 
     static func load(_ arguments: [String]) throws -> Self? {
@@ -111,7 +113,7 @@ tell application id "BUNDLE"
             try
                 set picked to selection range of grid
             end try
-            if picked is not missing value then return (name of book) & (character id 31) & (name of grid) & (character id 31) & (name of picked)
+            if picked is not missing value and (TABLE_FILTER) then return (BOOK_KEY) & (character id 31) & (name of grid) & (character id 31) & (name of picked)
         end repeat
     end try
     return ""
@@ -142,8 +144,8 @@ tell application id "BUNDLE"
             try
                 set picked to selection range of grid
             end try
-            if picked is not missing value then
-                set bookName to name of book
+            if picked is not missing value and (TABLE_FILTER) then
+                set bookName to BOOK_KEY
                 set gridName to name of grid
                 tell grid
                     set across to column count
@@ -272,7 +274,7 @@ final class Collector {
 
     func watchesFields(_ app: NSRunningApplication) -> Bool {
         guard let changes = changes else { return false }
-        return !changes.denies(app) && !changes.isNumbers(app)
+        return changes.numbersTableOnly == nil && !changes.denies(app) && !changes.isNumbers(app)
     }
 
     func notified(_ element: AXUIElement, _ name: String) {
@@ -478,8 +480,15 @@ final class Collector {
         emit("field_left", ["app": identity(app), "value": fieldValue(element) as Any? ?? NSNull()])
     }
 
+    func appleScriptString(_ text: String) -> String {
+        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
     func runNumbers(_ template: String, _ bundleId: String) -> String? {
-        runScript(template.replacingOccurrences(of: "BUNDLE", with: bundleId))
+        let filter = changes?.numbersTableOnly.map { "name of grid is " + appleScriptString($0) } ?? "true"
+        return runScript(template.replacingOccurrences(of: "BUNDLE", with: bundleId)
+            .replacingOccurrences(of: "TABLE_FILTER", with: filter)
+            .replacingOccurrences(of: "BOOK_KEY", with: changes?.numbersDocumentIds == true ? "id of book" : "name of book"))
     }
 
     func refreshFinder() {
@@ -515,6 +524,10 @@ final class Collector {
     }
 
     func refreshNumbers() {
+        if changes?.numbersDocumentIds == true && AXIsProcessTrusted() != trusted {
+            reportPermission()
+            tableKey = nil
+        }
         guard let changes = changes, trusted, let app = currentApp, changes.isNumbers(app),
               let bundleId = app.bundleIdentifier,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
@@ -524,24 +537,33 @@ final class Collector {
             return
         }
         guard key != tableKey else { return }
+        let previous = tableKey
         tableKey = key
-        readTable(app, bundleId)
+        if !readTable(app, bundleId), changes.numbersDocumentIds {
+            tableKey = nil
+            if previous != nil {
+                unavailable("Numbers table could not be read")
+            }
+        }
     }
 
     func leaveNumbers() {
         guard tableKey != nil, let app = currentApp, let bundleId = app.bundleIdentifier else { return }
         tableKey = nil
-        readTable(app, bundleId)
+        if changes?.numbersTableOnly == nil {
+            readTable(app, bundleId)
+        }
     }
 
-    func readTable(_ app: NSRunningApplication, _ bundleId: String) {
-        guard let reply = runNumbers(numbersRead, bundleId), !reply.isEmpty else { return }
+    @discardableResult
+    func readTable(_ app: NSRunningApplication, _ bundleId: String) -> Bool {
+        guard let reply = runNumbers(numbersRead, bundleId), !reply.isEmpty else { return false }
         let parts = reply.components(separatedBy: "\u{1F}")
         guard parts.count >= 8, let headers = Int(parts[2]), let firstRow = Int(parts[3]),
               let firstColumn = Int(parts[4]), let pickedRows = Int(parts[5]),
-              let pickedColumns = Int(parts[6]), let across = Int(parts[7]), across > 0 else { return }
+              let pickedColumns = Int(parts[6]), let across = Int(parts[7]), across > 0 else { return false }
         let cells = Array(parts.dropFirst(8))
-        guard cells.count % across == 0 else { return }
+        guard cells.count % across == 0 else { return false }
         let rows = stride(from: 0, to: cells.count, by: across).map { Array(cells[$0..<($0 + across)]) }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.2)
@@ -558,6 +580,7 @@ final class Collector {
                 "rows": rows
             ]
         ])
+        return true
     }
 
     func watchFiles(_ root: String) {

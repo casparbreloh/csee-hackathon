@@ -18,6 +18,8 @@ pub(crate) enum Focus {
 pub(crate) struct Extracted {
     pub frame: SignalFrame,
     pub focus: Focus,
+    pub accepted: bool,
+    pub discontinuity: bool,
 }
 
 pub(crate) struct ObservationSignals {
@@ -72,9 +74,12 @@ impl ObservationSignals {
                 signals: vec![],
             },
             focus: Focus::Kept,
+            accepted: false,
+            discontinuity: false,
         };
         if event.schema_version != 1 {
             self.reset(String::new());
+            extracted.discontinuity = true;
             return extracted;
         }
         let same_session = self.session_id == event.session_id;
@@ -83,7 +88,9 @@ impl ObservationSignals {
         }
         if !same_session || self.sequence + 1 != event.sequence {
             self.reset(event.session_id.clone());
+            extracted.discontinuity = true;
         }
+        extracted.accepted = true;
         self.sequence = event.sequence;
         let signal = match &event.change {
             Change::AccessibilityPermission { granted } => {

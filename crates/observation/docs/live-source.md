@@ -32,12 +32,19 @@ Facts are limited to the workflow's wait signals. They include no Accessibility 
 
 ## Guarantees
 
-- **Generic signals:** live observations become named signals: `mail.request_id`, `numbers.request_id` and `finder.request_id`. Profiles decide which apps, windows and ID formats count. A signal is extracted only with Accessibility granted and only from the foreground app. A Finder file produces a signal only when it is a new selection, not the first readable baseline after activation. Capture refuses workflows that wait for any other signal; replay those with `replay_signals`.
-- **Focus:** switching to an app that does not produce the signal a workflow waits for next clears that workflow's binding. A permission change, unavailable Accessibility data, a pause, a session change or a sequence gap clears every binding. This is the generic form of the "switch directly" rule. `PurchaseTrigger` and `MailNumbersCorrelator` keep their stricter app-pair rules and their hold reasons.
+- **Generic signals:** live observations become named signals: `mail.request_id`, `numbers.request_id` and `finder.request_id`. Profiles decide which apps, windows and ID formats count. A signal is extracted only with Accessibility granted and only from the foreground app. A Finder file produces a signal only when it is a new selection, not the first readable baseline after activation. Capture also supports the two bundled recount signals below. Replay other signals with `replay_signals`.
+- **Focus:** switching to an app that does not produce the signal a workflow waits for next clears that workflow's binding. A permission change, unavailable Accessibility data, a pause, a session change or a sequence gap clears every binding. A workflow can opt into `resume_on_app_switch` to keep its original deadline across app activations; it still needs a fresh matching event and never survives a hard reset. `PurchaseTrigger` and `MailNumbersCorrelator` keep their stricter app-pair rules and their hold reasons.
 - **Interleaved handoffs:** an opt-in workflow can collect multiple item IDs in the source app and match them one by one in the next app. The focus rule still applies; this does not restore evidence after switching away. Each trigger carries only its own item's facts; workflow progress shows the latest update, not every pending item.
 - **Delivery:** each `(workflow_id, workflow_version, evidence_event_ids)` is delivered once per source, even if the same events are replayed in a later session.
 - **Trace:** `WatchConfig::with_trace` reports each bound workflow’s accepted inputs and next required signal. Match, reset and capture shutdown clear that watch. Only a delivered match allocates an attempt; the trace includes input names and observation IDs, not values.
 - **Privacy:** capture rejects `DecisionMode::Live`, so live screen data is never sent to a model. `Recorded` and `Disabled` are allowed.
+
+## Inventory Recount (INV-02)
+
+- The [bundled workflow](../workflows/inventory-recount.json) binds a committed Count 1 edit to a document ID and bin-qualified row, not a SKU selection. It expires after two minutes without extending the deadline on return.
+- The selection-driven Numbers change capture must observe both a fresh Recount edit and a subsequent Reason edit in the same visit and row. It includes expected stock and both commit event IDs for Agent, which owns the discrepancy and offer decision.
+- When recount is enabled alone, native change capture reads only the `Stock count` table in Numbers Creator Studio; it does not subscribe to Mail contents, form edits or Finder changes. Use live capture or normalized observation replay, not bare signal replay, to carry the commit facts.
+- The shared trace links the initial count, recount and reason observations without including their values in trace facts. A capture reset also invalidates a queued or visible recount offer.
 
 ## Try it
 
