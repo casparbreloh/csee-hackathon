@@ -27,12 +27,13 @@ For a **local experiment** add `--infer Issue` to an explicit `--item` command. 
 ## Verify
 
 ```sh
+lint/approval
 cargo test --locked
-cargo run --locked --bin eval -- evals/focus.jsonl
+cargo run --locked --no-default-features --bin eval -- evals/focus.jsonl
 cargo build --locked --bin carry --example browser-check
 python3 -B e2e/browser.py
 ```
 
-The last check needs `agent-browser` on PATH and `AGENT_BROWSER_EXECUTABLE_PATH` pointing to Chromium. It uses a temporary browser profile and a fictional local app.
+`lint/approval` compiles the offline evaluator without the app and checks that Rust rejects skipped, repeated or substituted approvals. The last check needs `agent-browser` on PATH and `AGENT_BROWSER_EXECUTABLE_PATH` pointing to Chromium. It uses a temporary browser profile and a fictional local app.
 
 `--trace` emits counts, timings and outcomes with no field contents. Decision time starts with the observed change and excludes rendering. The evaluator reports accuracy, interruptions and decision percentiles. `--langfuse` enables export with `LANGFUSE_BASE_URL`, `LANGFUSE_SECRET_KEY` and either `LANGFUSE_PUBLIC_KEY` or `LANGFUSE_PROJECT_ID`.

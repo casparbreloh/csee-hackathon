@@ -39,6 +39,9 @@ jobs:
       - name: Structural lints
         run: lint/scan
 
+      - name: Check headless dependencies and one-use approvals
+        run: lint/approval
+
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets --all-features
 
