@@ -35,18 +35,61 @@ tell application id "com.apple.Numbers"
         return id of book
     end if
 
+    if operation is "grid" or operation is "write" then
+        try
+            if (count of documents) is 0 then return "error:No Numbers document is open"
+            if bookID is "" then
+                set book to front document
+            else
+                set book to first document whose id is bookID
+            end if
+            set found to {}
+            repeat with candidate in sheets of book
+                repeat with grid in tables of candidate
+                    if tableName is "" or name of grid is tableName then set end of found to contents of grid
+                end repeat
+            end repeat
+            if (count of found) is 0 then return "error:No table named " & tableName
+            if (count of found) > 1 then return "error:More than one table named " & tableName
+            tell item 1 of found
+                if operation is "grid" then
+                    set across to column count
+                    set flat to value of every cell
+                    set texts to {}
+                    repeat with entry in flat
+                        set end of texts to my plain(contents of entry)
+                    end repeat
+                    set AppleScript's text item delimiters to (character id 31)
+                    return "grid:" & across & (character id 31) & (texts as text)
+                end if
+                considering case
+                    repeat with edit in edits
+                        set {r, c, rowKey, oldValue, newValue} to contents of edit
+                        if my plain(value of cell 1 of row r) is not rowKey then return "changed"
+                        if my plain(value of cell c of row r) is not oldValue then return "changed"
+                        if formula of cell c of row r is not missing value then return "changed"
+                    end repeat
+                end considering
+                repeat with edit in edits
+                    set {r, c, rowKey, oldValue, newValue} to contents of edit
+                    set value of cell c of row r to newValue
+                end repeat
+                try
+                    set {r, c} to items 1 thru 2 of item 1 of edits
+                    set selection range to range (name of cell c of row r)
+                end try
+                return "filled"
+            end tell
+        on error message number code
+            return "error:" & message
+        end try
+    end if
+
     try
         if not frontmost or (count of documents) is 0 then return ""
         set book to front document
         if id of book is not bookID or name of active sheet of book is not "Intake" then return ""
         tell table "Purchase requests" of sheet "Intake" of book
-            if operation is "read" then
-                set queueValue to value of cell "D6"
-                considering case
-                    if value of cell "A6" is "P-104" and queueValue is not missing value then return queueValue
-                end considering
-                return ""
-            end if
             if name of selection range is not "C6:C6" then return ""
             set expected to {}
             repeat with entries in sample
@@ -57,13 +100,6 @@ tell application id "com.apple.Numbers"
                 if cellsNow is not (expected & {missing value}) then return ""
             end considering
             if formula of cell "D6" is not missing value then return ""
-            if operation is "fill" then
-                set value of cell "D6" to "Vendor review"
-                try
-                    set selection range to range "D6"
-                end try
-                return "filled"
-            end if
             set AppleScript's text item delimiters to tab
             return items 5 thru -2 of cellsNow as text
         end tell
@@ -71,3 +107,8 @@ tell application id "com.apple.Numbers"
         return ""
     end try
 end tell
+
+on plain(entry)
+    if entry is missing value then return ""
+    return entry as text
+end plain

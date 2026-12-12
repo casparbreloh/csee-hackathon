@@ -1,0 +1,42 @@
+{
+  "expected": {
+    "kind": "offer",
+    "action": {
+      "branch": "follow_up",
+      "item": "O-311",
+      "date": "2026-12-14"
+    },
+    "reason": "Both orders shipped today, like O-305 and O-306",
+    "runs": 2,
+    "changes": [
+      {
+        "app": "Numbers",
+        "summary": "Mark O-311 shipped",
+        "target": {
+          "kind": "cells",
+          "table": "Orders",
+          "row": "O-311",
+          "values": [
+            {"column": "Status", "value": "Shipped", "before": "Packed"},
+            {"column": "Owner", "value": "Sam", "before": "", "guessed": true}
+          ]
+        }
+      },
+      {
+        "app": "Numbers",
+        "summary": "Fill in O-312",
+        "target": {
+          "kind": "cells",
+          "table": "Orders",
+          "row": "O-312",
+          "values": [
+            {"column": "Customer", "value": "Linden Books", "before": ""},
+            {"column": "Status", "value": "Shipped", "before": ""},
+            {"column": "Owner", "value": "Sam", "before": "", "guessed": true},
+            {"column": "Carrier", "value": "DHL", "before": ""}
+          ]
+        }
+      }
+    ]
+  }
+}
