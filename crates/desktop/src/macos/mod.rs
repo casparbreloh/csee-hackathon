@@ -135,14 +135,14 @@ pub(super) async fn run() -> Result<()> {
 
 fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
     let numbers = Numbers::open()?;
-    println!("Click the Numbers sheet to focus it");
+    println!("Click the new Numbers sample to focus it");
     let start = Instant::now();
     let (cell, method) = loop {
-        if let Some(found) = numbers.d6()? {
+        if let Some(found) = numbers.probe()? {
             break found;
         }
         if start.elapsed() >= Duration::from_secs(30) {
-            return Err("No focused Numbers window. Check Accessibility.".into());
+            return Err("Couldn’t locate D6. Check the sample and Accessibility.".into());
         }
         thread::sleep(Duration::from_millis(300));
     };
