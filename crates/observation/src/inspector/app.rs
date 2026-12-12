@@ -54,9 +54,13 @@ impl Inspector {
         }
     }
 
-    pub fn purchase() -> Self {
+    pub fn for_capture(options: &CaptureOptions) -> Self {
         Self {
-            purchase: Some(Arc::default()),
+            purchase: options.purchase_selections.then(|| {
+                Arc::new(Mutex::new(PurchaseDiagnostics::new(
+                    options.request_profiles.clone(),
+                )))
+            }),
             ..Self::new()
         }
     }
@@ -86,9 +90,7 @@ impl Inspector {
         let diagnostic = purchase
             .as_mut()
             .and_then(|purchase| purchase.ingest(&observation));
-        let replay_context = purchase
-            .as_ref()
-            .and_then(|purchase| purchase.replay_context());
+        let replay_context = purchase.as_ref().map(|purchase| purchase.replay_context());
         let _ = self.events.send(FeedEvent {
             observation,
             diagnostic,
@@ -112,10 +114,17 @@ impl Inspector {
             .as_ref()
             .map(|purchase| purchase.lock().expect("purchase diagnostics lock"));
         let events = self.events.subscribe();
-        let replay_context = purchase
-            .as_ref()
-            .and_then(|purchase| purchase.replay_context());
+        let replay_context = purchase.as_ref().map(|purchase| purchase.replay_context());
         (events, self.status.subscribe(), replay_context)
+    }
+
+    pub(super) fn replay_profiles(&self) -> Option<serde_json::Value> {
+        self.purchase.as_ref().map(|purchase| {
+            purchase
+                .lock()
+                .expect("purchase diagnostics lock")
+                .replay_profiles()
+        })
     }
 
     pub(super) fn start_capture(&self, options: CaptureOptions) {

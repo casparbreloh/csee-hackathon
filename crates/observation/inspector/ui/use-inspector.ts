@@ -84,8 +84,12 @@ export function useInspector() {
         if (typeof value.purchase_mode === 'boolean') {
           setPurchaseMode(value.purchase_mode);
           const context = value.replay_context;
-          if (context === null || isReplayContext(context)) {
-            recorder.connect(value.purchase_mode, context);
+          const profiles = value.replay_profiles;
+          if (!value.purchase_mode) {
+            recorder.connect(null, null);
+            syncRecorder();
+          } else if (isReplayContext(context) && record(profiles)) {
+            recorder.connect(context, profiles);
             syncRecorder();
           } else reportGap();
           setConnection('live');

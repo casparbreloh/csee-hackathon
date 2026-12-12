@@ -115,11 +115,15 @@ pub struct PurchaseTrigger {
 }
 
 impl PurchaseTrigger {
-    pub(crate) fn replay_context(&self) -> Option<ReplayContext> {
-        (self.state.sequence > 0).then(|| ReplayContext::PurchaseReplayContext {
+    pub(crate) fn replay_context(&self) -> ReplayContext {
+        ReplayContext::PurchaseReplayContext {
             schema_version: 1,
             state: self.state.clone(),
-        })
+        }
+    }
+
+    pub(crate) fn replay_profiles(&self) -> serde_json::Value {
+        self.profiles.replay_snapshot()
     }
 
     pub fn with_profiles(profiles: RequestProfiles) -> Self {

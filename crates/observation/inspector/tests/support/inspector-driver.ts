@@ -29,18 +29,23 @@ export class InspectorDriver {
   private response?: ServerResponse;
   private subscriptions = 0;
   private purchaseMode = false;
+  private profiles: unknown = null;
   private events = new Map<string, ReturnType<typeof fixture>>();
   constructor(private page: Page, private context: BrowserContext) {}
 
   async open(purchaseMode = false) {
     this.purchaseMode = purchaseMode;
+    if (purchaseMode) this.profiles = JSON.parse(await readFile('../profiles/purchase.v1.json', 'utf8'));
     const dist = resolve('dist');
     const server = createServer(async (req, res) => {
       if (req.url === '/api/events') {
         this.subscriptions++;
         this.response = res;
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
-        this.send('capture_status', { state: 'running', purchase_mode: purchaseMode, replay_context: null });
+        const emptyContext = { kind: 'purchase_replay_context', schema_version: 1, session_id: '', sequence: 0,
+          last_event_id: '', granted: false, app: null, request: null, finder_baseline: null };
+        this.send('capture_status', { state: 'running', purchase_mode: purchaseMode,
+          replay_context: purchaseMode ? emptyContext : null, replay_profiles: this.profiles });
         return;
       }
       const target = resolve(dist, `.${req.url === '/' ? '/index.html' : req.url}`);
@@ -270,7 +275,7 @@ export class InspectorDriver {
     const path = await download.path();
     const lines: unknown[] = (await readFile(path, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
     const recorded = Array.from({ length: 252 }, (_, index) => this.events.get(`fixture:${index + 6}`));
-    expect(lines).toEqual([this.replayContext(this.events.get('fixture:5')!), ...recorded]);
+    expect(lines).toEqual([{ ...this.replayContext(this.events.get('fixture:5')!), profiles: this.profiles }, ...recorded]);
   }
 
   async disconnectStream() { this.response?.destroy(); }

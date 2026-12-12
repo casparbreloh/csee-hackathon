@@ -9,7 +9,7 @@ export type ReplayContext = Cursor & { kind: 'purchase_replay_context'; schema_v
 export function isReplayContext(value: unknown): value is ReplayContext {
   return record(value) && value.kind === 'purchase_replay_context' && value.schema_version === 1
     && typeof value.session_id === 'string' && typeof value.last_event_id === 'string'
-    && typeof value.sequence === 'number' && Number.isSafeInteger(value.sequence) && value.sequence > 0;
+    && typeof value.sequence === 'number' && Number.isSafeInteger(value.sequence) && value.sequence >= 0;
 }
 
 export type RecordingStatus = { status: 'idle' } | { status: 'recording' | 'ready'; count: number } | { status: 'incomplete'; reason: string };
@@ -17,15 +17,15 @@ export type RecordingStatus = { status: 'idle' } | { status: 'recording' | 'read
 export class SessionRecording {
   private cursor: Cursor | null = null;
   private context: ReplayContext | null = null;
-  private purchase = false;
+  private profiles: Record<string, unknown> | null = null;
   private take: { lines: string[]; bytes: number; count: number } | null = null;
   status: RecordingStatus = { status: 'idle' };
   available = false;
 
-  connect(purchase: boolean, context: ReplayContext | null) {
-    this.purchase = purchase;
+  connect(context: ReplayContext | null, profiles: Record<string, unknown> | null) {
+    this.profiles = profiles;
     this.context = context;
-    this.cursor = context;
+    this.cursor = context?.sequence ? context : null;
     this.available = true;
   }
 
@@ -39,7 +39,7 @@ export class SessionRecording {
   receive(event: Observation, context: ReplayContext | null) {
     const matches = context !== null && context.session_id === event.session_id && context.sequence === event.sequence
       && context.last_event_id === event.event_id;
-    if (this.purchase && !matches) {
+    if (this.profiles && !matches) {
       this.interrupt('Events were missed.');
       return false;
     }
@@ -49,7 +49,7 @@ export class SessionRecording {
     this.available = true;
     if (this.status.status !== 'recording' || !this.take) return true;
     if ((previous && (previous.session_id !== event.session_id || previous.sequence + 1 !== event.sequence))
-        || (!previous && this.purchase && event.sequence !== 1)) {
+        || (!previous && this.profiles && event.sequence !== 1)) {
       this.incomplete('Events were missed.');
       return false;
     }
@@ -68,7 +68,7 @@ export class SessionRecording {
 
   start() {
     if (!this.available || this.status.status === 'recording') return;
-    const header = this.context ? JSON.stringify(this.context) + '\n' : '';
+    const header = this.context ? JSON.stringify({ ...this.context, profiles: this.profiles }) + '\n' : '';
     const bytes = encoder.encode(header).byteLength;
     if (bytes >= maxBytes) {
       this.incomplete('Recording limit reached.');

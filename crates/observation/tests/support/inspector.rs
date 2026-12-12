@@ -5,9 +5,10 @@ use axum::{
     http::{Request, StatusCode},
 };
 use carry_observation::{
-    capture::{CaptureSession, Change, NativeEvent, Observation, Selection},
+    capture::{CaptureOptions, CaptureSession, Change, NativeEvent, Observation, Selection},
     inspector::Inspector,
     purchase_trigger::replay,
+    request_profiles::RequestProfiles,
 };
 use http_body_util::BodyExt;
 use std::{net::SocketAddr, time::Duration};
@@ -38,7 +39,26 @@ impl InspectorDriver {
     }
 
     pub fn start_purchase() -> Self {
-        Self::with_publisher(Inspector::purchase())
+        Self::start_purchase_with_profiles(RequestProfiles::default())
+    }
+
+    pub fn start_purchase_with_numbers_title(title: &str) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profiles.json");
+        let profiles = include_str!("../../profiles/purchase.v1.json")
+            .replace("Carry Observation Requests", title);
+        std::fs::write(&path, profiles).unwrap();
+        let startup_profiles = RequestProfiles::load(&path).unwrap();
+        drop(directory);
+        Self::start_purchase_with_profiles(startup_profiles)
+    }
+
+    fn start_purchase_with_profiles(request_profiles: RequestProfiles) -> Self {
+        Self::with_publisher(Inspector::for_capture(&CaptureOptions {
+            purchase_selections: true,
+            request_profiles,
+            ..CaptureOptions::default()
+        }))
     }
 
     fn with_publisher(publisher: Inspector) -> Self {
@@ -292,43 +312,54 @@ impl InspectorDriver {
     }
 
     pub fn publish_purchase_before_final_selection(&mut self) {
-        let mut events = purchase_observations(include_str!("../fixtures/purchase/match.ndjson"));
-        let final_selection = events.pop().unwrap();
-        self.publish_replay(events);
-        self.replay.push(final_selection);
+        self.replay = purchase_observations(include_str!("../fixtures/purchase/match.ndjson"));
+        for event in &self.replay[..5] {
+            self.publisher.publish(event.clone());
+        }
+    }
+
+    pub fn prepare_renamed_purchase(&mut self, title: &str) {
+        self.replay = purchase_observations(
+            &include_str!("../fixtures/purchase/match.ndjson")
+                .replace("Carry Observation Requests", title),
+        );
     }
 
     #[track_caller]
-    pub fn start_recording_at_subscription(&mut self) {
+    pub fn start_recording_at_subscription(&mut self, expected_sequence: u64) {
         let (kind, status) = self.message();
         assert_eq!(kind, "capture_status");
-        let context = status
-            .get("replay_context")
-            .expect("subscriber receives replay context");
+        let mut context = status["replay_context"].clone();
         assert_eq!(context["kind"], "purchase_replay_context");
-        assert_eq!(context["sequence"], 5);
+        assert_eq!(context["sequence"], expected_sequence);
         assert_eq!(status["purchase_mode"], true);
-        self.recording_context = Some(context.clone());
+        context["profiles"] = status["replay_profiles"].clone();
+        self.recording_context = Some(context);
     }
 
-    pub fn publish_final_purchase_selection(&mut self) {
-        self.publisher.publish(self.replay.last().unwrap().clone());
+    pub fn publish_remaining_purchase(&mut self) {
+        for event in &self.replay[self.recording_context.as_ref().unwrap()["sequence"]
+            .as_u64()
+            .unwrap() as usize..]
+        {
+            self.publisher.publish(event.clone());
+        }
     }
 
     #[track_caller]
     pub fn should_replay_recorded_selection_with_live_evidence(&mut self) {
-        let (kind, payload) = self.message();
-        assert_eq!(kind, "purchase_observation");
+        let context = self.recording_context.take().unwrap();
+        let start = context["sequence"].as_u64().unwrap() as usize;
+        let mut recording = format!("{context}\n");
+        let mut payload = serde_json::Value::Null;
+        for event in self.replay[start..].to_vec() {
+            let (kind, next) = self.message();
+            assert_eq!(kind, "purchase_observation");
+            assert_eq!(next["observation"], serde_json::to_value(event).unwrap());
+            recording.push_str(&format!("{}\n", next["observation"]));
+            payload = next;
+        }
         assert_eq!(payload["diagnostic"]["status"], "triggered");
-        assert_eq!(
-            payload["observation"],
-            serde_json::to_value(self.replay.last().unwrap()).unwrap()
-        );
-        let recording = format!(
-            "{}\n{}\n",
-            self.recording_context.take().unwrap(),
-            payload["observation"]
-        );
         let mut decisions = Vec::new();
         replay::run([], recording.as_bytes(), &mut decisions).unwrap();
         let decision: serde_json::Value = serde_json::from_slice(&decisions).unwrap();
@@ -342,6 +373,12 @@ impl InspectorDriver {
             decision["evidence_event_ids"],
             serde_json::json!(["purchase-match:3", "purchase-match:6"])
         );
+    }
+
+    pub fn publish_purchase_with_numbers_title(&mut self, title: &str) {
+        let events = include_str!("../fixtures/purchase/match.ndjson")
+            .replace("Carry Observation Requests", title);
+        self.publish_replay(purchase_observations(&events));
     }
 
     pub fn publish_mismatching_purchase_with_repeated_reason(&mut self) {

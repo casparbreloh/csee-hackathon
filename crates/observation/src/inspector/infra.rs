@@ -30,6 +30,7 @@ struct InitialStatus {
     status: CaptureStatus,
     purchase_mode: bool,
     replay_context: Option<ReplayContext>,
+    replay_profiles: Option<serde_json::Value>,
 }
 
 #[derive(Clone)]
@@ -112,6 +113,7 @@ async fn events(State(state): State<StreamState>) -> Response {
         status: status.borrow_and_update().clone(),
         purchase_mode,
         replay_context,
+        replay_profiles: state.inspector.replay_profiles(),
     };
     if let Some(options) = state.capture {
         state

@@ -5,6 +5,7 @@
 - Run `cargo run --locked -p carry-observation --bin observation-inspector` and open the printed `127.0.0.1` address. Capture starts on the first stream connection. Stop with Ctrl-C.
 - Add `--port N` to change the default port (8787); `--assets DIRECTORY` serves a different built frontend. Add `--request-permission` to initiate the Accessibility prompt on first connection. After granting access, restart the inspector.
 - Add `--purchase-selections` to opt into the Numbers → Finder diagnostic mode. One capture samples the named fictional demo windows and feeds the same observations to the trigger and inspector; the inspector does not run the proposed action. Omit the flag for the standard inspector.
+- Add `--profiles PATH` to opt into purchase mode with a local [version 1 profile set](request-profiles.md) instead of the bundled one. Startup reads and validates the file before serving; invalid files stop startup with the path and reason. Native capture and matching share that startup snapshot. Restart after edits; no rebuild or hot reload.
 - The page supports iframes. If the iframe is sandboxed, it must allow scripts and preserve the inspector's origin.
 - **Privacy:** Ordinary editable text can appear in the UI and copied JSON. Use fictional data. The server binds to loopback, checks Host, rejects cross-origin stream requests, and does not write observations to disk. Do not expose it through a proxy or port forward.
 
@@ -19,7 +20,7 @@
 
 - In purchase mode, click **Record**, demonstrate the handoff, then click **Stop** and **Download**. Nothing is written or uploaded automatically. Reloading or starting another recording discards the in-memory take.
 - Recording follows the same stream in delivery order, independent of filters, Pause, Clear and the 250-event timeline. Stop freezes the take. A gap, disconnect, capture failure or limit (4,096 observations or 4 MiB including context) invalidates an active take and disables Download.
-- The NDJSON contains only observations received between Record and Stop, with their original IDs. Purchase recordings that start midstream include a versioned `purchase_replay_context` first line with the trigger's current permission, active app, pending request, Finder baseline and stream position. It does not include earlier timeline rows. Standard-mode downloads contain observations only.
+- The NDJSON contains only observations received between Record and Stop, with their original IDs. Purchase recordings begin with a versioned `purchase_replay_context` line containing the startup profiles and the trigger state at Record (permission, active app, pending request, Finder baseline, and stream position). Replay uses the embedded profile even if the original profile file was edited or removed. The download does not include earlier timeline rows. Standard-mode downloads contain observations only.
 
 From the repository root, replay a downloaded purchase recording without opening Numbers or Finder:
 
@@ -28,6 +29,13 @@ cargo run --quiet --locked --offline -p carry-observation --example purchase_tri
 ```
 
 With the default workflow, compare the emitted `evidence_event_ids` to the trigger in the inspector.
+
+## Verify a profile edit without rebuilding
+
+1. From the repository root, build once: `cargo build --locked -p carry-observation --bin observation-inspector`. Build the frontend as above.
+2. Copy [the bundled profile](../profiles/purchase.v1.json) to `profiles.json` in a scratch directory. Copy the fictional Numbers CSV to `Carry Renamed Requests.csv` and open that copy in Numbers. Keep the Finder folder name unchanged.
+3. Run `target/debug/observation-inspector --profiles PATH`, pointing `PATH` at the copy. Open the printed URL and try the match below. The renamed Numbers window is not recognized, so there is no trigger.
+4. Stop the inspector. In `numbers.window_titles`, replace the original titles with `Carry Renamed Requests` and `Carry Renamed Requests.csv`. Restart the same binary and repeat the match. The Numbers selection should now show `P-104` and the Finder trigger should link to that Numbers event.
 
 ## Verify
 

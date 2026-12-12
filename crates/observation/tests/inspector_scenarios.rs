@@ -48,10 +48,49 @@ fn a_late_subscriber_can_record_the_rest_of_a_purchase_with_the_same_evidence() 
     inspector.publish_purchase_before_final_selection();
     inspector.connect();
 
-    inspector.start_recording_at_subscription();
-    inspector.publish_final_purchase_selection();
+    inspector.start_recording_at_subscription(5);
+    inspector.publish_remaining_purchase();
 
     inspector.should_replay_recorded_selection_with_live_evidence();
+}
+
+#[test]
+fn a_recording_started_before_capture_replays_with_the_startup_profile() {
+    let title = "Carry Renamed Requests";
+    let mut inspector = InspectorDriver::start_purchase_with_numbers_title(title);
+    inspector.prepare_renamed_purchase(title);
+    inspector.connect();
+
+    inspector.start_recording_at_subscription(0);
+    inspector.publish_remaining_purchase();
+
+    inspector.should_replay_recorded_selection_with_live_evidence();
+}
+
+#[test]
+fn purchase_mode_matches_the_renamed_numbers_window_from_the_startup_profile() {
+    let mut inspector =
+        InspectorDriver::start_purchase_with_numbers_title("Carry Renamed Requests");
+    inspector.connect();
+    inspector.publish_purchase_with_numbers_title("Carry Renamed Requests");
+
+    inspector.should_report_purchase_capture_running();
+    inspector.should_report_only_purchase_diagnostics(&[(
+        6,
+        "triggered",
+        None,
+        &["purchase-match:3", "purchase-match:6"],
+    )]);
+}
+
+#[test]
+fn bundled_profile_does_not_match_the_renamed_numbers_window() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.connect();
+    inspector.publish_purchase_with_numbers_title("Carry Renamed Requests");
+
+    inspector.should_report_purchase_capture_running();
+    inspector.should_report_only_purchase_diagnostics(&[]);
 }
 
 #[test]
