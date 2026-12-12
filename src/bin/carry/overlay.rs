@@ -6,9 +6,9 @@ use rune::{
     canvas, el, row, text,
 };
 
-const INSET: f32 = 6.0;
+const INSET: f32 = 15.0;
 const MARKER: f32 = 58.0;
-const BELOW: f32 = 16.0;
+const GAP: f32 = 4.0;
 type Hint = Option<(String, Sender<()>)>;
 
 pub struct Overlay(AppHandle<OverlayHandle<Hint>>);
@@ -55,17 +55,19 @@ impl Overlay {
         self.0.update(move |hint, _| {
             let (display, x, y, scale) = position(x, y);
             if value.chars().any(char::is_control)
-                || width / scale - INSET * 2.0 < value.chars().count() as f32 * 13.0
+                || width / scale - INSET - GAP < value.chars().count() as f32 * 13.0
                 || height / scale < 16.0
             {
                 return;
             }
+            let height = height / scale;
+            let panel = height.max(22.0);
             hint.set_display(display);
             hint.set_placement(Some(OverlayPlacement::Rect {
                 x,
-                y,
-                width: width / scale + MARKER - 2.0 * INSET,
-                height: height / scale + BELOW,
+                y: y - (panel - height) / 2.0,
+                width: width / scale + MARKER,
+                height: panel,
             }));
             hint.update(move |state, _| *state = Some((value, send)));
             hint.show();
@@ -132,7 +134,6 @@ fn view(state: &Hint, _: &mut Cx<Hint>) -> El {
         .role("button")
         .label("Accept suggestion")
         .size(MARKER, 18.0)
-        .mt(8.0)
         .center_y()
         .gap(2.0)
         .hit()
@@ -147,12 +148,12 @@ fn view(state: &Hint, _: &mut Cx<Hint>) -> El {
         .child(tab);
     row()
         .pl(INSET)
+        .gap(GAP)
         .center_y()
         .child(
             text(value)
                 .font(TextStyle::new(13.0, 400.0))
-                .color(Color::srgb(0x979eb0))
-                .mb(BELOW),
+                .color(Color::srgb(0x979eb0)),
         )
         .child(marker)
 }
