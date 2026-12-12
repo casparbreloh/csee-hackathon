@@ -26,6 +26,8 @@ e2e/p104.sh esc   # dismiss: nothing changes
 | `E2E_BIN` | `target/debug/carry-desktop`, built with `cargo build --locked -p carry-desktop` if missing | Binary to test. Rebuild yourself after changes. |
 | `E2E_DISPLAY` | Display containing the Numbers window, otherwise 1 | Display index, in `CGGetActiveDisplayList` order, for screenshots and the recording. Setting it also starts the recording before launch, so sheet creation is recorded. |
 | `E2E_RECORD_SECONDS` | `60` | Recording length cap |
+| `E2E_INPUT` | `target/e2e/input`, compiled from `e2e/input.swift` when missing or older | Input and recording helper |
+| `E2E_PREBUILT` | unset | Never compile or build. `E2E_BIN` and `E2E_INPUT` must already exist. `vm.sh` sets this in the guest. |
 
 Each run writes `target/e2e/<scenario>-<mode>-<timestamp>/` with `results.txt`, `carry.log`, `recording.mov` (with `recording.log` for recorder errors), and screenshots (`ghost`, `result`, `after`, `failure`, each with a `-window` crop). The script exits with a non-zero status if any check fails. Every wait has a time limit.
 
