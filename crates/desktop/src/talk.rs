@@ -10,6 +10,11 @@ pub mod form;
 
 pub const HOLD_MS: u64 = 250;
 pub const KEY_SETTING: &str = "TalkKey";
+pub const MODEL_SETTING: &str = "CARRY_TALK_MODEL";
+
+pub fn wants_model(setting: Option<&str>) -> bool {
+    setting.is_none_or(|value| value.trim() != "0")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {

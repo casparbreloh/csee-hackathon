@@ -73,7 +73,7 @@ The history lives in process memory only. It is never written to disk, logged or
 
 ### Replies
 
-`Intent::Reply { text }` comes from the same `request::hear` call site as Do and Correct, and never produces changes. The grammar has canned replies: "hello", "can you hear me" or "are you there" → `Yes, I hear you.`; "help" or "what can you do" → a usage line. With `CARRY_TALK_MODEL=1` the model may answer greetings, help and capability questions with one short sentence (at most 240 characters), still from names only. `Coordinator::reply()` hands it to the island once. A greeting needs no selection.
+`Intent::Reply { text }` comes from the same `request::hear` call site as Do and Correct, and never produces changes. The grammar has canned replies: "hello", "can you hear me" or "are you there" → `Yes, I hear you.`; "help" or "what can you do" → a usage line. With a model configured (default; `CARRY_TALK_MODEL=0` turns it off) the model may answer greetings, help and capability questions with one short sentence (at most 240 characters), still from names only. `Coordinator::reply()` hands it to the island once. A greeting needs no selection.
 
 ### Misses
 
@@ -89,7 +89,7 @@ The history lives in process memory only. It is never written to disk, logged or
 
 ## Chat and questions
 
-Enter sends the text as a `Request` through `carry_desktop::island::ask`, with the same focus as speech. The rest of the path is shared: the grammar runs first, the model only with `CARRY_TALK_MODEL=1`, and Langfuse gets no text.
+Enter sends the text as a `Request` through `carry_desktop::island::ask`, with the same focus as speech. The rest of the path is shared: the grammar runs first, the model whenever a key is configured unless `CARRY_TALK_MODEL=0`, and Langfuse gets no text.
 
 Before the request, `island::clarify` checks a table focus that names no column, for example a selection spanning multiple columns or entire rows. A column named in the request wins. Otherwise, if the value already appears in exactly one column, that column is used. If not, the island asks `Which column gets <value>?` with the candidate columns. `Asked::choose` continues the same request. Clarification questions from the demo paths (`Decision::Ask`, `--preview`) go to the island as well. They don't print as numbered lists anymore.
 

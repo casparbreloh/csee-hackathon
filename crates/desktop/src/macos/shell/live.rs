@@ -17,7 +17,7 @@ use carry_agent::{
     Change, OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
     memory::Memory,
-    request::{Focus, Said, asks, parse},
+    request::{Focus, Said, answers, parse},
     table::Sheet,
     text::{Form, Slot},
 };
@@ -520,7 +520,7 @@ impl Live {
                 self.talk.quiet_reply(Some(reply), mtm);
                 return;
             }
-            if asks(text) {
+            if answers(text, self.talk.model().is_some()) {
                 self.asking |= self.talk.question(&mut self.coordinator, text);
                 return;
             }

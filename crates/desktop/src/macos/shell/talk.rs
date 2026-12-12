@@ -17,8 +17,8 @@ use carry_desktop::{
     island::{Miss, View, ask, language},
     shell::Wake,
     talk::{
-        KEY_SETTING, Key, Shortcut, TalkKey, Transcript, form::FocusedField, listen,
-        listen_shortcut,
+        KEY_SETTING, Key, MODEL_SETTING, Shortcut, TalkKey, Transcript, form::FocusedField, listen,
+        listen_shortcut, wants_model,
     },
 };
 use objc2::MainThreadMarker;
@@ -71,12 +71,19 @@ impl Talking {
         let hears = heard_key(key);
         front.borrow_mut().island.hear_key(hears, key.label());
         let speech = Engine::new();
-        let model = if env::var("CARRY_TALK_MODEL").is_ok_and(|value| value == "1") {
-            let (client, name) = openai()?;
-            println!("Talk model: {name}");
-            Some((client, name))
+        let model = if wants_model(env::var(MODEL_SETTING).ok().as_deref()) {
+            match openai() {
+                Ok((client, name)) => {
+                    println!("Talk model: {name}");
+                    Some((client, name))
+                }
+                Err(_) => {
+                    println!("Talk model: none, no key configured, grammar only");
+                    None
+                }
+            }
         } else {
-            println!("Talk model: none, grammar only");
+            println!("Talk model: none, {MODEL_SETTING}=0, grammar only");
             None
         };
         println!(

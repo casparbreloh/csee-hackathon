@@ -1304,7 +1304,7 @@ impl Coordinator {
     }
 
     pub fn question(&mut self, transcript: &str, session_id: &str, at_ms: u64) -> bool {
-        if !request::asks(transcript) {
+        if !request::answers(transcript, true) {
             return false;
         }
         self.asked = Some(Asked {

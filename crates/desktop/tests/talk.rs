@@ -245,3 +245,11 @@ fn aggregate_option_is_not_a_second_key_when_only_the_right_side_is_down() {
         );
     }
 }
+
+#[test]
+fn the_talk_model_is_on_unless_set_to_zero() {
+    use carry_desktop::talk::wants_model;
+    assert!(wants_model(None));
+    assert!(wants_model(Some("1")));
+    assert!(!wants_model(Some("0")));
+}

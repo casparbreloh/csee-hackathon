@@ -785,7 +785,7 @@ async fn model_answers_are_bound_by_rust() {
         async move {
             let (_, client) = model(answer);
             hear(
-                &request("anything", selected(), 1),
+                &request("set these to Wren", selected(), 1),
                 &reads,
                 Some(described(&client)),
             )
