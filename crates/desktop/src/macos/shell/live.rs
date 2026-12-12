@@ -52,6 +52,8 @@ use tokio::runtime::{Builder, Runtime};
 
 const SAFETY: Duration = Duration::from_secs(3);
 const CORRECTION: Duration = Duration::from_secs(30);
+const ANSWER: Duration = Duration::from_secs(20);
+const UNREACHED: &str = "I couldn't reach the model";
 
 static THINKING: OnceLock<Option<Runtime>> = OnceLock::new();
 
@@ -495,9 +497,12 @@ impl Live {
         wake::mark("decide · in the background");
         self.answers.ask(
             move || {
-                let decided = runtime.block_on(decide(ready, model.as_ref(), inputs.as_ref()));
+                let decided = runtime.block_on(tokio::time::timeout(
+                    ANSWER,
+                    decide(ready, model.as_ref(), inputs.as_ref()),
+                ));
                 wake::took("decide", began.elapsed());
-                decided
+                decided.map_err(|_| format!("timed out after {} s", ANSWER.as_secs()))
             },
             || wake::post(Wake::Talk),
         );
@@ -506,8 +511,17 @@ impl Live {
     fn arrived(&mut self) -> Option<Decided> {
         loop {
             match self.answers.take()? {
-                Answer::Current(decided) => return Some(decided),
-                Answer::Stale(_) => println!("Talk: dropped a stale answer"),
+                Answer::Current(decided) => {
+                    println!("Talk: answer arrived");
+                    return Some(decided);
+                }
+                Answer::Failed(kind) => {
+                    println!("Talk: answer failed · {kind}");
+                    if let Some(mtm) = MainThreadMarker::new() {
+                        self.talk.miss(Miss::Failed(UNREACHED.into()), mtm);
+                    }
+                }
+                Answer::Stale => println!("Talk: dropped a stale answer"),
             }
         }
     }

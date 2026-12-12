@@ -1760,7 +1760,7 @@ impl Coordinator {
             reply,
             goal,
         } = decided;
-        if context.generation == self.generation {
+        if context.generation == self.generation || matches!(context.source, Source::Question(_)) {
             self.replied = reply.map(|text| match self.hint.take() {
                 Some(hint) => format!("{text} {hint}"),
                 None => text,

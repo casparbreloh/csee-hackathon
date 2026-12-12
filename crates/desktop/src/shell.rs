@@ -1,6 +1,7 @@
 use carry_observation::live_source::{ProgressState, WorkflowProgress};
 use std::{
     collections::VecDeque,
+    panic::{self, AssertUnwindSafe},
     sync::mpsc::{Receiver, Sender, channel},
     thread,
     time::{Duration, Instant},
@@ -302,12 +303,15 @@ impl Wakes {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Answer<T> {
     Current(T),
-    Stale(T),
+    Failed(String),
+    Stale,
 }
 
+type Arrived<T> = (u64, Result<T, String>);
+
 pub struct Answers<T> {
-    sender: Sender<(u64, T)>,
-    receiver: Receiver<(u64, T)>,
+    sender: Sender<Arrived<T>>,
+    receiver: Receiver<Arrived<T>>,
     asked: u64,
     awaited: Option<u64>,
 }
@@ -327,7 +331,7 @@ impl<T> Default for Answers<T> {
 impl<T: Send + 'static> Answers<T> {
     pub fn ask(
         &mut self,
-        work: impl FnOnce() -> T + Send + 'static,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
         arrived: impl FnOnce() + Send + 'static,
     ) {
         self.asked += 1;
@@ -335,7 +339,9 @@ impl<T: Send + 'static> Answers<T> {
         self.awaited = Some(ticket);
         let sender = self.sender.clone();
         thread::spawn(move || {
-            if sender.send((ticket, work())).is_ok() {
+            let answer = panic::catch_unwind(AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Err("the model call panicked".to_owned()));
+            if sender.send((ticket, answer)).is_ok() {
                 arrived();
             }
         });
@@ -351,11 +357,13 @@ impl<T: Send + 'static> Answers<T> {
 
     pub fn take(&mut self) -> Option<Answer<T>> {
         let (ticket, answer) = self.receiver.try_recv().ok()?;
-        if self.awaited == Some(ticket) {
-            self.awaited = None;
-            Some(Answer::Current(answer))
-        } else {
-            Some(Answer::Stale(answer))
+        if self.awaited != Some(ticket) {
+            return Some(Answer::Stale);
         }
+        self.awaited = None;
+        Some(match answer {
+            Ok(answer) => Answer::Current(answer),
+            Err(kind) => Answer::Failed(kind),
+        })
     }
 }

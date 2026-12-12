@@ -3,7 +3,7 @@ use carry_desktop::{
         DONE_MS, Entry, Hint, History, Island, Miss, Pane, SAID_MS, TURNS, Turn, View, language,
     },
     notch::{Below, face},
-    shell::{Answer, Answers},
+    shell::{Answer, Answers, Shell, Wake, Wakes},
 };
 use std::{
     sync::mpsc::{Receiver, channel},
@@ -34,7 +34,7 @@ fn slow_model(answers: &mut Answers<String>, asked: String, delay: Duration) -> 
     answers.ask(
         move || {
             sleep(delay);
-            format!("You asked: {asked}")
+            Ok(format!("You asked: {asked}"))
         },
         move || {
             let _ = woke.send(());
@@ -345,7 +345,7 @@ fn a_cleared_chat_drops_a_late_answer() {
     wakes
         .recv_timeout(BOUND)
         .expect("the late answer still arrives");
-    assert!(matches!(answers.take(), Some(Answer::Stale(_))));
+    assert_eq!(answers.take(), Some(Answer::Stale));
     assert!(island.history().is_empty());
 }
 
@@ -366,8 +366,65 @@ fn a_newer_question_replaces_the_one_still_waiting() {
     older.recv_timeout(BOUND).expect("the older answer arrives");
     assert_eq!(
         answers.take(),
-        Some(Answer::Stale("You asked: first question".into())),
+        Some(Answer::Stale),
         "the older answer no longer counts"
     );
     assert!(!answers.waiting());
+}
+
+#[test]
+fn an_app_activation_while_waiting_keeps_the_answer_coming() {
+    let mut island = Island::new(true);
+    island.enter(Entry::Menu);
+    let mut answers = Answers::default();
+    let mut wakes = Wakes::new(Duration::from_secs(3));
+    let shell = Shell::new(true);
+    let asked = island.send("what can you do?").expect("a question");
+    let arrived = slow_model(&mut answers, asked, SLOW);
+    wakes.wake(Wake::Activated);
+    assert_eq!(wakes.due(&shell, Instant::now()), Some(Wake::Activated));
+    assert_eq!(answers.take(), None);
+    assert!(
+        answers.waiting(),
+        "an activation does not drop the question"
+    );
+    arrived
+        .recv_timeout(BOUND)
+        .expect("the answer still arrives");
+    assert_eq!(
+        answers.take(),
+        Some(Answer::Current("You asked: what can you do?".into()))
+    );
+}
+
+#[test]
+fn a_failing_model_leaves_a_miss_and_no_dots() {
+    let mut island = Island::new(true);
+    island.enter(Entry::Menu);
+    let mut answers: Answers<String> = Answers::default();
+    island.send("what can you do?").expect("a question");
+    let (woke, arrived) = channel();
+    answers.ask(
+        || panic!("the fake model fails"),
+        move || {
+            let _ = woke.send(());
+        },
+    );
+    arrived
+        .recv_timeout(BOUND)
+        .expect("a failure still wakes the shell");
+    let Some(Answer::Failed(kind)) = answers.take() else {
+        panic!("a failed model call is reported");
+    };
+    assert!(!kind.is_empty());
+    assert!(!answers.waiting());
+    island.miss(Miss::Failed("I couldn't reach the model".into()), 0);
+    let shown = drawn(&island);
+    assert!(!shown.contains(&Turn::Pending), "no dots remain: {shown:?}");
+    assert_eq!(
+        shown.last(),
+        Some(&Turn::Missed(Miss::Failed(
+            "I couldn't reach the model".into()
+        )))
+    );
 }
