@@ -161,6 +161,12 @@ fn inside(point: NSPoint, frame: &NSRect) -> bool {
         && point.y <= frame.origin.y + frame.size.height
 }
 
+pub(crate) fn line(field: &NSTextField) -> f64 {
+    field.font().map_or(16., |font| {
+        (font.ascender() - font.descender() + font.leading()).ceil()
+    })
+}
+
 pub(crate) fn field(mtm: MainThreadMarker) -> Retained<NSTextField> {
     let field = NSTextField::textFieldWithString(&NSString::new(), mtm);
     field.setBezeled(false);
@@ -268,7 +274,7 @@ impl Panel {
         };
         self.spots = spots(&scene);
         if shown.chat {
-            self.field.setFrame(field_frame(&scene));
+            self.field.setFrame(field_frame(&scene, line(&self.field)));
             if !self.docked {
                 self.view.addSubview(&self.field);
                 self.docked = true;

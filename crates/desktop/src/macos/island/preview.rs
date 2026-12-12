@@ -231,7 +231,7 @@ pub(crate) fn preview(dir: &Path, mtm: MainThreadMarker) -> Result<(), Box<dyn E
             );
             if island.chatting() {
                 let input = field(mtm);
-                input.setFrame(field_frame(&scene));
+                input.setFrame(field_frame(&scene, super::line(&input)));
                 view.addSubview(&input);
             }
             view.show(scene);

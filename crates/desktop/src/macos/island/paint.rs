@@ -525,16 +525,17 @@ fn talk(layout: &Layout, turns: &[Turn], hint: &Hint) -> Talk {
     }
 }
 
-pub(crate) fn field_frame(scene: &Scene) -> NSRect {
+pub(crate) fn field_frame(scene: &Scene, tall: f64) -> NSRect {
     let Below::Chat { turns, hint } = &scene.face.below else {
         return rect(0., 0., 0., 0.);
     };
     let talk = talk(&scene.layout, turns, hint);
+    let mid = talk.input.origin.y + talk.input.size.height / 2.;
     rect(
         talk.input.origin.x + 12.,
-        talk.input.origin.y + 5.,
+        (mid - tall / 2.).round(),
         talk.hint.origin.x - talk.input.origin.x - 20.,
-        20.,
+        tall,
     )
 }
 
@@ -748,7 +749,16 @@ fn below(scene: &Scene, accent: &NSColor) {
                 Hint::Talk(_) => ink(MUTED),
                 Hint::Allow(_) => ink(WARN),
             };
-            write(&hint_words(hint), Font::Small, &colour, talk.hint);
+            let words = hint_words(hint);
+            let tall = styled(&words, Font::Small, &colour, false).size().height;
+            let mid = talk.input.origin.y + talk.input.size.height / 2.;
+            let at = rect(
+                talk.hint.origin.x,
+                mid - tall / 2.,
+                talk.hint.size.width,
+                tall,
+            );
+            write(&words, Font::Small, &colour, at);
         }
     }
 }
