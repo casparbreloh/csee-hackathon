@@ -242,14 +242,7 @@ async fn check_execution<const N: usize>(
     assert_eq!(desks.map(|d| (d.moves, d.reads)), calls);
     let (body, scores) = exported(&trace).await;
     let scores = scores.as_array().unwrap();
-    for (name, value) in [
-        ("accepted", true),
-        ("verified_completion", outcome == "verified"),
-        ("context_changed", outcome == "context_changed"),
-    ] {
-        let score = scores.iter().find(|s| s["name"] == name).unwrap();
-        assert_eq!(score["value"], f64::from(value), "{name}");
-    }
+    assert_accepted(scores, outcome);
     let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
         .as_array()
         .unwrap();
@@ -446,26 +439,31 @@ async fn explicit_dismissal_counts_as_a_declined_offer() {
     assert_eq!(scores[0]["value"], 0.);
 }
 
-#[tokio::test]
-async fn stale_tab_records_acceptance_without_a_tool() {
-    let (output, scores) = local_exit(OfferExit::ContextChanged).await;
-    assert_eq!(
-        output,
-        json!({"kind":"offer","destination_index":1,"outcome":"context_changed"})
-    );
-    let scores = scores.as_array().unwrap();
-    assert_eq!(scores.len(), 3);
+fn assert_accepted(scores: &[Value], outcome: &str) {
     for (name, value) in [
-        ("accepted", 1.),
-        ("context_changed", 1.),
-        ("verified_completion", 0.),
+        ("accepted", true),
+        ("verified_completion", outcome == "verified"),
+        ("context_changed", outcome == "context_changed"),
     ] {
-        assert!(
-            scores
-                .iter()
-                .any(|s| s["name"] == name && s["value"] == value),
-            "{name}"
+        let score = scores.iter().find(|s| s["name"] == name).unwrap();
+        assert_eq!(score["value"], f64::from(value), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn tab_recheck_distinguishes_changed_context_from_a_read_error_without_a_tool() {
+    for (exit, outcome) in [
+        (OfferExit::ContextChanged, "context_changed"),
+        (OfferExit::RefreshError, "refresh_error"),
+    ] {
+        let (output, scores) = local_exit(exit).await;
+        assert_eq!(
+            output,
+            json!({"kind":"offer","destination_index":1,"outcome":outcome})
         );
+        let scores = scores.as_array().unwrap();
+        assert_eq!(scores.len(), 3);
+        assert_accepted(scores, outcome);
     }
 }
 

@@ -28,6 +28,7 @@ pub enum OfferExit {
     Dismissed,
     TimedOut,
     ContextChanged,
+    RefreshError,
 }
 
 pub(crate) enum Feedback {
