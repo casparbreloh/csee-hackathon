@@ -522,6 +522,214 @@ fn learner() -> Coordinator {
 }
 
 #[tokio::test]
+async fn learned_trace_waits_for_new_presence_then_links_verified_file_move() {
+    use carry_observation::capture::{
+        AppIdentity, CaptureSession, Change as Captured, NativeEvent,
+    };
+    use carry_trace::{Collector, Fact, Presentation, ResultKind, Source, Stage};
+
+    let collector = Collector::new(64);
+    let mut stream = collector.subscribe();
+    let mut coordinator = learner().with_trace(collector.producer());
+    let mut office = office();
+    office.front(FINDER);
+    let finder = AppIdentity {
+        pid: 7,
+        bundle_id: Some("com.apple.finder".into()),
+        name: FINDER.into(),
+    };
+    let mut capture = CaptureSession::new("learn-trace");
+    let root = "/Users/fictional";
+    let moved = |name| Captured::FileMoved {
+        from: format!("{root}/{INBOX}/{name}"),
+        to: format!("{root}/{FILED}/{name}"),
+    };
+    let picked = |name| Captured::FileSelected {
+        app: finder.clone(),
+        path: format!("{root}/{INBOX}/{name}"),
+    };
+    let recording = [
+        Captured::AccessibilityPermission { granted: true },
+        Captured::AppActivated {
+            app: finder.clone(),
+        },
+        moved("Scan-01.pdf"),
+        moved("Scan-02.pdf"),
+        picked("Scan-02.pdf"),
+        picked("Scan-03.pdf"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, change)| {
+        let at = 1_000 + index as u64 * 100;
+        let event = capture
+            .ingest(
+                NativeEvent {
+                    observed_at_ms: at,
+                    change,
+                },
+                at,
+            )
+            .unwrap();
+        serde_json::to_string(&event).unwrap()
+    })
+    .collect::<Vec<_>>();
+    let config = WatchConfig::new(RequestProfiles::default())
+        .with_changes(ChangeConfig::new().with_file_root(root));
+    let source =
+        LiveSource::replay_observations(config, Cursor::new(recording.join("\n")), Duration::ZERO);
+    assert_eq!(source.wait(DEADLINE), SourceStatus::Finished);
+    let mut changes = std::iter::from_fn(|| source.try_recv_captured_change());
+    assert_eq!(
+        coordinator.notice_captured(&changes.next().unwrap()),
+        Noticed::Recorded
+    );
+    assert_eq!(
+        coordinator.notice_captured(&changes.next().unwrap()),
+        Noticed::Recorded
+    );
+    assert!(
+        !coordinator.arrive_captured(&source.try_recv_captured_presence().unwrap(), &mut office)
+    );
+    let before = stream.read();
+    assert!(before.iter().all(|event| event.attempt_id.is_none()));
+    let [first, repeated] = before.as_slice() else {
+        panic!("two learned progress updates");
+    };
+    let (Fact::Watch { watch: first }, Fact::Watch { watch: repeated }) =
+        (&first.fact, &repeated.fact)
+    else {
+        panic!("watch facts");
+    };
+    assert_eq!(first.source, Source::Learned);
+    assert_eq!(first.key, repeated.key);
+    assert_eq!(
+        first
+            .inputs
+            .iter()
+            .map(|input| input.seen)
+            .collect::<Vec<_>>(),
+        [true, false, false]
+    );
+    assert_eq!(
+        repeated
+            .inputs
+            .iter()
+            .map(|input| input.observation_id.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("learn-trace:3"), Some("learn-trace:4"), None]
+    );
+
+    assert!(
+        coordinator.arrive_captured(&source.try_recv_captured_presence().unwrap(), &mut office)
+    );
+    let offer = offered(&mut coordinator, &mut office, 1_600).await.unwrap();
+    offer.presentation(Presentation::Shown);
+    offer.presentation(Presentation::Tab);
+    assert!(verified(
+        &tab(&mut coordinator, offer, &mut office, 1_700)
+            .0
+            .unwrap()
+            .applied
+    ));
+
+    let events = stream.read();
+    let attempt = events[0].attempt_id.unwrap();
+    assert_eq!(
+        events[0].fact,
+        Fact::Proposed {
+            source: Source::Learned
+        }
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event.attempt_id == Some(attempt) && event.cause.is_none())
+    );
+    let Fact::Inputs { key, inputs } = &events[1].fact else {
+        panic!("linked inputs");
+    };
+    assert_eq!(*key, repeated.key);
+    assert_eq!(inputs[2].observation_id.as_deref(), Some("learn-trace:6"));
+    assert!(events.iter().any(|event| event.fact
+        == Fact::Effect {
+            index: 0,
+            stage: Stage::ReadBack,
+            result: ResultKind::Passed
+        }));
+    let serialized = serde_json::to_string(&events).unwrap();
+    for private in ["Scan-", "Scans/", root] {
+        assert!(!serialized.contains(private));
+    }
+}
+
+#[test]
+fn learned_watches_survive_an_attempt_until_reset_without_inventing_evidence_ids() {
+    use carry_trace::{Collector, Fact};
+
+    let collector = Collector::new(32);
+    let mut trace = collector.subscribe();
+    let mut coordinator = learner().with_trace(collector.producer());
+    let mut office = office();
+    office.focus("Request R-502");
+    two_forms().play(&mut coordinator, &mut office);
+    office.front(NUMBERS);
+    two_triaged().play(&mut coordinator, &mut office);
+    let mut active = std::collections::BTreeMap::new();
+    for event in trace.read() {
+        assert_eq!(event.attempt_id, None);
+        match event.fact {
+            Fact::Watch { watch } => {
+                assert!(
+                    watch
+                        .inputs
+                        .iter()
+                        .all(|input| input.observation_id.is_none())
+                );
+                active.insert(watch.key, watch.title);
+            }
+            Fact::WatchCleared { key } => {
+                active.remove(&key);
+            }
+            fact => panic!("unexpected fact before a match: {fact:?}"),
+        }
+    }
+    let pending = active
+        .into_iter()
+        .map(|(key, title)| (title, key))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(pending.len(), 2);
+
+    Tape::new()
+        .row(3_000, "R-3")
+        .play(&mut coordinator, &mut office);
+    let events = trace.read();
+    assert!(events.iter().all(|event| event.attempt_id.is_some()));
+    let Fact::Inputs { key, inputs } = &events[1].fact else {
+        panic!("expected attempt inputs");
+    };
+    assert!(
+        inputs
+            .iter()
+            .all(|input| input.seen && input.observation_id.is_none())
+    );
+
+    assert_eq!(key, &pending["Repeated table edit"]);
+
+    coordinator.forget();
+    let reset = trace.read();
+    assert_eq!(reset.len(), 2);
+    assert!(reset.iter().all(|event| event.attempt_id.is_none()));
+    for key in pending.values() {
+        assert!(
+            reset
+                .iter()
+                .any(|event| event.fact == Fact::WatchCleared { key: key.clone() })
+        );
+    }
+}
+
+#[tokio::test]
 async fn two_rows_by_hand_then_the_third_row_is_offered_once_and_tab_verifies() {
     let mut office = office();
     office.front(NUMBERS);

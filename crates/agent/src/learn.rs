@@ -138,10 +138,10 @@ pub struct Landing {
 
 #[derive(Clone, Debug, Default)]
 pub struct History {
-    edits: VecDeque<ObservedEdit>,
+    edits: VecDeque<(ObservedEdit, Option<String>)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Shape {
     Cells { table: String, columns: Vec<String> },
     Text { labels: Vec<String> },
@@ -176,6 +176,40 @@ struct Example {
     item: ItemKey,
     at_ms: u64,
     net: Net,
+    observation_id: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Pattern {
+    app: String,
+    shape: Shape,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct Demonstration {
+    item: ItemKey,
+    at_ms: u64,
+    pub(crate) observation_id: Option<String>,
+}
+
+impl From<Example> for Demonstration {
+    fn from(example: Example) -> Self {
+        Self {
+            item: example.item,
+            at_ms: example.at_ms,
+            observation_id: example.observation_id,
+        }
+    }
+}
+
+impl Pattern {
+    pub(crate) fn title(&self) -> &'static str {
+        match self.shape {
+            Shape::Cells { .. } => "Repeated table edit",
+            Shape::Text { .. } => "Repeated field edit",
+            Shape::File { .. } => "Repeated file move",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -346,13 +380,18 @@ impl History {
     pub const CAPACITY: usize = 256;
 
     pub fn record(&mut self, edit: ObservedEdit) -> bool {
+        self.record_at(edit, None)
+    }
+
+    pub(crate) fn record_at(&mut self, edit: ObservedEdit, observation_id: Option<&str>) -> bool {
         if !well_formed(&edit) {
             return false;
         }
         if self.edits.len() == Self::CAPACITY {
             self.edits.pop_front();
         }
-        self.edits.push_back(edit);
+        self.edits
+            .push_back((edit, observation_id.map(str::to_owned)));
         true
     }
 
@@ -385,7 +424,7 @@ impl History {
 
     fn examples(&self) -> Vec<Example> {
         let mut examples: Vec<Example> = Vec::new();
-        for edit in &self.edits {
+        for (edit, observation_id) in &self.edits {
             let found = examples.iter_mut().find(|example| {
                 example.app == edit.app
                     && example.item == edit.item
@@ -393,7 +432,10 @@ impl History {
             });
             match found {
                 Some(example) => {
-                    example.at_ms = example.at_ms.max(edit.at_ms);
+                    if edit.at_ms >= example.at_ms {
+                        example.at_ms = edit.at_ms;
+                        example.observation_id.clone_from(observation_id);
+                    }
                     example.net.fold(&edit.target);
                 }
                 None => {
@@ -404,6 +446,7 @@ impl History {
                         item: edit.item.clone(),
                         at_ms: edit.at_ms,
                         net,
+                        observation_id: observation_id.clone(),
                     });
                 }
             }
@@ -419,6 +462,24 @@ impl History {
             .collect();
         settled.sort_by_key(|example| example.at_ms);
         settled
+    }
+
+    pub(crate) fn patterns(&self) -> BTreeMap<Pattern, Vec<Demonstration>> {
+        let mut patterns: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for example in self.examples().into_iter().rev() {
+            let pattern = Pattern {
+                app: example.app.clone(),
+                shape: example.net.shape(),
+            };
+            let examples = patterns.entry(pattern).or_default();
+            if examples.len() < MIN_EXAMPLES {
+                examples.push(example.into());
+            }
+        }
+        for examples in patterns.values_mut() {
+            examples.reverse();
+        }
+        patterns
     }
 
     pub fn learned(&self, landing: &Landing) -> Option<Learned> {
@@ -495,6 +556,19 @@ fn choose(candidates: Vec<(Value, String)>, latest: &str) -> Choice {
 }
 
 impl Learned {
+    pub(crate) fn observation_ids(&self) -> impl Iterator<Item = Option<&str>> {
+        self.examples
+            .iter()
+            .map(|example| example.observation_id.as_deref())
+    }
+
+    pub(crate) fn pattern(&self) -> Pattern {
+        Pattern {
+            app: self.app.clone(),
+            shape: self.shape.clone(),
+        }
+    }
+
     pub fn app(&self) -> &str {
         &self.app
     }

@@ -108,6 +108,13 @@ Compare the `crates/desktop/src/macos/` records in the two reports. Both scenari
 
 Screenshots are cropped to the status item, the menu, the Recent and Cursor colour submenus and the Permissions window (`*-crop.png`).
 
+## Inspect a `live-loop` run
+
+- Rebuild `carry-desktop` before running; the script reuses an existing binary.
+- In the printed run directory, `carry.ndjson` is the attempt timeline, `inputs.ndjson` contains observations, Desk reads and decision checkpoints, and `run.json` records the binary hash, checkout revision and live configuration. The binary hash identifies the actual executable even when it came from another checkout.
+- Inspect even a failed run: `jq -c 'select(.record == "input") | .input' inputs.ndjson` from its run directory. The background writer flushes records as they arrive. A failed or killed run can lack the final `complete` record; use it for diagnosis, not scoring.
+- Inputs are captured automatically for this fictional scenario. A recorded decision is not a label. Use the [Agent evaluation fixtures](../crates/agent/README.md#compare-two-builds) to measure improvements.
+
 ## What `live-loop` proves
 
 `e2e/live-loop.sh` starts `carry-desktop --shell --live crates/desktop/live/purchase.json` with live capture. It opens a fictional `Carry Observation Requests.csv` in Numbers (table renamed to `Purchase requests`) and a `Carry Observation Intake` folder with `P-104.txt` to `P-106.txt` under a fresh `CARRY_FILE_ROOT`. Selections are made with AppleScript. Nothing clicks the target cell, and the scenario never focuses an app on Carry's behalf. It needs the capture helper at the path baked into the binary.
@@ -118,6 +125,7 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Numbers → Finder, then Tab | Numbers `P-104`, then Finder `P-104.txt` triggers in Finder. No offer while Finder is in front (`Progress: Offer waits for Numbers`). When Numbers is in front again, the offer sets the queue and moves the file. Tab verifies both, and the read-back shows `Vendor review` and the file in `Vendor review`. The same item is not offered again. |
 | Finder → Numbers, then Esc | Finder `P-105.txt`, then Numbers `P-105`: the queue offer appears in Numbers. Esc writes nothing. |
 | Carry active off, on | While inactive, the same handoff for `P-106` gives no trigger and no offer. Turned on, it triggers and offers again, and Esc writes nothing. Only the accepted offer wrote. |
+| Shared recording | With `jq` installed, check `carry.ndjson` for one ordered match → shown → Tab attempt with two verified read-backs, two Esc attempts with no effects, no gaps, and completion after Quit. Check the same run in `inputs.ndjson` for observations, Desk reads and the exact context and output for prepared offers. |
 
 ## What `learn` proves
 
