@@ -35,7 +35,7 @@ fn sending_chat_text_thinks_and_hands_the_text_back_once() {
         island.send("  set these to Vendor review "),
         Some("set these to Vendor review".to_owned())
     );
-    assert!(!island.chatting());
+    assert!(island.chatting(), "the chat stays open while Carry thinks");
     assert_eq!(
         island.view(),
         &View::Thinking {
@@ -312,4 +312,52 @@ fn question_shortcuts_only_take_one_plain_key_for_a_visible_choice_in_the_origin
     }
     let mut unknown = QuestionKeys::new(None, 2);
     assert_eq!(unknown.press(None, key(b'1'), true), None);
+}
+
+#[test]
+fn a_click_on_the_open_notch_closes_every_expanded_state() {
+    let open = |change: &dyn Fn(&mut Island)| {
+        let mut island = Island::new(true);
+        change(&mut island);
+        island
+    };
+    let states = [
+        open(&|i| i.open()),
+        open(&|i| i.answer(vec!["Set 2 rows to Hold".into()])),
+        open(&|i| i.reply("Yes, I hear you.", 0)),
+        open(&|i| i.miss(Miss::Unknown("paint it blue".into()), 0)),
+        open(&|i| i.settled("All 2 changes verified", true, 0)),
+    ];
+    for mut island in states {
+        island.toggle();
+        assert_eq!(*island.view(), View::Compact);
+        assert!(!island.chatting());
+    }
+    let mut island = Island::new(true);
+    assert!(!island.toggle());
+    assert!(island.chatting());
+    assert!(island.toggle());
+    assert!(!island.expanded());
+}
+
+#[test]
+fn a_click_while_listening_or_thinking_changes_nothing() {
+    let mut island = Island::new(true);
+    island.listen();
+    island.toggle();
+    assert!(matches!(island.view(), View::Listening { .. }));
+    island.heard("set these to Hold");
+    island.toggle();
+    assert!(matches!(island.view(), View::Thinking { .. }));
+}
+
+#[test]
+fn a_click_beside_the_job_pills_leaves_the_job_on_screen() {
+    let mut island = Island::new(true);
+    island.working(4, "Press Save");
+    assert!(!island.toggle());
+    assert!(matches!(island.view(), View::Working { .. }));
+    island.waiting("Send?");
+    assert!(!island.toggle());
+    assert!(matches!(island.view(), View::Waiting { .. }));
 }

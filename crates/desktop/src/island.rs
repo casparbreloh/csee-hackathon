@@ -50,6 +50,7 @@ pub struct Display {
     pub top_inset: f64,
     pub menu_bar: f64,
     pub notch: Option<(f64, f64)>,
+    pub scale: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +137,7 @@ pub enum Turn {
         line: String,
         verified: bool,
     },
+    Pending,
 }
 
 impl Turn {
@@ -151,6 +153,7 @@ impl Turn {
             Self::Reply(_) => "reply",
             Self::Missed(_) => "miss",
             Self::Done { .. } => "done",
+            Self::Pending => "thinking",
         }
     }
 }
@@ -235,6 +238,56 @@ pub enum View {
         line: String,
         verified: bool,
     },
+    Working {
+        step: usize,
+        action: String,
+    },
+    Waiting {
+        question: String,
+    },
+}
+
+pub fn working_line(step: usize, action: &str) -> String {
+    match step {
+        0 => action.trim().to_owned(),
+        step => format!("Step {step} · {}", action.trim()),
+    }
+}
+
+pub fn waiting_line(question: &str) -> String {
+    format!("Waiting for you: {}", question.trim())
+}
+
+pub const APPROVE: &str = "Approve";
+pub const STOP: &str = "Stop";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobAnswer {
+    Approve,
+    Stop,
+}
+
+pub fn job_options(view: &View) -> Vec<String> {
+    match view {
+        View::Waiting { .. } => vec![APPROVE.into(), STOP.into()],
+        View::Working { .. } => vec![STOP.into()],
+        _ => Vec::new(),
+    }
+}
+
+pub fn job_choice(view: &View, choice: usize) -> Option<JobAnswer> {
+    match job_options(view).get(choice).map(String::as_str) {
+        Some(APPROVE) => Some(JobAnswer::Approve),
+        Some(STOP) => Some(JobAnswer::Stop),
+        _ => None,
+    }
+}
+
+pub fn listened(view: &View, chatting: bool) -> usize {
+    match view {
+        View::Question { options, .. } if !chatting => options.len(),
+        _ => 0,
+    }
 }
 
 #[derive(Debug)]
@@ -369,7 +422,6 @@ impl Island {
 
     pub fn heard(&mut self, text: &str) {
         let asked = text.trim().to_owned();
-        self.chat = false;
         self.history.push(Turn::You(asked.clone()));
         self.view = View::Thinking { asked };
     }
@@ -390,7 +442,6 @@ impl Island {
 
     pub fn ask(&mut self, question: &str, mut options: Vec<String>) {
         options.truncate(CHOICES);
-        self.chat = false;
         self.history.push(Turn::Question {
             question: question.to_owned(),
             options: options.clone(),
@@ -408,6 +459,22 @@ impl Island {
         let chosen = options.get(index)?.clone();
         self.heard(&chosen);
         Some(chosen)
+    }
+
+    pub fn pick(&self, text: &str) -> Option<usize> {
+        let View::Question { options, .. } = &self.view else {
+            return None;
+        };
+        let text = text.trim();
+        text.parse::<usize>()
+            .ok()
+            .filter(|number| (1..=options.len()).contains(number))
+            .map(|number| number - 1)
+            .or_else(|| {
+                options
+                    .iter()
+                    .position(|option| option.eq_ignore_ascii_case(text))
+            })
     }
 
     pub fn key(&mut self, typed: char) -> Option<String> {
@@ -428,7 +495,6 @@ impl Island {
     }
 
     pub fn settled(&mut self, line: &str, verified: bool, now_ms: u64) {
-        self.chat = false;
         self.history.push(Turn::Done {
             line: line.to_owned(),
             verified,
@@ -440,6 +506,28 @@ impl Island {
         self.since_ms = now_ms;
     }
 
+    pub fn working(&mut self, step: usize, action: &str) {
+        self.chat = false;
+        self.view = View::Working {
+            step,
+            action: action.trim().to_owned(),
+        };
+    }
+
+    pub fn waiting(&mut self, question: &str) {
+        let turn = Turn::Question {
+            question: waiting_line(question),
+            options: Vec::new(),
+        };
+        if self.history.last() != Some(&turn) {
+            self.history.push(turn);
+        }
+        self.chat = false;
+        self.view = View::Waiting {
+            question: question.trim().to_owned(),
+        };
+    }
+
     pub fn dismissed(&mut self) {
         self.view = View::Compact;
     }
@@ -447,6 +535,27 @@ impl Island {
     pub fn escape(&mut self) {
         self.chat = false;
         self.view = View::Compact;
+    }
+
+    pub fn toggle(&mut self) -> bool {
+        let busy = !self.chat
+            && matches!(
+                self.view,
+                View::Listening { .. }
+                    | View::Thinking { .. }
+                    | View::Working { .. }
+                    | View::Waiting { .. }
+            );
+        if busy {
+            return false;
+        }
+        if self.expanded() {
+            let open = self.chat || matches!(self.view, View::Question { .. });
+            self.escape();
+            return open;
+        }
+        self.open();
+        false
     }
 
     pub fn tick(&mut self, now_ms: u64) -> bool {

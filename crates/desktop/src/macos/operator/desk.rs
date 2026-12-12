@@ -98,6 +98,23 @@ impl Ax {
         Some(element)
     }
 
+    fn children(&self, name: &str) -> Vec<Ax> {
+        let Some(value) = self.attribute(name) else {
+            return Vec::new();
+        };
+        let Some(items) = value.downcast::<CFArray>() else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter(|item| !item.is_null())
+            .map(|item| {
+                let item = unsafe { core_foundation::base::CFRetain(*item) };
+                Ax(item as AXUIElementRef)
+            })
+            .collect()
+    }
+
     fn text(&self, name: &str) -> Option<String> {
         self.attribute(name)?
             .downcast::<CFString>()
@@ -861,6 +878,64 @@ impl Desk for MacDesk {
             y: location.y,
         })
     }
+}
+
+fn local(url: &str) -> String {
+    let path = url.strip_prefix("file://").unwrap_or(url);
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let decoded = (bytes[at] == b'%' && at + 2 < bytes.len())
+            .then(|| u8::from_str_radix(&path[at + 1..at + 3], 16).ok())
+            .flatten();
+        match decoded {
+            Some(byte) => {
+                out.push(byte);
+                at += 3;
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub(crate) fn close_windows(prefixes: &[String], folders: &[String]) -> usize {
+    let mut closed = 0;
+    for app in NSWorkspace::sharedWorkspace().runningApplications() {
+        let name = app
+            .localizedName()
+            .map(|name| name.to_string())
+            .unwrap_or_default();
+        if !["Finder", "TextEdit", "Preview"].contains(&name.as_str()) {
+            continue;
+        }
+        let pid = app.processIdentifier();
+        for window in Ax::application(pid).children("AXWindows") {
+            let document = window.text("AXDocument").map(|url| local(&url));
+            let title = window.text("AXTitle").unwrap_or_default();
+            let ours = document.as_deref().is_some_and(|path| {
+                prefixes
+                    .iter()
+                    .any(|prefix| path.starts_with(prefix.as_str()))
+            }) || (name == "Finder" && folders.contains(&title));
+            if !ours {
+                continue;
+            }
+            if let Some(close) = window.element("AXCloseButton") {
+                let action = CFString::new("AXPress");
+                let pressed =
+                    unsafe { AXUIElementPerformAction(close.0, action.as_concrete_TypeRef()) };
+                if pressed == kAXErrorSuccess {
+                    closed += 1;
+                }
+            }
+        }
+    }
+    closed
 }
 
 pub(super) fn front_title(app: &str) -> Option<String> {

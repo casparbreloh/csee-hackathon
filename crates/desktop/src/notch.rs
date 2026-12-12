@@ -1,5 +1,5 @@
 use crate::{
-    island::{Display, Hint, Island, Pane, Turn, View},
+    island::{Display, Hint, Island, Pane, Turn, View, job_options, waiting_line, working_line},
     marker::{Colour, Rect},
 };
 
@@ -37,12 +37,17 @@ pub struct Cutout {
 impl Cutout {
     pub fn of(display: &Display) -> Self {
         let frame = display.frame;
+        let scale = if display.scale > 0. {
+            display.scale
+        } else {
+            1.
+        };
         match display.notch {
             Some((left, right)) if display.top_inset > 0. && right > left => Self {
-                left,
-                right,
+                left: (left * scale).floor() / scale,
+                right: (right * scale).ceil() / scale,
                 top: frame.y,
-                height: display.top_inset,
+                height: (display.top_inset * scale).ceil() / scale,
             },
             _ => {
                 let centre = frame.x + frame.width / 2.;
@@ -147,6 +152,17 @@ fn split(line: &str) -> (String, Option<String>) {
     }
 }
 
+fn progress(step: usize, of: usize) -> Mark {
+    let (done, words) = match of {
+        0 => (0., "…".to_owned()),
+        of => (
+            (step as f64 / of as f64).clamp(0., 1.),
+            format!("{step}/{of}"),
+        ),
+    };
+    Mark::Both(Glyph::Progress(done), words)
+}
+
 fn idle(island: &Island) -> Face {
     if island.hovering() {
         let words = match island.hint() {
@@ -154,22 +170,15 @@ fn idle(island: &Island) -> Face {
             Hint::Allow(_) => "tap to chat",
         };
         return Face {
-            left: Some(Mark::Glyph(Glyph::Cursor)),
+            left: None,
             right: Some(Mark::Words(words.into())),
             below: Below::Nothing,
         };
     }
     if let Some((step, of)) = island.progress() {
-        let (done, words) = match of {
-            0 => (0., "…".to_owned()),
-            of => (
-                (step as f64 / of as f64).clamp(0., 1.),
-                format!("{step}/{of}"),
-            ),
-        };
         return Face {
             left: Some(Mark::Words("VM".into())),
-            right: Some(Mark::Both(Glyph::Progress(done), words)),
+            right: Some(progress(step, of)),
             below: Below::Nothing,
         };
     }
@@ -186,19 +195,23 @@ fn idle(island: &Island) -> Face {
 }
 
 pub fn face(island: &Island, listened_ms: u64) -> Face {
-    let cursor = Some(Mark::Glyph(Glyph::Cursor));
     if island.chatting() {
         return Face {
-            left: cursor,
+            left: None,
             right: None,
             below: Below::Chat {
-                turns: island.history().turns().cloned().collect(),
+                turns: island
+                    .history()
+                    .turns()
+                    .cloned()
+                    .chain(matches!(island.view(), View::Thinking { .. }).then_some(Turn::Pending))
+                    .collect(),
                 hint: island.hint(),
             },
         };
     }
     let dropped = |below| Face {
-        left: Some(Mark::Glyph(Glyph::Cursor)),
+        left: None,
         right: None,
         below,
     };
@@ -217,10 +230,26 @@ pub fn face(island: &Island, listened_ms: u64) -> Face {
             },
         },
         View::Thinking { .. } => Face {
-            left: cursor,
+            left: None,
             right: Some(Mark::Glyph(Glyph::Dots)),
             below: Below::Nothing,
         },
+        View::Working { step, action } => Face {
+            left: Some(Mark::Words(if *step == 0 {
+                "VM".into()
+            } else {
+                format!("Step {step}")
+            })),
+            right: Some(progress(*step, island.progress().map_or(0, |(_, of)| of))),
+            below: Below::Question {
+                question: working_line(0, action),
+                options: job_options(island.view()),
+            },
+        },
+        View::Waiting { question } => dropped(Below::Question {
+            question: waiting_line(question),
+            options: job_options(island.view()),
+        }),
         View::Answer { lines } => {
             let detail = lines.iter().skip(1).cloned().collect::<Vec<_>>();
             dropped(Below::Answer {
@@ -399,7 +428,11 @@ pub fn layout(
 ) -> Layout {
     let needs = [&face.left, &face.right].map(|mark| mark.as_ref().map(|m| need(m, &measure)));
     let (ear, row) = if cutout.notched() {
-        let ear = needs.iter().flatten().fold(EAR, |most, n| most.max(*n));
+        let ear = needs
+            .iter()
+            .flatten()
+            .fold(EAR, |most, n| most.max(*n))
+            .ceil();
         (ear, cutout.width() + 2. * ear)
     } else {
         let row = needs.iter().flatten().sum::<f64>().max(2. * EAR);

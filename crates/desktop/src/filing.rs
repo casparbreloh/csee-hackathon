@@ -41,6 +41,74 @@ fn segments(folder: &str) -> Result<Vec<String>> {
         .collect()
 }
 
+fn split(path: &str) -> Result<(&str, &str)> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    if !component(name) || path.starts_with('/') {
+        return Err(refused(format!(
+            "{path} is not a file inside the folder of copies"
+        )));
+    }
+    segments(folder)?;
+    Ok((folder, name))
+}
+
+const PREVIEW: usize = 200;
+const LISTED: usize = 80;
+const DEPTH: usize = 6;
+
+pub fn inventory(root: &Path, read: &dyn Fn(&Path) -> Option<String>) -> Vec<String> {
+    let mut lines = Vec::new();
+    list(root, "", 0, read, &mut lines);
+    lines
+}
+
+fn list(
+    folder: &Path,
+    prefix: &str,
+    depth: usize,
+    read: &dyn Fn(&Path) -> Option<String>,
+    lines: &mut Vec<String>,
+) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.filter_map(std::result::Result::ok).collect();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        if lines.len() >= LISTED {
+            return;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let relative = format!("{prefix}{name}");
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() && !name.contains('.') {
+            if depth < DEPTH {
+                list(&path, &format!("{relative}/"), depth + 1, read, lines);
+            }
+            continue;
+        }
+        let text = kind
+            .is_file()
+            .then(|| read(&path))
+            .flatten()
+            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|text| !text.is_empty());
+        lines.push(match text {
+            Some(text) => format!(
+                "{relative}: {}",
+                text.chars().take(PREVIEW).collect::<String>()
+            ),
+            None => relative,
+        });
+    }
+}
+
 fn same(a: &Stat, b: &Stat) -> bool {
     a.st_dev == b.st_dev && a.st_ino == b.st_ino
 }
@@ -135,6 +203,53 @@ impl Root {
         &self.path
     }
 
+    pub fn relocate(&self, from: &str, to: &str) -> Result<()> {
+        let (from_folder, from_name) = split(from)?;
+        let (to_folder, to_name) = split(to)?;
+        let root = openat(&self.dir, ".", DIRECTORY, Mode::empty())?;
+        let source = Folder::open(&root, from_folder)?;
+        let destination = Folder::open(&root, to_folder)
+            .map_err(|_| refused(format!("there is no folder {to_folder} to file into")))?;
+        let file = match openat(
+            &source.dir,
+            from_name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        ) {
+            Ok(file) => file,
+            Err(Errno::LOOP) => return Err(refused(format!("{from} is a symlink"))),
+            Err(Errno::NOENT) => return Err(refused(format!("there is no file {from}"))),
+            Err(error) => return Err(error.into()),
+        };
+        if FileType::from_raw_mode(fstat(&file)?.st_mode) != FileType::RegularFile {
+            return Err(refused(format!("{from} is not a regular file")));
+        }
+        let file = File::from(file);
+        let print = Print::of(&file)?;
+        if entry(&destination.dir, to_name)?.is_some() {
+            return Err(refused(format!("{to} already exists")));
+        }
+        renameat_with(
+            &source.dir,
+            from_name,
+            &destination.dir,
+            to_name,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|error| match error {
+            Errno::EXIST => refused(format!("{to} already exists")),
+            error => Error::from(error),
+        })?;
+        let held = fstat(&file)?;
+        let landed = entry(&destination.dir, to_name)?.is_some_and(|stat| same(&stat, &held));
+        let left = entry(&source.dir, from_name)?.is_none();
+        if landed && left && Print::of(&file)? == print {
+            Ok(())
+        } else {
+            Err(Error::other(format!("{to} did not read back as {from}")))
+        }
+    }
+
     pub fn bind(&self, change: &Change) -> Result<Move> {
         let Target::File { name, from, to } = &change.target else {
             return Err(refused("only file moves can be bound to a folder"));
@@ -173,6 +288,12 @@ impl Root {
             file,
             print,
         })
+    }
+}
+
+impl crate::actuate::Files for Root {
+    fn relocate(&self, from: &str, to: &str) -> Result<()> {
+        Root::relocate(self, from, to)
     }
 }
 

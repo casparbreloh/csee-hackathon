@@ -80,8 +80,15 @@ fn the_history_outlives_collapsing_and_clear_empties_it() {
     island.send("hello");
     island.reply("Yes, I hear you.", 500);
     assert_eq!(island.view(), &View::Replied("Yes, I hear you.".into()));
-    assert!(!island.tick(500 + SAID_MS - 1));
-    assert!(island.tick(500 + SAID_MS));
+    assert!(
+        island.chatting(),
+        "a reply to a chat message stays in the chat"
+    );
+    assert!(
+        !island.tick(500 + SAID_MS),
+        "an open chat never auto-collapses"
+    );
+    island.escape();
     assert_eq!(island.view(), &View::Compact);
     island.enter(Entry::Click);
     assert!(island.chatting());
@@ -230,8 +237,10 @@ fn a_tap_after_a_reply_or_miss_opens_the_chat_to_answer_it() {
     assert!(island.chatting(), "a tap on a reply opens the chat");
     island.send("paint it blue");
     island.miss(Miss::Unknown("paint it blue".into()), 0);
-    island.enter(Entry::Tap);
-    assert!(island.chatting(), "a tap on a miss opens the chat");
+    assert!(
+        island.chatting(),
+        "a miss after a chat message stays in the chat"
+    );
     island.enter(Entry::Tap);
     assert!(!island.chatting());
     assert_eq!(island.view(), &View::Compact);

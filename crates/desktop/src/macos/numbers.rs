@@ -264,6 +264,28 @@ impl Numbers {
         parsed(&run("grid", &self.id, table, &[])?, "grid:")
     }
 
+    pub(super) fn recount_grid(document: &str, table: &str, row_key: &str) -> Result<Grid> {
+        let reply = run(
+            "recount",
+            document,
+            table,
+            &[("expectedRowKey", quoted(row_key))],
+        )?;
+        let (id, grid) = parsed(&reply, "recount:")?;
+        if id != document {
+            return Err("The recount document changed".into());
+        }
+        Ok(grid)
+    }
+
+    pub(super) fn in_document(document: &str) -> Self {
+        Self {
+            id: document.to_owned(),
+            read: None,
+            scope: None,
+        }
+    }
+
     pub(super) fn focus(&self, table: &str) -> Result<Option<(String, Grid)>> {
         Ok(parsed(&run("focus", &self.id, table, &[])?, "focus:").ok())
     }

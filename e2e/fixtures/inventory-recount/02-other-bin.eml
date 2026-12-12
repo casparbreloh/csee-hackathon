@@ -1,0 +1,9 @@
+From: Inventory Demo <inventory@example.invalid>
+To: Carry Demo <demo@example.invalid>
+Subject: Count - 0417 / A-04
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+SKU: 0417
+Bin: A-04
+Count: 6

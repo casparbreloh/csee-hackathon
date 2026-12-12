@@ -1,6 +1,8 @@
 use super::{
     super::{
-        Result, Settled, demonstrations,
+        Result, Settled,
+        background::vm_status,
+        demonstrations,
         island::Shared,
         keyframes::WindowShots,
         numbers::Numbers,
@@ -9,23 +11,25 @@ use super::{
         ui::{self, Area, Pick},
     },
     Watch,
+    sight::Screen,
     talk::{Talking, describe},
     trace::{Field, Input, Read, TraceHost},
     wake,
 };
 use carry_agent::{
     OfferExit, Receipt,
-    live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
+    live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Situation, Staged},
     memory::Memory,
-    request::{Focus, Said, parse},
+    request::{Focus, Said, answers, commands, parse},
     table::Sheet,
     text::{Form, Slot},
 };
 use carry_desktop::{
-    island::{Asked, Miss, answer, clarify, forgotten, recalls, remembered, remembers},
+    island::{Asked, Miss, Turn, answer, clarify, forgotten, recalls, remembered, remembers},
     locate::Locator,
     preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, progress},
+    sight::{Glance, SETTING, Sight},
     talk::{Key, form::FocusedField},
 };
 use carry_observation::{
@@ -102,6 +106,32 @@ impl Desk for Native {
         self.record(app, || Read::Table {
             name: table.into(),
             rows: grid.as_ref().ok().cloned(),
+        });
+        grid
+    }
+
+    fn recount_table(
+        &mut self,
+        document: &str,
+        table: &str,
+        item: &str,
+    ) -> Option<Vec<Vec<String>>> {
+        let grid = read(self.stage, "recount table", "Numbers", || {
+            Numbers::recount_grid(document, table, item)
+        })
+        .ok();
+        let grid = grid.filter(|grid| {
+            if self.stage != "fresh" {
+                return true;
+            }
+            self.board = Numbers::in_document(document);
+            self.locator
+                .read(&mut self.board, table)
+                .is_ok_and(|layout| layout == *grid)
+        });
+        self.record("Numbers", || Read::Table {
+            name: table.into(),
+            rows: grid.clone(),
         });
         grid
     }
@@ -200,6 +230,21 @@ pub(super) struct Live {
     voice_field: Option<FocusedField>,
     forgetting: bool,
     recorder: Option<Recorder<WindowShots>>,
+    operating: Option<String>,
+    learns: bool,
+    sight: Sight,
+}
+
+fn said(turn: &Turn) -> Option<String> {
+    Some(match turn {
+        Turn::You(text) => format!("you: {text}"),
+        Turn::Answer(lines) => format!("carry: {}", lines.join(" ")),
+        Turn::Question { question, .. } => format!("carry asked: {question}"),
+        Turn::Reply(text) => format!("carry: {text}"),
+        Turn::Missed(miss) => format!("carry missed: {}", miss.word()),
+        Turn::Done { line, .. } => format!("carry: {line}"),
+        Turn::Pending => return None,
+    })
 }
 
 fn now_ms() -> u64 {
@@ -283,6 +328,9 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         voice_field: None,
         forgetting: false,
         recorder,
+        operating: None,
+        learns,
+        sight: Sight::new(env::var(SETTING).ok().as_deref()),
     })
 }
 
@@ -412,9 +460,12 @@ impl Live {
                 candidate.changes(),
                 candidate.explicit(),
                 bundle,
-                |change| match field {
-                    Some(field) => for_field(change, field),
-                    None => adapter(change),
+                |change| match (field, candidate.recount_document()) {
+                    (Some(field), _) => for_field(change, field),
+                    (None, Some(document)) => {
+                        Ok(Box::new(Numbers::in_document(document)) as Box<dyn Kind>)
+                    }
+                    (None, None) => adapter(change),
                 },
                 |target, change| {
                     let areas = target.locate(change)?;
@@ -430,6 +481,14 @@ impl Live {
 }
 
 impl Live {
+    fn hand_over(&mut self, goal: String, mtm: MainThreadMarker) {
+        println!("Talk: operate · {} characters", goal.chars().count());
+        self.operating = Some(goal);
+        let mut front = self.front.borrow_mut();
+        front.island.working(0, "Starting in the background");
+        front.show(mtm);
+    }
+
     fn rules(&self) -> Vec<String> {
         self.coordinator
             .memory()
@@ -461,9 +520,55 @@ impl Live {
         }
     }
 
+    fn glance(&mut self, text: &str) -> Glance {
+        let started = Instant::now();
+        let glance = self
+            .sight
+            .glance(text, self.talk.model().is_some(), &mut Screen::new());
+        if let Some(image) = &glance.image {
+            println!(
+                "Chat: front window {} KB in {} ms",
+                image.len() / 1024,
+                started.elapsed().as_millis()
+            );
+        }
+        glance
+    }
+
+    fn situate(&mut self, screen: String) {
+        let (active, chat) = {
+            let front = self.front.borrow();
+            (
+                front.island.active(),
+                front.island.history().turns().filter_map(said).collect(),
+            )
+        };
+        self.coordinator.situate(Situation {
+            model: self.talk.model_name().to_owned(),
+            learning: self.learns,
+            vm: vm_status().to_owned(),
+            active,
+            chat,
+            screen,
+        });
+    }
+
     fn submit(&mut self, text: &str, initial: Option<FocusedField>, mtm: MainThreadMarker) {
+        let glance = if commands(text) || recalls(text) {
+            Glance::default()
+        } else {
+            self.glance(text)
+        };
+        if !commands(text) {
+            self.situate(glance.screen);
+        }
+        self.coordinator.see(glance.image, glance.hint);
         self.question = None;
         self.forgetting = false;
+        if let Said::Operate { goal } = parse(text) {
+            self.hand_over(goal, mtm);
+            return;
+        }
         if recalls(text) {
             self.list(mtm);
             return;
@@ -474,6 +579,10 @@ impl Live {
         let Some(focus) = talk_focus(field.as_ref()) else {
             if let Said::Reply { text: reply } = said {
                 self.talk.quiet_reply(Some(reply), mtm);
+                return;
+            }
+            if answers(text, self.talk.model().is_some()) {
+                self.asking |= self.talk.question(&mut self.coordinator, text);
                 return;
             }
             println!("Talk: nothing is selected");
@@ -652,7 +761,11 @@ impl Watch for Live {
         self.drain();
         let mtm = MainThreadMarker::new().ok_or("The shell runs on the main thread")?;
         let asked = std::mem::take(&mut self.asking);
-        let Some(staged) = self.settled().await else {
+        let settled = self.settled().await;
+        if let Some(goal) = self.coordinator.operate() {
+            self.hand_over(goal, mtm);
+        }
+        let Some(staged) = settled else {
             if asked {
                 self.quiet(mtm);
             }
@@ -793,6 +906,13 @@ impl Watch for Live {
         self.talk.retry();
     }
 
+    fn operate(&mut self) -> Option<(String, PathBuf)> {
+        let goal = self.operating.take()?;
+        let folder = env::var_os("CARRY_OPERATE_FOLDER")
+            .map_or_else(|| self.desk.root.clone(), PathBuf::from);
+        Some((goal, folder))
+    }
+
     async fn offer(
         &mut self,
         mut candidate: Staged,
@@ -840,7 +960,9 @@ impl Watch for Live {
                 return Ok(None);
             };
             offered.presentation(Presentation::Shown);
-            shown.talking();
+            if offered.can_correct() {
+                shown.talking();
+            }
             for row in items(offered.changes(), |_| true).unwrap_or_default() {
                 println!("Offer · {row}");
             }
@@ -880,7 +1002,9 @@ impl Watch for Live {
                     continue;
                 };
                 let Some(Some(next)) = self.settled().await else {
-                    self.coordinator.reply();
+                    if let Some(reply) = self.coordinator.reply() {
+                        self.talk.quiet_reply(Some(reply), mtm);
+                    }
                     println!("Carry stays quiet");
                     shown.ready(mtm);
                     continue;

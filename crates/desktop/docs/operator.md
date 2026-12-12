@@ -25,6 +25,7 @@ Two optional keys:
 
 - **`window`** binds a text change in any other app to one window title. The read-back and any adapter write then require that window to be in front, so filling the wrong window of the same form is never verified. `operator-form-r502.json` uses it for the fictional *Carry Requests* app (`e2e/requests.swift`), which opens three identical forms.
 - **`demonstration`**: `{"steps": ["…"], "keyframes": ["frame-1.jpg"]}`, with paths relative to the scenario. It becomes `carry_agent::operator::Demonstration { steps: Vec<String>, keyframes: Vec<Vec<u8>> }`. `feat/demonstrations` produces this shape: steps are short plan lines in order, and a step that has a frame ends with ` [keyframe N]`. Keyframes are window-cropped JPEGs, at most 1280 px wide.
+- **`demonstration.edits`**: `[{"app", "window", "role", "label"}]`, the recorded edits in order (from a #106 case, each `Step`'s app, window and field label and role, or the cell's column). When present, Carry first **replays** them without the model (`carry_agent::operator::Replay`): an edit maps to the task's expected change with the same app and field label (or column), takes its value from the task, never from the demonstration, and becomes `write n` when that change is writable, or `set` on the one mark with the same label and role. With `window`, the replay first raises that window's `AXWindow` mark; without it, an edit recorded in another window isn't replayed. Anything that doesn't match, and every batch after a mismatch, goes to the model. `CARRY_OPERATOR_REPLAY=0` turns it off.
 - **`demonstration_case`**: the id of a case recorded with `--record-demonstrations` (#106). Carry opens the store (`CARRY_DEMONSTRATIONS_DIR`) and passes `Store::demonstration(case).operator_input()` as the demonstration.
 
 Each change's `app` selects the surface that sets up the fictional data, reads it back and, if it can, writes it:
@@ -42,15 +43,16 @@ Each change's `app` selects the surface that sets up the fictional data, reads i
 
 `carry_agent::operator` is platform-independent and tested offline (`crates/agent/tests/operator.rs`). The desktop provides one desk that both observes (`Screen`) and acts (`Hands`), plus the model (`Pilot`).
 
-1. **Precheck.** If every expected change already holds, stop with `AlreadyDone` and claim nothing.
-2. **Observe.** See [Marks](#marks). The model sees only the front window, with numbered boxes on its interactive elements, and the same elements as text.
-3. **Plan.** One model call returns a **batch** of up to 4 actions (more are cut), each with an optional expected post-condition, and one reason.
-4. **Act and check, in order.** Before each action: Esc, step limit (20 actions) and budget (120 s). After each performed action:
+1. **Observe.** See [Marks](#marks). The model sees only the front window, with numbered boxes on its interactive elements, and the same elements as text.
+2. **Plan, streamed.** One model call returns a **batch** of up to 4 actions (more are cut), each with an optional expected post-condition, and one reason. The request starts right after the first observation and runs on `carry_model`'s background runtime, so it keeps streaming while the main thread acts.
+3. **Precheck, overlapped.** While that first request is in flight, every expected change is read. If all already hold, the request is dropped, the run stops with `AlreadyDone`, and nothing is operated or claimed.
+4. **Act and check, in order, as steps arrive.** A step runs as soon as its JSON object is complete in the stream (`operator/partial.rs`), while later steps and `reason` are still being generated. When the `steps` array closes, the batch is over without waiting for `reason`. Before each action: Esc, step limit (20 actions) and budget (120 s). After each performed action:
    - The action's `expect` is checked against a fresh read: the element's Accessibility value (`{"id": 7, "value": "Sam"}`) or the front window's title (`{"window": "Request R-502"}`). This is one or two Accessibility calls.
    - Every expected change is read through its adapter's `holds` after the batch's last action, after an action with no `expect`, after an adapter write, and after a mismatch. If all hold, the run ends at once without asking the model for `done`. A met `expect` in the middle of a batch skips this read: adapter read-backs take 0.3–2 s (the text adapter walks the window), and the batch's own checks already say it's on track.
    - A refusal (unknown id, secure field, click outside the window, no hands-off way, adapter precheck or read-back failed) counts as a mismatch, and so does an empty plan.
-   - A `write` that the executor verified isn't read again before the next action; the final verification still reads it.
-5. **Mismatch rules.** The first mismatch stops the batch. Carry re-observes and replans **once**, with the mismatch text in the prompt and the reasoning effort raised from `low` to `medium`. If the replanned batch also mismatches, the run stops with `Mismatch` and claims nothing. A batch that runs clean resets this, so two independent hiccups far apart don't end a long run.
+   - **Fresh reads are reused.** A change read as holding after the last action, or written and read back by the executor, is *fresh*. The final verification reads only changes that aren't fresh, so a run that ends on a read-back reads once, not twice. Any hands action makes every earlier read stale; a failed or partial adapter write makes its own change stale.
+   - An action without `expect` (or an adapter write, or a mismatch) is read back before the loop waits for the next streamed step, so a run that is already done never waits for the rest of the reply.
+5. **Mismatch rules.** The first mismatch stops the batch. Carry re-observes and replans **once**, with the mismatch text in the prompt and the reasoning effort raised from `low` to `medium`. If the replanned batch also mismatches, the run stops with `Mismatch` and claims nothing. A batch that runs clean resets this, so two independent hiccups far apart don't end a long run. A run gets at most four replans in total. Set `CARRY_OPERATOR_REPLANS` to a lower value to reduce this limit. Asking for one more stops it with `Replans` ("Stopped after 4 replans. Nothing claimed.").
 6. **Repeat** until all changes hold, the model says `done`, Esc, the step limit or the budget.
 
 ## Marks
@@ -77,10 +79,13 @@ The model answers with strict structured output: `{"steps": [{"act": …, "expec
 | `{"type": "…"}` | Type into the focused element |
 | `{"key": "return"}` | `return`, `tab`, `delete`, `space` or an arrow. Escape is absent because Esc is the user's stop key. |
 | `{"write": 0}` | Apply expected change 0 through its adapter (only when the prompt lists it with `write: true`) |
+| `{"file": {"from": "Inbox/Scan-01.pdf", "to": "Invoices/INV-4101.pdf"}}` | Rename or move one file inside the folder of copies (VM jobs only) |
 | `{"click": {"x": 600, "y": 240}}` | Pixel fallback, in window pixels |
 | `{"done": true}` | Finished |
 
 **Adapter writes.** `write` runs the change through the shared `execute()`: precheck, apply, read-back. A `set` whose element label matches a field of a writable text change, with the same value, is also routed there as a one-field `Change`, so it's verified the same way. A `set` with a different value goes to the GUI. The turn's actuator is then `adapter`.
+
+**File action.** In a VM job the hands get a `filing::Root` on the folder of copies. `file` takes two paths relative to it and runs `Root::relocate`: the precheck opens every folder without following symlinks, requires a regular source file and a free destination name in an existing folder, and fingerprints the file. The apply is one `renameat` with `NOREPLACE`. The read-back requires the same inode at the destination, nothing left at the source, and the same fingerprint. Anything else is a refusal the model sees, and nothing is created or overwritten. The turn's actuator is `adapter`. Without a folder of copies `file` is refused. `tests/relocate.rs` covers it offline. Finder renames and moves need drag or modifier chords, which the hands don't have, so the model files through this action instead of Finder keys.
 
 **Pixel fallback.** A click inside a marked element acts on that element, like `press` (or `focus` for a text field). Only a click on unmarked pixels (a spreadsheet canvas, an app without Accessibility) takes the hit-test ladder below.
 
@@ -115,6 +120,26 @@ Pixel clicks, `type` and `key` keep the v1 ladder:
 - An `AXPress` that returns `kAXErrorCannotComplete` counts as performed. Apps that open a modal from the press return it after the press has already happened, and retrying through pid would press twice.
 
 
+## Safety gate
+
+Every action passes `Hands::admit(act, frame, change)` in `Operator::act`, before any refusal check, the adapter write or the hands. This covers element-id actions, `write`, `open` and the click fallback. The default allows everything. `carry_desktop::actuate::Actuators` implements it when it is built with `.guarded(Guard { allowed, asker, halted })`.
+
+| Action | What `carry_agent::gate::check` gets | App |
+| --- | --- | --- |
+| `press`, `click` | `Press { role, label }` of the mark, or of the element under the pixel (an empty role and label when nothing is there) | the frame's app |
+| `set`, `type` | `Type { role, label, secure }` of the mark or of the focused element | the frame's app |
+| `key` | `Keys { combo }`, for example `return` | the frame's app |
+| `open` | `Keys { "" }`, so only the allowlist applies | the app being opened |
+| `file` | `Keys { "" }` | Finder |
+| `write` | `Keys { "" }` | the expected change's app |
+| `focus`, `select_row`, `scroll` | allowlist only | the frame's app |
+
+- **Allow** acts.
+- **Refuse** returns `Handled::Refused(reason)`, which counts as a mismatch, so the model replans.
+- **Ask** calls `asker.ask(question)`. Continue acts. Stop acts on nothing, sets `halted`, refuses every later action, and the run's abort check ends the run as "Stopped. Nothing claimed."
+
+`allowed: None` is a VM run, and `Some(apps)` is a foreground run. In VM jobs the asker is the [job folder channel](background.md#operator-goals). See the [gate table](../../agent/README.md#safety-gate).
+
 ## Agent cursor
 
 Operator mode uses the same cursor as an offer, without the key, moving. `ui/pointer.rs` drives one #89 `Marker` (`ui/marker.rs`): the rounded kite in the user's `marker::Colour` (`CursorColour`, Slate by default), drawn by the marker's own code, with no ⇥ tab pill (`Mark::Bare`). The panel floats at status-bar level, joins all spaces, ignores the mouse and never activates Carry.
@@ -131,13 +156,15 @@ Operator mode uses the same cursor as an offer, without the key, moving. `ui/poi
 
 Progress goes to stdout as one line per action: `step n (call c): Set [1] to “Sam” · ax, expect [1] = “Sam” (reason) think … ms, act … ms`, with ` MISMATCH …` when a check fails. The island is unchanged (`feat/chat` is reworking it). The shared receipt (`carry_agent::receipt`) is printed after the run, and the cursor shows it as ✓ or ×.
 
-The last stdout line is `OPERATOR {json}`: stop, verified, steps, model `calls`, total time, per-step think, act and observe times, `via` per action (`mark`, `adapter`, `pixel`, `keys`, `refused`, `done`), `means`, `mix` and `cursor_moved`.
+The last stdout line is `OPERATOR {json}`: stop, verified, steps, model `calls`, total time, per-step think, act and observe times, `phases` (precheck and final-verify time; per observation the walk, capture and JPEG time and size; per model call the prompt encoding, first text and first parsed step since the request, total, whether the reply finished, and tokens; per action the act, check and read-back time), `warmed`, `via` per action (`mark`, `adapter`, `pixel`, `keys`, `refused`, `done`), `means`, `mix` and `cursor_moved`.
 
 ## Model
 
 The only model call is `ModelPilot::plan` in Agent, through `carry_model::respond_seeing`. The prompt holds the goal, the expected changes with their index and whether they're writable, the front window's app, title and pixel size, the element list, the previous actions with their expectations, refusals and mismatches, the current mismatch on a replan, and the optional demonstration's steps. The images are the demonstration keyframes (`detail: low`), labelled, then the marked window (`detail: high`). No secure value, no other window's contents and no full-screen image is sent.
 
-Settings (environment): `CARRY_OPERATOR_MODEL` (falls back to `CARRY_MODEL`, then `gpt-6-luna`), `CARRY_OPERATOR_EFFORT` (`low`; empty omits it), `CARRY_OPERATOR_REPLAN_EFFORT` (`medium`), `CARRY_OPERATOR_WRITES` (`1`), `CARRY_OPERATOR_STEPS` (20 actions), `CARRY_OPERATOR_SECONDS` (120), `CARRY_OPERATOR_SETTLE` (2 s for setup before the first screenshot), and `CARRY_OPERATOR_SHOTS=<dir>` to save every marked model image as `step-NN.jpg`.
+Streaming: `carry_model::stream_seeing` sends the request on a one-worker background Tokio runtime and relays text deltas over a channel, so the reply keeps arriving while the main thread runs Accessibility and AppleScript calls. Dropping the plan cancels the request. A step from a reply that never finished can run, because each step is parsed on its own against the strict schema and still passes every refusal and check; a reply that fails before its first step fails the run as before. The connection is warmed during the settle (`carry_model::warm`, a `GET /models` on the same runtime and pool).
+
+Settings (environment): `CARRY_OPERATOR_WARM` (`1`; `0` skips the warm-up), `CARRY_OPERATOR_APPS` (comma-separated allowlist: the run fails before capturing when another app is in front), `CARRY_OPERATOR_MODEL` (falls back to `CARRY_MODEL`, then `gpt-6-luna`), `CARRY_OPERATOR_EFFORT` (`low`; empty omits it), `CARRY_OPERATOR_REPLAN_EFFORT` (`medium`), `CARRY_OPERATOR_WRITES` (`1`), `CARRY_OPERATOR_STEPS` (20 actions), `CARRY_OPERATOR_SECONDS` (120), `CARRY_OPERATOR_SETTLE` (2 s for setup before the first screenshot), and `CARRY_OPERATOR_SHOTS=<dir>` to save every marked model image as `step-NN.jpg`.
 
 #44 probed models on full 1280×720 screenshots with strict JSON-schema output, for two click targets:
 
@@ -234,7 +261,6 @@ Screenshots of one successful run, exactly as the model saw them: [step 0](opera
 - Typing via pid goes to the frontmost app, which is usually the app the model just clicked. A pid click may not activate a background app (not measured), so a model that clicks into a non-frontmost window and then types could type into the frontmost one. The read-back catches this.
 - The cursor animation adds about 0.2 s a step. It could overlap the settle.
 - No modifier keys or drag yet. Scroll posts a per-pid wheel event at the element's centre and wasn't exercised live. Add new `Act` variants with tests first.
-- The mismatch budget resets after a clean batch, so a model that alternates a harmless action with an empty plan runs until the step limit or budget. In practice the step limit (20 actions) and the budget (120 s) bound it.
 - Marks cover the front window only. Other apps are reachable through `open`, other windows of the front app through their `AXWindow` marks.
 - Long runs could move to #97's background jobs: `Operator` only needs a `Screen + Hands` desk and a `Pilot`, so a warm-VM desk can drive the same loop.
 - Esc is polled every 10 ms through `CGEventSourceKeyState`. An in-flight model call isn't cancelled; the action it returns is dropped.

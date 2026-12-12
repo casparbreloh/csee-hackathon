@@ -1,6 +1,7 @@
 mod jobs;
 mod live;
 mod permissions;
+mod sight;
 mod source;
 mod status;
 mod talk;
@@ -14,7 +15,7 @@ use super::{
     ui,
 };
 use carry_desktop::{
-    island::{Entry, Pane, View},
+    island::{Entry, JobAnswer, Pane, View, job_choice},
     marker::Colour,
     shell::{Background, Recent, Shell, Status, Wake, Wakes},
 };
@@ -71,6 +72,10 @@ pub(super) trait Watch {
 
     fn forget(&mut self, _index: Option<usize>) {}
     fn recheck(&mut self) {}
+
+    fn operate(&mut self) -> Option<(String, std::path::PathBuf)> {
+        None
+    }
 }
 
 fn island_woke() {
@@ -105,6 +110,11 @@ fn recent(settled: Settled) -> Recent {
     }
 }
 
+pub(super) fn glance() -> Result<()> {
+    sight::glance();
+    Ok(())
+}
+
 pub(super) async fn scenarios(paths: &[String], mtm: MainThreadMarker) -> Result<()> {
     let front = Front::shared(true, mtm);
     run(source::open(paths)?, front, mtm).await
@@ -126,7 +136,15 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
         let mut shown = front.borrow_mut();
         match input {
             Input::Send(text) => {
-                if let Some(text) = shown.island.send(&text) {
+                if let Some(index) = shown.island.pick(&text) {
+                    shown.panel.sent();
+                    if let Some(option) = shown.island.choose(index) {
+                        shown.show(mtm);
+                        drop(shown);
+                        source.choose(&option);
+                    }
+                } else if let Some(text) = shown.island.send(&text) {
+                    shown.panel.sent();
                     shown.show(mtm);
                     drop(shown);
                     source.ask(&text);
@@ -139,9 +157,13 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
                     source.choose(&option);
                 }
             }
-            Input::Open => {
-                shown.island.enter(Entry::Click);
+            Input::Toggle => {
+                let open = shown.island.toggle();
                 shown.show(mtm);
+                if open {
+                    drop(shown);
+                    source.cancel();
+                }
             }
             Input::Clear => {
                 shown.island.clear();
@@ -217,7 +239,33 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             wake::mark(format_args!("shell woke · {woke:?}"));
             wakes.wake(woke);
         }
-        for pressed in island::pressed() {
+        let keys = island::pressed();
+        let mut escape = keys.contains(&Pressed::Escape)
+            || inputs.iter().any(|input| matches!(input, Input::Escape));
+        let mut answered = None;
+        inputs.retain(|input| match input {
+            Input::Choose(at) => match job_choice(front.borrow().island.view(), *at) {
+                Some(answer) => {
+                    answered = Some(answer);
+                    false
+                }
+                None => true,
+            },
+            _ => true,
+        });
+        match answered {
+            Some(JobAnswer::Approve) if !escape => {
+                let mut shown = front.borrow_mut();
+                if jobs.answer(true) {
+                    println!("Gate: continue");
+                    shown.island.working(0, "Continuing");
+                    shown.show(mtm);
+                }
+            }
+            Some(JobAnswer::Stop) => escape = true,
+            _ => {}
+        }
+        for pressed in keys {
             match pressed {
                 Pressed::Escape => inputs.push(Input::Escape),
                 Pressed::Digit(digit) => {
@@ -234,7 +282,53 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
                 }
             }
         }
+        let working = matches!(
+            front.borrow().island.view(),
+            View::Working { .. } | View::Waiting { .. }
+        );
+        if working && escape && jobs.stop() {
+            println!("Background: stop requested");
+        }
         handle(&mut source, &front, inputs, mtm);
+        if let Some((goal, folder)) = source.operate() {
+            println!(
+                "Operate: {} characters in {}",
+                goal.chars().count(),
+                folder.display()
+            );
+            let mut shown = front.borrow_mut();
+            match jobs.operate(&goal, &folder) {
+                Ok(()) => shown.island.working(0, "Starting in the background"),
+                Err(error) => {
+                    eprintln!("Operate: {error}");
+                    shown.island.settled(&error.to_string(), false, now_ms());
+                }
+            }
+            shown.show(mtm);
+        }
+        if let Some(question) = jobs.question() {
+            let mut shown = front.borrow_mut();
+            let waiting = View::Waiting {
+                question: question.trim().to_owned(),
+            };
+            if *shown.island.view() != waiting {
+                println!("Gate: waiting · {question}");
+                shown.island.waiting(&question);
+                shown.show(mtm);
+            }
+        } else if let Some(progress) = jobs.operating()
+            && progress.step > 0
+        {
+            let mut shown = front.borrow_mut();
+            let current = View::Working {
+                step: progress.step,
+                action: progress.note.trim().to_owned(),
+            };
+            if *shown.island.view() != current {
+                shown.island.working(progress.step, &progress.note);
+                shown.show(mtm);
+            }
+        }
         if let Err(error) = source.key(mtm) {
             eprintln!("{error}");
         }
@@ -333,11 +427,19 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             if let Some(job) = &job {
                 println!("Background: {}", job.line());
                 let mut shown = front.borrow_mut();
-                if let Background::Ready { title, .. } = job
-                    && *shown.island.view() == View::Compact
-                {
-                    shown.island.answer(vec![job.line(), title.clone()]);
+                let quiet = matches!(shown.island.view(), View::Compact | View::Working { .. });
+                match job {
+                    Background::Ready { title, .. } if quiet => {
+                        shown.island.answer(vec![job.line(), title.clone()]);
+                    }
+                    Background::Failed(reason)
+                        if matches!(shown.island.view(), View::Working { .. }) =>
+                    {
+                        shown.island.settled(reason, false, now_ms());
+                    }
+                    _ => {}
                 }
+                shown.show(mtm);
             }
             shell.background(job);
         }

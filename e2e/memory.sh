@@ -3,7 +3,7 @@ set -u
 
 MODE=${1:-run}
 case $MODE in
-    run) unset CARRY_TALK_MODEL ;;
+    run) export CARRY_TALK_MODEL=0 ;;
     *) echo "usage: e2e/memory.sh [run]" >&2; exit 2 ;;
 esac
 
