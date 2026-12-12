@@ -4,7 +4,7 @@ mod textedit;
 
 use self::{
     desk::{MacDesk, front_title},
-    display::{Display, escape_watch, main_screen},
+    display::{Display, Looked, escape_watch, main_screen},
     textedit::TextEdit,
 };
 use super::{
@@ -145,17 +145,32 @@ fn demonstration(shown: Shown, folder: &Path) -> Result<Demonstration> {
 struct Mac {
     display: Display,
     hands: Actuators<MacDesk, AgentCursor>,
+    apps: Option<Vec<String>>,
 }
 
 impl Screen for Mac {
     fn observe(&mut self) -> std::result::Result<Observation, Failure> {
         let start = Instant::now();
         let survey = self.hands.survey(MAX_PIXELS);
+        let mut looked = Looked {
+            survey: start.elapsed(),
+            ..Looked::default()
+        };
+        if let Some(apps) = &self.apps
+            && !apps.iter().any(|app| app.eq_ignore_ascii_case(&survey.app))
+        {
+            return Err(format!(
+                "“{}” is in front, and this run may only look at {}",
+                survey.app,
+                apps.join(", ")
+            )
+            .into());
+        }
         let view = survey
             .view
             .unwrap_or_else(|| View::screen(self.hands.screen, MAX_PIXELS));
-        let image = self.display.shoot(&view, &survey.marks)?;
-        self.display.timings.push(start.elapsed());
+        let image = self.display.shoot(&view, &survey.marks, &mut looked)?;
+        self.display.timings.push(looked);
         Ok(Observation {
             image,
             width: view.pixels.0,
@@ -190,6 +205,10 @@ fn via(turn: &Turn) -> &'static str {
         (Act::Type { .. } | Act::Key { .. }, _) => "keys",
         _ => "mark",
     }
+}
+
+fn ms(duration: Duration) -> f64 {
+    (duration.as_secs_f64() * 10_000.).round() / 10.
 }
 
 fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -259,6 +278,12 @@ pub(super) async fn run(
                 timings: Vec::new(),
             },
             hands: Actuators::new(MacDesk::new(), AgentCursor::new(mtm), screen, real_mouse),
+            apps: env::var("CARRY_OPERATOR_APPS").ok().map(|apps| {
+                apps.split(',')
+                    .map(|app| app.trim().to_owned())
+                    .filter(|app| !app.is_empty())
+                    .collect()
+            }),
         },
         limits,
         writable,
@@ -337,7 +362,33 @@ pub(super) async fn run(
         "elapsed_ms": report.elapsed.as_millis(),
         "think_ms": report.turns.iter().map(|turn| turn.think.as_millis()).collect::<Vec<_>>(),
         "act_ms": report.turns.iter().map(|turn| turn.took.as_millis()).collect::<Vec<_>>(),
-        "observe_ms": operator.desk.display.timings.iter().map(Duration::as_millis).collect::<Vec<_>>(),
+        "observe_ms": operator.desk.display.timings.iter().map(|looked| (looked.survey + looked.capture + looked.encode).as_millis()).collect::<Vec<_>>(),
+        "phases": {
+            "precheck_ms": ms(report.precheck),
+            "verify_ms": ms(report.verify),
+            "observe": operator.desk.display.timings.iter().map(|looked| json!({
+                "survey_ms": ms(looked.survey),
+                "capture_ms": ms(looked.capture),
+                "encode_ms": ms(looked.encode),
+                "bytes": looked.bytes,
+            })).collect::<Vec<_>>(),
+            "model": operator.pilot.timings.iter().map(|timing| json!({
+                "encode_ms": ms(timing.encode),
+                "first_event_ms": timing.first_event.map(ms),
+                "first_text_ms": timing.first_text.map(ms),
+                "first_step_ms": timing.first_step.map(ms),
+                "total_ms": ms(timing.total),
+                "parse_ms": ms(timing.parse),
+                "input_tokens": timing.input_tokens,
+                "output_tokens": timing.output_tokens,
+            })).collect::<Vec<_>>(),
+            "turns": report.turns.iter().map(|turn| json!({
+                "think_ms": ms(turn.think),
+                "act_ms": ms(turn.acted),
+                "check_ms": ms(turn.checked),
+                "read_back_ms": ms(turn.read_back),
+            })).collect::<Vec<_>>(),
+        },
         "actions": report.turns.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "real_mouse": real_mouse,
         "means": operator.desk.hands.steps.iter().map(|step| step.means.map(|means| means.to_string())).collect::<Vec<_>>(),

@@ -25,7 +25,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(super) fn main_screen(mtm: MainThreadMarker) -> (f64, f64) {
@@ -33,10 +33,18 @@ pub(super) fn main_screen(mtm: MainThreadMarker) -> (f64, f64) {
     (size.width, size.height)
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Looked {
+    pub(super) survey: Duration,
+    pub(super) capture: Duration,
+    pub(super) encode: Duration,
+    pub(super) bytes: usize,
+}
+
 pub(super) struct Display {
     pub(super) shots: Option<PathBuf>,
     pub(super) frames: usize,
-    pub(super) timings: Vec<Duration>,
+    pub(super) timings: Vec<Looked>,
 }
 
 fn capture(view: &View) -> Result<Retained<CGImage>, Failure> {
@@ -108,8 +116,19 @@ fn marked(shot: Retained<CGImage>, view: &View, marks: &[Mark]) -> Result<Vec<u8
 }
 
 impl Display {
-    pub(super) fn shoot(&mut self, view: &View, marks: &[Mark]) -> Result<Vec<u8>, Failure> {
-        let image = marked(capture(view)?, view, marks)?;
+    pub(super) fn shoot(
+        &mut self,
+        view: &View,
+        marks: &[Mark],
+        looked: &mut Looked,
+    ) -> Result<Vec<u8>, Failure> {
+        let capturing = Instant::now();
+        let shot = capture(view)?;
+        looked.capture = capturing.elapsed();
+        let encoding = Instant::now();
+        let image = marked(shot, view, marks)?;
+        looked.encode = encoding.elapsed();
+        looked.bytes = image.len();
         if let Some(shots) = &self.shots {
             fs::create_dir_all(shots)?;
             fs::write(shots.join(format!("step-{:02}.jpg", self.frames)), &image)?;
