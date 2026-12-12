@@ -104,6 +104,16 @@ fill_cell() {
     nap 1
 }
 
+typed_cell() {
+    local row=$1 value=$2
+    for _ in 1 2; do
+        select_range "D$row" && fill_cell "$value"
+        [ "$(queue "$row")" = "$value" ] && return 0
+        info "retyping D$row" "$(queue "$row")"
+    done
+    return 1
+}
+
 tap() { "$E2E_INPUT" hold ropt 0.06; }
 
 island_shot() {
@@ -189,7 +199,7 @@ check "the live shell learns and remembers" $? "$(grep -E '^(Memory|Learning)' "
 nap 2
 
 echo "== (a) a correction on a Renewal row becomes a rule"
-select_range D3 && fill_cell "Vendor review"
+typed_cell 3 "Vendor review"
 wait_count '^Learn: recorded cells edit in Numbers' 1 10
 check "(a) the first Queue edit by hand is recorded" $? "$(grep '^Learn' "$LOG" | tail -1)" || finish
 select_range D5
