@@ -213,6 +213,22 @@ pub async fn suggest(
     }))
 }
 
+pub async fn suggest_file(
+    path: impl AsRef<std::path::Path>,
+    fits: impl Fn(&str) -> bool,
+) -> Result<Option<Suggestion>, Box<dyn std::error::Error>> {
+    suggest(|| tokio::fs::read(path.as_ref()), fits).await
+}
+
+pub async fn accept_file<'s, E: 's>(
+    offer: RoutineOffer,
+    path: impl AsRef<std::path::Path>,
+    adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
+) -> Result<Executed<E>, &'static str> {
+    let current = tokio::fs::read(path).await;
+    accept(offer, || current, adapter)
+}
+
 pub const CHANGED: &str = "Something changed. Nothing was done.";
 pub const UNREAD: &str = "Couldn’t recheck the offer. Nothing was done.";
 

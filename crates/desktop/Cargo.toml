@@ -10,6 +10,7 @@ carry-observation = { path = "../observation" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-segmentation = "1.13.3"
+tokio = { version = "1", features = ["fs"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
@@ -33,7 +34,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAShapeLayer", "objc2-core-graphics", "objc2-core-foundation"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGColor", "CGPath"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAppleEventDescriptor", "NSAppleScript", "NSDictionary", "NSDate", "NSNotification", "NSObjCRuntime", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults"] }
-tokio = { version = "1", features = ["fs", "macros", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
