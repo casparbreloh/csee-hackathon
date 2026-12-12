@@ -25,6 +25,7 @@ struct Form {
     performed: Vec<Act>,
     stuck: Vec<u32>,
     written: Vec<Change>,
+    reads: usize,
 }
 
 type World = Rc<RefCell<Form>>;
@@ -179,6 +180,7 @@ impl Adapter for Fields {
     }
 
     fn holds(&mut self, change: &Change) -> Result<bool, String> {
+        self.world.borrow_mut().reads += 1;
         let form = self.world.borrow();
         Ok(fields(change)
             .iter()
@@ -282,6 +284,18 @@ async fn one_model_call_plans_a_batch_that_runs_in_order_and_finishes_on_the_rea
         ]
     );
     assert!(run.world.borrow().written.is_empty());
+}
+
+#[tokio::test]
+async fn a_met_expectation_inside_a_batch_skips_the_slow_adapter_read_back_until_the_batch_ends() {
+    let run = Run::new();
+    let (report, _) = run.go(Script::new([fill()]), &never).await;
+    assert!(report.verified());
+    assert_eq!(
+        run.world.borrow().reads,
+        3,
+        "precheck, after the last action, final verification"
+    );
 }
 
 #[tokio::test]
@@ -517,15 +531,15 @@ async fn done_without_the_change_holding_is_not_verified() {
 #[tokio::test]
 async fn abort_between_two_actions_of_a_batch_stops_before_the_second() {
     let run = Run::new();
-    let aborted = Rc::new(Cell::new(false));
-    let flag = aborted.clone();
     let world = run.world.clone();
-    let abort = move || flag.get() || !world.borrow().performed.is_empty();
-    let (report, shown) = run.go(Script::new([fill()]), &abort).await;
+    let pressed_after_the_first_action = move || !world.borrow().performed.is_empty();
+    let (report, shown) = run
+        .go(Script::new([fill()]), &pressed_after_the_first_action)
+        .await;
     assert_eq!(report.stop, Stop::Aborted);
     assert_eq!(shown.len(), 1);
+    assert_eq!(run.world.borrow().queue, "");
     assert!(report.applied.is_empty());
-    assert!(!aborted.get());
 }
 
 #[tokio::test]

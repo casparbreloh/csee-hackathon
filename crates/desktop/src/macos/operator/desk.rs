@@ -1,10 +1,12 @@
 use super::super::ui::tick;
 use accessibility_sys::{
     AXError, AXUIElementCopyActionNames, AXUIElementCopyAttributeValue,
-    AXUIElementCopyElementAtPosition, AXUIElementCreateApplication, AXUIElementCreateSystemWide,
-    AXUIElementGetPid, AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
-    AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueGetValue, AXValueRef,
-    kAXErrorCannotComplete, kAXErrorSuccess, kAXValueTypeCGPoint, kAXValueTypeCGSize,
+    AXUIElementCopyElementAtPosition, AXUIElementCopyMultipleAttributeValues,
+    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
+    AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
+    AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueGetTypeID,
+    AXValueGetValue, AXValueRef, kAXErrorCannotComplete, kAXErrorSuccess, kAXValueTypeCGPoint,
+    kAXValueTypeCGSize,
 };
 use carry_agent::operator::{Act, Failure, Key};
 use carry_desktop::{
@@ -126,18 +128,85 @@ impl Ax {
     }
 
     fn value<T: Default>(&self, name: &str, kind: u32) -> Option<T> {
-        let value = self.attribute(name)?;
-        let mut out = T::default();
-        unsafe {
-            AXValueGetValue(
-                value.as_CFTypeRef() as AXValueRef,
-                kind,
-                (&mut out as *mut T).cast::<c_void>(),
-            )
-        }
-        .then_some(out)
+        unpack(&self.attribute(name)?, kind)
     }
 
+    fn many(&self, names: &[&str]) -> Vec<Option<CFType>> {
+        let names: Vec<CFString> = names.iter().map(|name| CFString::new(name)).collect();
+        let names = CFArray::from_CFTypes(&names);
+        let mut values = std::ptr::null();
+        let error = unsafe {
+            AXUIElementCopyMultipleAttributeValues(
+                self.0,
+                names.as_concrete_TypeRef(),
+                0,
+                &mut values,
+            )
+        };
+        if error != kAXErrorSuccess || values.is_null() {
+            return vec![None; names.len() as usize];
+        }
+        let values: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(values) };
+        values.iter().map(|value| Some(value.clone())).collect()
+    }
+
+    fn sketch(&self) -> (String, Option<Frame>, Vec<Ax>) {
+        let values = self.many(&["AXRole", "AXPosition", "AXSize", "AXChildren"]);
+        let get = |index: usize| values.get(index).cloned().flatten();
+        let role = get(0)
+            .and_then(|value| value.downcast::<CFString>())
+            .map(|role| role.to_string())
+            .unwrap_or_default();
+        let origin: Option<CGPointValue> =
+            get(1).and_then(|value| unpack(&value, kAXValueTypeCGPoint));
+        let size: Option<CGSizeValue> = get(2).and_then(|value| unpack(&value, kAXValueTypeCGSize));
+        let frame = origin.zip(size).map(|(origin, size)| Frame {
+            x: origin.0.x,
+            y: origin.0.y,
+            width: size.0.width,
+            height: size.0.height,
+        });
+        let children = get(3)
+            .and_then(|value| value.downcast::<CFArray>())
+            .map(|array| {
+                array
+                    .get_all_values()
+                    .into_iter()
+                    .map(Ax::retained)
+                    .collect()
+            })
+            .unwrap_or_default();
+        (role, frame, children)
+    }
+}
+
+fn spoken(value: CFType) -> Option<String> {
+    if let Some(text) = value.downcast::<CFString>() {
+        return Some(text.to_string());
+    }
+    let number = value.downcast::<CFNumber>()?;
+    number
+        .to_i64()
+        .map(|whole| whole.to_string())
+        .or_else(|| number.to_f64().map(|real| real.to_string()))
+}
+
+fn unpack<T: Default>(value: &CFType, kind: u32) -> Option<T> {
+    if value.type_of() != unsafe { AXValueGetTypeID() } {
+        return None;
+    }
+    let mut out = T::default();
+    unsafe {
+        AXValueGetValue(
+            value.as_CFTypeRef() as AXValueRef,
+            kind,
+            (&mut out as *mut T).cast::<c_void>(),
+        )
+    }
+    .then_some(out)
+}
+
+impl Ax {
     fn frame(&self) -> Option<Frame> {
         let origin: CGPointValue = self.value("AXPosition", kAXValueTypeCGPoint)?;
         let size: CGSizeValue = self.value("AXSize", kAXValueTypeCGSize)?;
@@ -183,15 +252,7 @@ impl Ax {
     }
 
     fn reading(&self, name: &str) -> Option<String> {
-        let value = self.attribute(name)?;
-        if let Some(text) = value.downcast::<CFString>() {
-            return Some(text.to_string());
-        }
-        let number = value.downcast::<CFNumber>()?;
-        number
-            .to_i64()
-            .map(|whole| whole.to_string())
-            .or_else(|| number.to_f64().map(|real| real.to_string()))
+        spoken(self.attribute(name)?)
     }
 
     fn flag(&self, name: &str) -> Option<bool> {
@@ -200,12 +261,7 @@ impl Ax {
             .map(bool::from)
     }
 
-    fn label(&self, role: &str) -> String {
-        let own = ["AXTitle", "AXDescription", "AXPlaceholderValue"]
-            .into_iter()
-            .filter_map(|name| self.text(name))
-            .map(|text| text.trim().to_owned())
-            .find(|text| !text.is_empty());
+    fn label(&self, role: &str, own: Option<String>) -> String {
         own.or_else(|| {
             self.element("AXTitleUIElement")
                 .and_then(|title| title.reading("AXValue"))
@@ -234,12 +290,41 @@ impl Ax {
     }
 
     fn into_element(self, role: String, frame: Frame) -> Element<Ax> {
+        let names: &[&str] = if role == "AXSecureTextField" {
+            &[
+                "AXTitle",
+                "AXDescription",
+                "AXPlaceholderValue",
+                "AXEnabled",
+            ]
+        } else {
+            &[
+                "AXTitle",
+                "AXDescription",
+                "AXPlaceholderValue",
+                "AXEnabled",
+                "AXValue",
+            ]
+        };
+        let values = self.many(names);
+        let own = values
+            .iter()
+            .take(3)
+            .flatten()
+            .filter_map(|value| spoken(value.clone()))
+            .map(|text| text.trim().to_owned())
+            .find(|text| !text.is_empty());
+        let enabled = values
+            .get(3)
+            .cloned()
+            .flatten()
+            .and_then(|value| value.downcast::<CFBoolean>())
+            .is_none_or(bool::from);
+        let value = values.get(4).cloned().flatten().and_then(spoken);
         Element {
-            label: self.label(&role),
-            value: (role != "AXSecureTextField")
-                .then(|| self.reading("AXValue"))
-                .flatten(),
-            enabled: self.flag("AXEnabled").unwrap_or(true),
+            label: self.label(&role, own),
+            value,
+            enabled,
             frame,
             actions: self.actions(),
             focusable: self.settable("AXFocused"),
@@ -270,19 +355,17 @@ impl Walk {
             return;
         }
         self.visited += 1;
-        let role = node.text("AXRole").unwrap_or_default();
+        let (role, frame, children) = node.sketch();
         if role == "AXSecureTextField" {
             return;
         }
-        let frame = node.frame();
         if frame.is_some_and(|frame| !overlaps(&frame, &self.window)) {
             return;
         }
-        let atomic = role == "AXRow";
-        let children = if atomic {
+        let children = if role == "AXRow" {
             Vec::new()
         } else {
-            node.list("AXChildren")
+            children
         };
         if let Some(frame) = frame
             && ROLES.contains(&role.as_str())

@@ -45,8 +45,8 @@ Each change's `app` selects the surface that sets up the fictional data, reads i
 2. **Observe.** See [Marks](#marks). The model sees only the front window, with numbered boxes on its interactive elements, and the same elements as text.
 3. **Plan.** One model call returns a **batch** of up to 4 actions (more are cut), each with an optional expected post-condition, and one reason.
 4. **Act and check, in order.** Before each action: Esc, step limit (20 actions) and budget (120 s). After each performed action:
-   - Every expected change is read through its adapter's `holds`. If all hold, the run ends at once without asking the model for `done`.
-   - Otherwise the action's `expect` is checked against a fresh read: the element's Accessibility value (`{"id": 7, "value": "Sam"}`) or the front window's title (`{"window": "Request R-502"}`).
+   - The action's `expect` is checked against a fresh read: the element's Accessibility value (`{"id": 7, "value": "Sam"}`) or the front window's title (`{"window": "Request R-502"}`). This is one or two Accessibility calls.
+   - Every expected change is read through its adapter's `holds` after the batch's last action, after an action with no `expect`, after an adapter write, and after a mismatch. If all hold, the run ends at once without asking the model for `done`. A met `expect` in the middle of a batch skips this read: adapter read-backs take 0.3–2 s (the text adapter walks the window), and the batch's own checks already say it's on track.
    - A refusal (unknown id, secure field, click outside the window, no hands-off way, adapter precheck or read-back failed) counts as a mismatch.
 5. **Mismatch rules.** The first mismatch stops the batch. Carry re-observes and replans **once**, with the mismatch text in the prompt and the reasoning effort raised from `low` to `medium`. If the replanned batch also mismatches, the run stops with `Mismatch` and claims nothing. A batch that runs clean resets this, so two independent hiccups far apart don't end a long run.
 6. **Repeat** until all changes hold, the model says `done`, Esc, the step limit or the budget.

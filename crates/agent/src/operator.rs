@@ -554,7 +554,8 @@ impl<P: Pilot, D: Screen + Hands> Operator<P, D> {
                 return Stop::Failed("the model planned no action".into());
             }
             let mut missed = None;
-            for planned in batch.steps.into_iter().take(BATCH) {
+            let count = batch.steps.len().min(BATCH);
+            for (index, planned) in batch.steps.into_iter().take(BATCH).enumerate() {
                 if let Some(stop) = self.halted(turns, start, abort) {
                     return stop;
                 }
@@ -573,8 +574,7 @@ impl<P: Pilot, D: Screen + Hands> Operator<P, D> {
                     Handled::By(by) => (Some(by), None),
                     Handled::Refused(why) => (None, Some(why)),
                 };
-                let holds = refused.is_none() && !finished && all_hold(steps).unwrap_or(false);
-                let unmet = match (&refused, &planned.expect, holds || finished) {
+                let unmet = match (&refused, &planned.expect, finished) {
                     (Some(why), _, _) => Some(why.clone()),
                     (None, Some(expect), false) => match self.desk.check(expect, &frame) {
                         Ok(unmet) => unmet,
@@ -582,6 +582,13 @@ impl<P: Pilot, D: Screen + Hands> Operator<P, D> {
                     },
                     _ => None,
                 };
+                let settled = index + 1 == count
+                    || planned.expect.is_none()
+                    || unmet.is_some()
+                    || by == Some(Actuator::Adapter);
+                let holds =
+                    refused.is_none() && !finished && settled && all_hold(steps).unwrap_or(false);
+                let unmet = unmet.filter(|_| !holds);
                 let turn = Turn {
                     act: planned.act,
                     expect: planned.expect,
