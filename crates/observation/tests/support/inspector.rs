@@ -7,6 +7,7 @@ use axum::{
 use carry_observation::{
     capture::{CaptureSession, Change, NativeEvent, Observation, Selection},
     inspector::Inspector,
+    purchase_trigger::replay,
 };
 use http_body_util::BodyExt;
 use std::{net::SocketAddr, time::Duration};
@@ -26,6 +27,8 @@ pub struct InspectorDriver {
     publication: Option<std::thread::JoinHandle<()>>,
     cross_origin_status: Option<StatusCode>,
     replay: Vec<Observation>,
+    recording_context: Option<serde_json::Value>,
+    purchase_mode: bool,
     _assets: TempDir,
 }
 
@@ -61,6 +64,8 @@ impl InspectorDriver {
             publication: None,
             cross_origin_status: None,
             replay: Vec::new(),
+            recording_context: None,
+            purchase_mode: false,
             _assets: assets,
         }
     }
@@ -286,6 +291,59 @@ impl InspectorDriver {
         )));
     }
 
+    pub fn publish_purchase_before_final_selection(&mut self) {
+        let mut events = purchase_observations(include_str!("../fixtures/purchase/match.ndjson"));
+        let final_selection = events.pop().unwrap();
+        self.publish_replay(events);
+        self.replay.push(final_selection);
+    }
+
+    #[track_caller]
+    pub fn start_recording_at_subscription(&mut self) {
+        let (kind, status) = self.message();
+        assert_eq!(kind, "capture_status");
+        let context = status
+            .get("replay_context")
+            .expect("subscriber receives replay context");
+        assert_eq!(context["kind"], "purchase_replay_context");
+        assert_eq!(context["sequence"], 5);
+        assert_eq!(status["purchase_mode"], true);
+        self.recording_context = Some(context.clone());
+    }
+
+    pub fn publish_final_purchase_selection(&mut self) {
+        self.publisher.publish(self.replay.last().unwrap().clone());
+    }
+
+    #[track_caller]
+    pub fn should_replay_recorded_selection_with_live_evidence(&mut self) {
+        let (kind, payload) = self.message();
+        assert_eq!(kind, "purchase_observation");
+        assert_eq!(payload["diagnostic"]["status"], "triggered");
+        assert_eq!(
+            payload["observation"],
+            serde_json::to_value(self.replay.last().unwrap()).unwrap()
+        );
+        let recording = format!(
+            "{}\n{}\n",
+            self.recording_context.take().unwrap(),
+            payload["observation"]
+        );
+        let mut decisions = Vec::new();
+        replay::run([], recording.as_bytes(), &mut decisions).unwrap();
+        let decision: serde_json::Value = serde_json::from_slice(&decisions).unwrap();
+        assert_eq!(decision["request_id"], "P-104");
+        assert_eq!(decision["filename"], "P-104.txt");
+        assert_eq!(
+            decision["evidence_event_ids"],
+            payload["diagnostic"]["evidence_event_ids"]
+        );
+        assert_eq!(
+            decision["evidence_event_ids"],
+            serde_json::json!(["purchase-match:3", "purchase-match:6"])
+        );
+    }
+
     pub fn publish_mismatching_purchase_with_repeated_reason(&mut self) {
         let mut events =
             purchase_observations(include_str!("../fixtures/purchase/mismatch.ndjson"));
@@ -310,11 +368,12 @@ impl InspectorDriver {
     }
 
     #[track_caller]
-    pub fn should_announce_purchase_mode(&mut self) {
-        assert_eq!(
-            self.message(),
-            ("purchase_mode".to_owned(), serde_json::json!({}))
-        );
+    pub fn should_report_purchase_capture_running(&mut self) {
+        let (kind, status) = self.message();
+        assert_eq!(kind, "capture_status");
+        assert_eq!(status["state"], "running");
+        assert_eq!(status["purchase_mode"], true);
+        self.purchase_mode = true;
     }
 
     #[track_caller]
@@ -334,9 +393,19 @@ impl InspectorDriver {
                 }
                 assert_eq!(kind, "purchase_observation");
                 assert_eq!(
-                    payload,
-                    serde_json::json!({"observation": event, "diagnostic": diagnostic})
+                    payload["observation"],
+                    serde_json::to_value(&event).unwrap()
                 );
+                assert_eq!(payload["diagnostic"], diagnostic);
+                assert_eq!(payload["replay_context"]["sequence"], event.sequence);
+            } else if self.purchase_mode {
+                assert_eq!(kind, "purchase_observation");
+                assert_eq!(
+                    payload["observation"],
+                    serde_json::to_value(&event).unwrap()
+                );
+                assert_eq!(payload.get("diagnostic"), Some(&serde_json::Value::Null));
+                assert_eq!(payload["replay_context"]["sequence"], event.sequence);
             } else {
                 assert_eq!(kind, "observation");
                 assert_eq!(payload, serde_json::to_value(event).unwrap());

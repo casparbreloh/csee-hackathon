@@ -33,8 +33,7 @@ fn purchase_mode_delivers_the_match_with_its_original_observation_and_evidence()
     inspector.connect();
     inspector.publish_matching_purchase();
 
-    inspector.should_report_capture_running();
-    inspector.should_announce_purchase_mode();
+    inspector.should_report_purchase_capture_running();
     inspector.should_report_only_purchase_diagnostics(&[(
         6,
         "triggered",
@@ -44,13 +43,24 @@ fn purchase_mode_delivers_the_match_with_its_original_observation_and_evidence()
 }
 
 #[test]
+fn a_late_subscriber_can_record_the_rest_of_a_purchase_with_the_same_evidence() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.publish_purchase_before_final_selection();
+    inspector.connect();
+
+    inspector.start_recording_at_subscription();
+    inspector.publish_final_purchase_selection();
+
+    inspector.should_replay_recorded_selection_with_live_evidence();
+}
+
+#[test]
 fn purchase_mode_emits_changed_holds_but_not_repeated_reasons() {
     let mut inspector = InspectorDriver::start_purchase();
     inspector.connect();
     inspector.publish_mismatching_purchase_with_repeated_reason();
 
-    inspector.should_report_capture_running();
-    inspector.should_announce_purchase_mode();
+    inspector.should_report_purchase_capture_running();
     inspector.should_report_only_purchase_diagnostics(&[
         (
             5,

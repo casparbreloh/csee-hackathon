@@ -73,21 +73,21 @@ struct MatchedPurchase {
     expires_at_ms: u64,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct RequestSelection {
     id: String,
     event_id: String,
     at_ms: u64,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct FinderSelection {
     selection: Selection,
     event_id: String,
 }
 
-#[derive(Default)]
-pub struct PurchaseTrigger {
-    profiles: RequestProfiles,
-    handoff_window: HandoffWindow,
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TriggerState {
     session_id: String,
     sequence: u64,
     last_event_id: String,
@@ -97,7 +97,31 @@ pub struct PurchaseTrigger {
     finder_baseline: Option<FinderSelection>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ReplayContext {
+    PurchaseReplayContext {
+        schema_version: u32,
+        #[serde(flatten)]
+        state: TriggerState,
+    },
+}
+
+#[derive(Default)]
+pub struct PurchaseTrigger {
+    profiles: RequestProfiles,
+    handoff_window: HandoffWindow,
+    state: TriggerState,
+}
+
 impl PurchaseTrigger {
+    pub(crate) fn replay_context(&self) -> Option<ReplayContext> {
+        (self.state.sequence > 0).then(|| ReplayContext::PurchaseReplayContext {
+            schema_version: 1,
+            state: self.state.clone(),
+        })
+    }
+
     pub fn with_profiles(profiles: RequestProfiles) -> Self {
         Self {
             profiles,
@@ -144,6 +168,19 @@ impl PurchaseTrigger {
     fn observe(
         &mut self,
         event: &Observation,
+        hold: impl FnMut(PurchaseHoldReason, &[&str]),
+    ) -> Option<MatchedPurchase> {
+        self.state
+            .observe(event, &self.profiles, &self.handoff_window, hold)
+    }
+}
+
+impl TriggerState {
+    fn observe(
+        &mut self,
+        event: &Observation,
+        profiles: &RequestProfiles,
+        handoff_window: &HandoffWindow,
         mut hold: impl FnMut(PurchaseHoldReason, &[&str]),
     ) -> Option<MatchedPurchase> {
         use PurchaseHoldReason::*;
@@ -177,9 +214,8 @@ impl PurchaseTrigger {
                 self.finder_baseline = None;
             }
             Change::AppActivated { app } => {
-                if self.app.as_ref().and_then(|app| self.profiles.app(app))
-                    != Some(RequestApp::Numbers)
-                    || self.profiles.app(app) != Some(RequestApp::Finder)
+                if self.app.as_ref().and_then(|app| profiles.app(app)) != Some(RequestApp::Numbers)
+                    || profiles.app(app) != Some(RequestApp::Finder)
                 {
                     self.request = None;
                 }
@@ -194,17 +230,17 @@ impl PurchaseTrigger {
                 app,
                 window_title,
                 selection,
-            } if self.granted && self.app.as_ref() == Some(app) => match self.profiles.app(app) {
+            } if self.granted && self.app.as_ref() == Some(app) => match profiles.app(app) {
                 Some(RequestApp::Numbers) => {
                     self.request = None;
                     let title = window_title.as_deref()?;
-                    if !self.profiles.numbers_window(title) {
+                    if !profiles.numbers_window(title) {
                         return None;
                     }
                     if *selection == Selection::Unknown {
                         hold(UnknownSelection, &[]);
                     }
-                    if let Some(id) = self.profiles.numbers_id(selection) {
+                    if let Some(id) = profiles.numbers_id(selection) {
                         self.request = Some(RequestSelection {
                             id: id.to_owned(),
                             event_id: event.event_id.clone(),
@@ -215,7 +251,7 @@ impl PurchaseTrigger {
                 Some(RequestApp::Finder) => {
                     if !window_title
                         .as_deref()
-                        .is_some_and(|title| self.profiles.finder_window(title))
+                        .is_some_and(|title| profiles.finder_window(title))
                     {
                         if self.finder_baseline.take().is_some() {
                             self.request = None;
@@ -223,7 +259,7 @@ impl PurchaseTrigger {
                         return None;
                     }
                     let request = self.request.as_ref()?;
-                    let expires_at_ms = self.handoff_window.expires_at(request.at_ms);
+                    let expires_at_ms = handoff_window.expires_at(request.at_ms);
                     if !(request.at_ms..=expires_at_ms).contains(&event.observed_at_ms) {
                         hold(ExpiredRequest, &[&request.event_id]);
                         self.request = None;
@@ -241,8 +277,7 @@ impl PurchaseTrigger {
                     let Selection::Selected(filename) = selection else {
                         return None;
                     };
-                    let matches_request =
-                        self.profiles.finder_id(filename) == Some(request.id.as_str());
+                    let matches_request = profiles.finder_id(filename) == Some(request.id.as_str());
                     let Some(previous) = previous else {
                         if matches_request {
                             hold(AlreadySelectedMatchingFile, &[&request.event_id]);

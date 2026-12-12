@@ -11,7 +11,10 @@ use tokio::{
     sync::{broadcast, watch},
 };
 
-use crate::capture::{CaptureOptions, MacosCapture, Observation};
+use crate::{
+    capture::{CaptureOptions, MacosCapture, Observation},
+    purchase_trigger::ReplayContext,
+};
 
 use super::purchase::{PurchaseDiagnostic, PurchaseDiagnostics};
 
@@ -26,6 +29,7 @@ pub struct Inspector {
 pub(super) struct FeedEvent {
     pub observation: Observation,
     pub diagnostic: Option<PurchaseDiagnostic>,
+    pub replay_context: Option<ReplayContext>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -82,9 +86,13 @@ impl Inspector {
         let diagnostic = purchase
             .as_mut()
             .and_then(|purchase| purchase.ingest(&observation));
+        let replay_context = purchase
+            .as_ref()
+            .and_then(|purchase| purchase.replay_context());
         let _ = self.events.send(FeedEvent {
             observation,
             diagnostic,
+            replay_context,
         });
     }
 
@@ -97,8 +105,17 @@ impl Inspector {
     ) -> (
         broadcast::Receiver<FeedEvent>,
         watch::Receiver<CaptureStatus>,
+        Option<ReplayContext>,
     ) {
-        (self.events.subscribe(), self.status.subscribe())
+        let purchase = self
+            .purchase
+            .as_ref()
+            .map(|purchase| purchase.lock().expect("purchase diagnostics lock"));
+        let events = self.events.subscribe();
+        let replay_context = purchase
+            .as_ref()
+            .and_then(|purchase| purchase.replay_context());
+        (events, self.status.subscribe(), replay_context)
     }
 
     pub(super) fn start_capture(&self, options: CaptureOptions) {

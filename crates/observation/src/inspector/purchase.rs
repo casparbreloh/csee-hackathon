@@ -1,6 +1,6 @@
 use crate::{
     capture::Observation,
-    purchase_trigger::{PurchaseHoldReason, PurchaseOutcome, PurchaseTrigger},
+    purchase_trigger::{PurchaseHoldReason, PurchaseOutcome, PurchaseTrigger, ReplayContext},
 };
 
 #[derive(Clone, serde::Serialize)]
@@ -23,6 +23,10 @@ pub(super) struct PurchaseDiagnostics {
 }
 
 impl PurchaseDiagnostics {
+    pub fn replay_context(&self) -> Option<ReplayContext> {
+        self.trigger.replay_context()
+    }
+
     pub fn ingest(&mut self, observation: &Observation) -> Option<PurchaseDiagnostic> {
         if self.session_id != observation.session_id {
             self.session_id.clone_from(&observation.session_id);
