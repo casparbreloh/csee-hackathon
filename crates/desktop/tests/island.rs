@@ -35,7 +35,7 @@ fn sending_chat_text_thinks_and_hands_the_text_back_once() {
         island.send("  set these to Vendor review "),
         Some("set these to Vendor review".to_owned())
     );
-    assert!(!island.chatting());
+    assert!(island.chatting(), "the chat stays open while Carry thinks");
     assert_eq!(
         island.view(),
         &View::Thinking {

@@ -1,5 +1,5 @@
 use carry_desktop::{
-    island::{DONE_MS, Display, Hint, Island, Miss, Pane},
+    island::{DONE_MS, Display, Hint, Island, Miss, Pane, Turn},
     marker::{Colour, Rect},
     notch::{
         Below, CHAT, Cutout, EAR, Face, Font, Glyph, Layout, MUTED, Mark, accent, clock, count,
@@ -450,4 +450,55 @@ fn the_idle_shape_snaps_outward_to_pixels_and_stays_symmetric() {
         at.frame.x + at.frame.width - cutout.right
     );
     assert_eq!(at.ear.fract(), 0.);
+}
+
+fn chat_turns(island: &Island) -> Vec<Turn> {
+    let Below::Chat { turns, .. } = face(island, 0).below else {
+        panic!("the chat closed");
+    };
+    turns
+}
+
+#[test]
+fn a_message_sent_in_the_open_chat_stays_in_the_chat_until_the_answer() {
+    let mut island = Island::new(true);
+    island.open();
+    assert_eq!(
+        island.send("set these to Hold").as_deref(),
+        Some("set these to Hold")
+    );
+    assert!(island.chatting());
+    assert_eq!(
+        chat_turns(&island),
+        [Turn::You("set these to Hold".into()), Turn::Pending]
+    );
+    island.answer(vec!["Set 2 rows to Hold".into(), "Queue · Numbers".into()]);
+    assert!(island.chatting());
+    assert_eq!(
+        chat_turns(&island).last(),
+        Some(&Turn::Answer(vec![
+            "Set 2 rows to Hold".into(),
+            "Queue · Numbers".into()
+        ]))
+    );
+    island.settled("All 2 changes verified", true, 0);
+    assert!(island.chatting());
+    assert!(!island.tick(60_000));
+    assert_eq!(chat_turns(&island).last().map(Turn::word), Some("done"));
+}
+
+#[test]
+fn a_question_in_the_chat_takes_a_typed_number_or_name() {
+    let mut island = Island::new(true);
+    island.open();
+    island.send("set these to Hold");
+    island.ask(
+        "Which column gets Hold?",
+        vec!["Queue".into(), "Category".into()],
+    );
+    assert!(island.chatting());
+    assert_eq!(island.pick("2"), Some(1));
+    assert_eq!(island.pick(" queue "), Some(0));
+    assert_eq!(island.pick("3"), None);
+    assert_eq!(island.pick("paint it blue"), None);
 }

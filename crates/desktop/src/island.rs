@@ -137,6 +137,7 @@ pub enum Turn {
         line: String,
         verified: bool,
     },
+    Pending,
 }
 
 impl Turn {
@@ -152,6 +153,7 @@ impl Turn {
             Self::Reply(_) => "reply",
             Self::Missed(_) => "miss",
             Self::Done { .. } => "done",
+            Self::Pending => "thinking",
         }
     }
 }
@@ -370,7 +372,6 @@ impl Island {
 
     pub fn heard(&mut self, text: &str) {
         let asked = text.trim().to_owned();
-        self.chat = false;
         self.history.push(Turn::You(asked.clone()));
         self.view = View::Thinking { asked };
     }
@@ -391,7 +392,6 @@ impl Island {
 
     pub fn ask(&mut self, question: &str, mut options: Vec<String>) {
         options.truncate(CHOICES);
-        self.chat = false;
         self.history.push(Turn::Question {
             question: question.to_owned(),
             options: options.clone(),
@@ -409,6 +409,22 @@ impl Island {
         let chosen = options.get(index)?.clone();
         self.heard(&chosen);
         Some(chosen)
+    }
+
+    pub fn pick(&self, text: &str) -> Option<usize> {
+        let View::Question { options, .. } = &self.view else {
+            return None;
+        };
+        let text = text.trim();
+        text.parse::<usize>()
+            .ok()
+            .filter(|number| (1..=options.len()).contains(number))
+            .map(|number| number - 1)
+            .or_else(|| {
+                options
+                    .iter()
+                    .position(|option| option.eq_ignore_ascii_case(text))
+            })
     }
 
     pub fn key(&mut self, typed: char) -> Option<String> {
@@ -429,7 +445,6 @@ impl Island {
     }
 
     pub fn settled(&mut self, line: &str, verified: bool, now_ms: u64) {
-        self.chat = false;
         self.history.push(Turn::Done {
             line: line.to_owned(),
             verified,

@@ -604,6 +604,7 @@ fn carry_words(turn: &Turn) -> String {
         }
         Turn::Missed(miss) => miss.line(),
         Turn::Done { line, verified } => format!("{} {line}", if *verified { "✓" } else { "×" }),
+        Turn::Pending => "• • •".into(),
     }
 }
 
@@ -648,6 +649,7 @@ fn turns(turns: &[Turn], area: NSRect, accent: &NSColor) {
             other => {
                 let colour = match other {
                     Turn::Missed(_) => ink(SOFT),
+                    Turn::Pending => ink(MUTED),
                     Turn::Done { verified: true, .. } => accent.retain(),
                     _ => ink(TEXT),
                 };

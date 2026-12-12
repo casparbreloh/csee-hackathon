@@ -235,6 +235,10 @@ impl Panel {
         self.field.stringValue().to_string()
     }
 
+    pub(crate) fn sent(&self) {
+        self.field.setStringValue(&NSString::new());
+    }
+
     pub(crate) fn under_mouse(&self) -> bool {
         self.panel.isVisible() && inside(NSEvent::mouseLocation(), &self.panel.frame())
     }

@@ -197,7 +197,12 @@ pub fn face(island: &Island, listened_ms: u64) -> Face {
             left: cursor,
             right: None,
             below: Below::Chat {
-                turns: island.history().turns().cloned().collect(),
+                turns: island
+                    .history()
+                    .turns()
+                    .cloned()
+                    .chain(matches!(island.view(), View::Thinking { .. }).then_some(Turn::Pending))
+                    .collect(),
                 hint: island.hint(),
             },
         };

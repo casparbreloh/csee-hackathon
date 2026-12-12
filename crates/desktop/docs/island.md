@@ -30,7 +30,7 @@ The window sits above the menu bar (`NSStatusWindowLevel`), borderless and non-a
 
 ## Look
 
-Pure black `#000`, text `#F2F2F4`, secondary `#9A9CA4` and `#B9BBC2`, inner pills `#1C1D21`, your chat bubbles `#1F2026`. The [cursor colour](marker.md) (the `CursorColour` default, Slate `#8A90A6` unless changed) is the only accent: the dot, the cursor glyph, the waveform, the `⇥ tab` pill, choice numbers, progress and the ✓. Ink falls back to the secondary grey, which stays visible on black. Size changes animate over 0.32 s with ease-out, and not at all under Reduce Motion. Only the chat field takes key focus, and focus returns to the app when the chat sends or closes.
+Pure black `#000`, text `#F2F2F4`, secondary `#9A9CA4` and `#B9BBC2`, inner pills `#1C1D21`, your chat bubbles `#1F2026`. The [cursor colour](marker.md) (the `CursorColour` default, Slate `#8A90A6` unless changed) is the only accent: the dot, the cursor glyph, the waveform, the `⇥ tab` pill, choice numbers, progress and the ✓. Ink falls back to the secondary grey, which stays visible on black. Size changes animate over 0.32 s with ease-out, and not at all under Reduce Motion. Only the chat field takes key focus, and focus returns to the app when the chat closes.
 
 ## States
 
@@ -45,10 +45,10 @@ Pure black `#000`, text `#F2F2F4`, secondary `#9A9CA4` and `#B9BBC2`, inner pill
 | thinking | cursor glyph | three quiet dots | — | answer, question, reply or miss |
 | answer | cursor glyph | — | bold line, secondary line (`column · app`), `⇥ tab` pill | Tab → done; Esc → watching |
 | question | cursor glyph | — | the question, pills `1 …` to `N …` and `esc · skip`; long choices (such as remembered rules) take a row each and truncate | a click on a pill or 1–9 continues; Esc cancels |
-| reply, miss | cursor glyph | — | the answer layout without the pill; a miss splits its line at ` — ` into bold and secondary and adds `Open Settings →` when a pane helps | collapse after 4 s |
+| reply, miss | cursor glyph | — | the answer layout without the pill; a miss splits its line at ` — ` into bold and secondary and adds `Open Settings →` when a pane helps | collapse after 4 s, only when the chat is closed (a spoken request) |
 | done | short count (`3 changes`, from the first number in the receipt) | ✓ (× if unverified) | — | back to watching after `DONE_MS` (1 s) |
 | background job | `VM` | progress ring and `4/12` | — | the job finishes |
-| chat | cursor glyph | — | 460 × 300: the last turns (your bubbles right, Carry left), `clear`, and `Ask Carry…  hold ⌥ to talk` | Enter sends and returns focus to the app; Esc or a tap closes |
+| chat | cursor glyph | — | 460 × 300: the last turns (your bubbles right, Carry left), `clear`, and `Ask Carry…  hold ⌥ to talk` | Enter sends and keeps the chat open; Esc, a tap or a click on the notch closes |
 
 There is no `Carry · watching` label anymore. The log still names every state (`Island: watching`, `Island: hover`, `Island: answer · …`), and clickable parts log `Island button: <what> x y w h` for the live checks.
 
@@ -65,7 +65,7 @@ There is no `Carry · watching` label anymore. The log still names every state (
 
 ## Conversation
 
-`island::History` keeps the last `TURNS` (6) turns, oldest first. The chat shows the newest at the bottom, above the input row, and cuts older turns that no longer fit at the top. Typed and spoken requests become **You** turns (`Turn::You`, right-aligned bubbles). Carry's turns are `Answer`, `Question` (an open question shows its choices as pills below the notch), `Reply`, `Missed` and `Done` (✓ or × and the receipt title). A partial transcript is not a turn. **Clear** empties the history and keeps the chat open. Collapsing the island keeps it.
+`island::History` keeps the last `TURNS` (6) turns, oldest first. The chat shows the newest at the bottom, above the input row, and cuts older turns that no longer fit at the top. Typed and spoken requests become **You** turns (`Turn::You`, right-aligned bubbles). Carry's turns are `Answer`, `Question` (an open question shows its choices as pills below the notch), `Reply`, `Missed` and `Done` (✓ or × and the receipt title). A partial transcript is not a turn. Enter in the open chat clears the field, adds the **You** turn at once and keeps the focus. Three quiet dots (`Turn::Pending`, only in the face, never in the history) stand for Carry while it thinks. The answer, reply, miss, question or done that follows replaces them as a Carry turn; the chat does not collapse into a card. In the chat, a question takes a typed number or option name (`Island::pick`). Offers still show the ghosts and the marker in the app, and Tab applies them. **Clear** empties the history and keeps the chat open. Collapsing the island keeps it.
 
 The history lives in process memory only. It is never written to disk, logged or sent to Langfuse. The log prints turn kinds (`Chat turns: you · answer · done`), never their text.
 
