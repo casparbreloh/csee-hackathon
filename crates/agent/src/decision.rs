@@ -23,16 +23,37 @@ Ask only when one missing fact would settle the route. Ask briefly about the ite
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Demonstration {
+    #[serde(deserialize_with = "crate::plan::objects")]
     pub events: Vec<Activity>,
+    #[serde(deserialize_with = "crate::plan::object")]
     pub result: Request,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Context {
+    #[serde(deserialize_with = "crate::plan::objects")]
     pub demonstrations: Vec<Demonstration>,
+    #[serde(deserialize_with = "crate::plan::objects")]
     pub recent: Vec<Activity>,
+    #[serde(default, deserialize_with = "selection")]
     pub selected: Option<Request>,
     pub destinations: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct Record<T>(#[serde(deserialize_with = "crate::plan::object")] T);
+
+fn selection<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Request>, D::Error> {
+    Ok(Option::<Record<Request>>::deserialize(input)?.map(|record| record.0))
+}
+
+pub(crate) fn read_replay<T: DeserializeOwned>(
+    input: impl std::io::Read,
+) -> Result<T, &'static str> {
+    serde_json::from_reader::<_, Record<T>>(input)
+        .map(|record| record.0)
+        .map_err(|_| "Invalid replay JSON")
 }
 
 fn valid_events(events: &[Activity]) -> bool {
@@ -43,14 +64,20 @@ fn valid_events(events: &[Activity]) -> bool {
             .all(|event| visible(&event.item) && visible(&event.app) && has_text(&event.activity))
 }
 
-fn actions(events: &[Activity]) -> Vec<(Cow<'_, str>, Cow<'_, str>)> {
+fn actions<'a>(
+    events: impl IntoIterator<Item = &'a Activity>,
+) -> Vec<(Cow<'a, str>, Cow<'a, str>)> {
     events
-        .iter()
+        .into_iter()
         .map(|event| (NFC.normalize(&event.app), NFC.normalize(&event.activity)))
         .collect()
 }
 
 impl Context {
+    pub fn from_reader(input: impl std::io::Read) -> Result<Self, &'static str> {
+        read_replay(input)
+    }
+
     fn eligible_sources(&self) -> Option<(&Request, Vec<&Demonstration>)> {
         let selected = self.selected.as_ref()?;
         if self.recent.last()?.item != selected.id
@@ -81,18 +108,14 @@ impl Context {
             }
             groups.entry(actions(events)).or_default().push(demo);
         }
-        let current = self
-            .recent
-            .iter()
-            .all(|event| event.item == selected.id)
-            .then(|| actions(&self.recent));
+        let current = actions(self.recent.iter().filter(|event| event.item == selected.id));
         let mut sources = Vec::new();
         let mut ask_only = false;
         for (key, group) in groups {
             let queue = &group[0].result.queue;
             let supported = self.destinations.contains(queue)
                 && group.iter().all(|demo| demo.result.queue == *queue);
-            if current.as_ref() == Some(&key) {
+            if current == key {
                 if supported {
                     return Some((selected, group));
                 }
