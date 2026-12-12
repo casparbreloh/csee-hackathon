@@ -86,8 +86,9 @@ impl Trace {
         &self.id
     }
 
-    pub fn latency_ms(&self) -> f64 {
-        self.decision_time.as_secs_f64() * 1000.
+    pub fn latency_ms(&self) -> Option<f64> {
+        (self.model_called() && self.decision != "error")
+            .then_some(self.decision_time.as_secs_f64() * 1000.)
     }
 
     pub fn model_called(&self) -> bool {

@@ -130,8 +130,8 @@ impl Langfuse {
 
 fn score_batch(trace: &Trace, additional: &[(&str, f64)], environment: &str) -> Vec<Value> {
     let mut scores = additional.to_vec();
-    if trace.model_called() && trace.decision != "error" {
-        scores.push(("latency_ms", trace.latency_ms()));
+    if let Some(latency_ms) = trace.latency_ms() {
+        scores.push(("latency_ms", latency_ms));
     }
     match &trace.feedback {
         Feedback::None => (),
