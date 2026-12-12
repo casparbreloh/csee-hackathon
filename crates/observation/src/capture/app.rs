@@ -112,7 +112,8 @@ impl CaptureSession {
             | Change::FieldFocused { app, .. }
             | Change::FieldValue { app, .. }
             | Change::FieldLeft { app, .. }
-            | Change::TableRead { app, .. } => {
+            | Change::TableRead { app, .. }
+            | Change::FileSelected { app, .. } => {
                 if !self.can_observe(app) {
                     return None;
                 }

@@ -583,7 +583,7 @@ fn change_ndjson_round_trips_through_the_change_replay() {
 }
 
 #[test]
-fn each_queued_change_wakes_the_reader() {
+fn each_queued_change_or_presence_wakes_the_reader() {
     let (wake, woke) = mpsc::channel();
     let config = changes_config().on_trigger(move || {
         let _ = wake.send(());
@@ -592,10 +592,12 @@ fn each_queued_change_wakes_the_reader() {
         LiveSource::replay_observations(config, Cursor::new(FIELDS.to_owned()), Duration::ZERO);
 
     woke.recv_timeout(DEADLINE).unwrap();
-    assert!(source.try_recv_change().is_some());
-    let rest = drain(source);
-    assert_eq!(rest.len(), 1);
-    assert_eq!(woke.try_iter().count(), 1);
+    assert_eq!(source.wait(DEADLINE), SourceStatus::Finished);
+    let changes = std::iter::from_fn(|| source.try_recv_change()).count();
+    let presences = std::iter::from_fn(|| source.try_recv_presence()).count();
+    assert_eq!(changes, 2);
+    assert!(presences > 0);
+    assert_eq!(woke.try_iter().count() + 1, changes + presences);
 }
 
 #[test]

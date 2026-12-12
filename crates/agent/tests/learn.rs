@@ -404,7 +404,7 @@ fn tab(
     bench: &mut Shared,
 ) -> (Result<Executed<String>, Declined>, Trace) {
     let made = adapters(bench);
-    coordinator.accept(offer, bench, made)
+    coordinator.accept(offer, bench, 0, made)
 }
 
 #[tokio::test]

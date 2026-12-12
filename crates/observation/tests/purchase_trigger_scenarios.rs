@@ -8,6 +8,7 @@ use carry_observation::{
 };
 
 const MATCH: &str = include_str!("fixtures/purchase/match.ndjson");
+const LIVE_LOOP_HANDOFF: &str = include_str!("fixtures/purchase/live-loop-handoff.ndjson");
 const MISMATCH: &str = include_str!("fixtures/purchase/mismatch.ndjson");
 
 #[derive(Default)]
@@ -31,6 +32,22 @@ impl FakeConsumer {
             candidate.evidence_event_ids,
             ["purchase-match:3", "purchase-match:6"]
         );
+    }
+
+    #[track_caller]
+    fn should_receive_handoffs(&self, expected: &[(&str, [&str; 2], u64)]) {
+        let actual: Vec<_> = self
+            .0
+            .iter()
+            .map(|candidate| {
+                (
+                    candidate.request_id.as_str(),
+                    candidate.evidence_event_ids.each_ref().map(String::as_str),
+                    candidate.expires_at_ms,
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     #[track_caller]
@@ -201,6 +218,38 @@ fn a_match_delivers_one_versioned_candidate_even_if_the_selection_repeats() {
     let consumer = replay.deliver_to_fake_consumer();
 
     consumer.should_receive_one_candidate_with_original_evidence();
+}
+
+#[test]
+fn returning_to_numbers_and_switching_requests_keeps_handoff_evidence_separate() {
+    let first = (
+        "P-104",
+        ["live-loop-handoff:3", "live-loop-handoff:6"],
+        31_200,
+    );
+    let second = (
+        "P-105",
+        ["live-loop-handoff:9", "live-loop-handoff:12"],
+        31_800,
+    );
+
+    let before_match = Replay::load(LIVE_LOOP_HANDOFF).through(1_400);
+    let first_match = Replay::load(LIVE_LOOP_HANDOFF).through(1_500);
+    let after_switch = Replay::load(LIVE_LOOP_HANDOFF).through(2_000);
+    let after_second_match = Replay::load(LIVE_LOOP_HANDOFF);
+
+    before_match
+        .deliver_to_fake_consumer()
+        .should_receive_nothing();
+    first_match
+        .deliver_to_fake_consumer()
+        .should_receive_handoffs(&[first]);
+    after_switch
+        .deliver_to_fake_consumer()
+        .should_receive_handoffs(&[first]);
+    after_second_match
+        .deliver_to_fake_consumer()
+        .should_receive_handoffs(&[first, second]);
 }
 
 #[test]
