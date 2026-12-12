@@ -1,6 +1,7 @@
 mod support;
 
 use carry::{Agent, Change, Decision, Observation};
+use std::collections::{BTreeMap, BTreeSet};
 use support::Form;
 use tokio::time::{Duration, advance};
 
@@ -50,106 +51,116 @@ fn ticket(id: u32) -> Form {
 
 #[tokio::test(start_paused = true)]
 async fn the_user_must_have_settled_on_the_target_before_carry_offers() {
-    for delay in [1, 45, 94] {
-        let mut agent = Agent::default();
-        for id in 1..=2 {
-            let mut form = ticket(id);
-            form.view.facts.remove("Code");
-            assert!(form.settle(&mut agent).await.is_empty());
-            form.view.fields.insert("Queue".into(), "Proofing".into());
-            assert!(form.settle(&mut agent).await.is_empty());
-        }
-        let mut form = ticket(3);
+    let mut agent = Agent::default();
+    for id in 1..=2 {
+        let mut form = ticket(id);
         form.view.facts.remove("Code");
-        form.focus = "Memo".into();
-        assert!(agent.observe(&mut form).await.unwrap().is_none());
-        let interval = agent.next_read().unwrap();
-        advance(Duration::from_millis(delay)).await;
-        form.focus = "Queue".into();
-        assert!(agent.observe(&mut form).await.unwrap().is_none());
-        assert_eq!(agent.next_read(), Some(interval));
-        advance(interval).await;
-        let Some(Decision::Offer(review)) = agent.observe(&mut form).await.unwrap() else {
-            panic!()
-        };
-        assert_eq!(
-            review.changes(),
-            &[Change {
-                field: "Queue".into(),
-                value: "Proofing".into()
-            }]
-        );
-        review.show().dismiss();
+        assert!(form.settle(&mut agent).await.is_empty());
+        form.view.fields.insert("Queue".into(), "Proofing".into());
+        assert!(form.settle(&mut agent).await.is_empty());
     }
+    let mut form = ticket(3);
+    form.view.facts.remove("Code");
+    form.focus = "Memo".into();
+    assert!(agent.observe(&mut form).await.unwrap().is_none());
+    let interval = agent.next_read().unwrap();
+    advance(interval - Duration::from_millis(1)).await;
+    form.focus = "Queue".into();
+    assert!(agent.observe(&mut form).await.unwrap().is_none());
+    assert_eq!(agent.next_read(), Some(interval));
+    advance(interval).await;
+    let Some(Decision::Offer(review)) = agent.observe(&mut form).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        review.changes(),
+        &[Change {
+            field: "Queue".into(),
+            value: "Proofing".into()
+        }]
+    );
+    review.show().dismiss();
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Flow {
+    id: String,
+    events: Vec<Event>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Event {
+    scope: String,
+    item: String,
+    facts: BTreeMap<String, String>,
+    fields: BTreeMap<String, String>,
+    focus: String,
+    manual: bool,
+    expect: Vec<Change>,
 }
 
 #[tokio::test(start_paused = true)]
-async fn interleaved_work_learns_per_scope_and_new_evidence_does_not_repeat_dismissals() {
-    for scopes in [&["Intake"][..], &["Intake", "Intake West"][..]] {
-        for focus in ["Queue", "Reference"] {
-            for copy in [true, false] {
-                for ids in [[2, 1, 3, 4, 3, 5], [1, 2, 3, 4, 3, 5]] {
-                    replay(scopes, focus, copy, ids).await;
-                }
-            }
-        }
-    }
-}
-
-async fn replay(scopes: &[&str], focus: &str, copy: bool, ids: [u32; 6]) {
-    let mut agent = Agent::default();
-
-    let record = |id, scope: &str| {
-        let mut form = ticket(id);
-        form.view.scope = scope.into();
-        form.focus = focus.into();
-        if !copy {
-            form.view.facts.remove("Code");
-        }
-        form
+async fn replay_activity() {
+    let source = match std::env::var_os("CARRY_FLOWS") {
+        Some(path) => std::fs::read_to_string(path).expect("cannot read activity cases"),
+        None => include_str!("../evals/activity.jsonl").to_owned(),
     };
-    let expected = |id, scope: &str| {
-        let mut edits = vec![
-            Change {
-                field: "Queue".into(),
-                value: format!("Review {scope}"),
-            },
-            Change {
-                field: "Reference".into(),
-                value: if copy {
-                    format!("R-{id}")
-                } else {
-                    "Check".into()
+    let mut ids = BTreeSet::new();
+    let (mut hits, mut missed, mut wrong, mut quiet, mut interruptions) = (0, 0, 0, 0, 0);
+    let mut correct = 0;
+    for (row, line) in source.lines().enumerate() {
+        let Flow { id, events } = serde_json::from_str(line)
+            .unwrap_or_else(|_| panic!("invalid flow on line {}", row + 1));
+        assert!(!id.trim().is_empty() && ids.insert(id) && !events.is_empty());
+        let mut agent = Agent::default();
+        let mut matched = true;
+        for (index, event) in events.into_iter().enumerate() {
+            let Event {
+                scope,
+                item,
+                facts,
+                fields,
+                focus,
+                manual,
+                expect,
+            } = event;
+            let mut form = Form {
+                view: Observation {
+                    revision: format!("{scope}-{item}"),
+                    scope,
+                    item,
+                    facts,
+                    fields,
                 },
-            },
-        ];
-        if focus == "Reference" {
-            edits.reverse();
-        }
-        edits
-    };
-    for (step, id) in ids.into_iter().enumerate() {
-        for &scope in scopes {
-            let mut form = record(id, scope);
-            let edits = expected(id, scope);
+                focus,
+                manual,
+            };
             let actual = form.settle(&mut agent).await;
-            assert_eq!(
-                actual,
-                if matches!(step, 2 | 3 | 5) {
-                    edits.as_slice()
-                } else {
-                    &[]
-                },
-                "step {step} in {scope}"
-            );
-            if matches!(step, 0 | 1 | 3) {
-                for edit in edits {
-                    form.view.fields.insert(edit.field, edit.value);
-                }
-                assert!(form.settle(&mut agent).await.is_empty());
+            match (expect.is_empty(), actual.is_empty()) {
+                (true, true) => quiet += 1,
+                (true, false) => interruptions += 1,
+                (false, true) => missed += 1,
+                (false, false) if actual == expect => hits += 1,
+                _ => wrong += 1,
+            }
+            if actual != expect {
+                matched = false;
+                eprintln!("Mismatch at line {}, event {}", row + 1, index + 1);
             }
         }
+        correct += usize::from(matched);
     }
+    assert!(!ids.is_empty());
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "flows":ids.len(), "correct":correct, "hits":hits, "missed":missed,
+            "wrong":wrong, "quiet":quiet, "interruptions":interruptions
+        })
+    );
+    assert_eq!(correct, ids.len());
 }
 
 #[tokio::test(start_paused = true)]

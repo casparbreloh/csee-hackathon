@@ -30,10 +30,13 @@ For a **local experiment** add `--infer Issue` to an explicit `--item` command. 
 lint/approval
 cargo test --locked
 cargo run --locked --no-default-features --bin eval -- evals/focus.jsonl
+CARRY_FLOWS=evals/activity.jsonl cargo test --locked --no-default-features --test flows replay_activity -- --nocapture
 cargo build --locked --bin carry --example browser-check
 python3 -B e2e/browser.py
 ```
 
 `lint/approval` compiles the offline evaluator without the app and checks that Rust rejects skipped, repeated or substituted approvals. The last check needs `agent-browser` on PATH and `AGENT_BROWSER_EXECUTABLE_PATH` pointing to Chromium. It uses a temporary browser profile and a fictional local app.
+
+[Focus cases](evals/focus.jsonl) evaluate one decision against prior examples. [Activity flows](evals/activity.jsonl) replay a sequence of settled observations with a simulated clock. Each line starts with fresh memory. Only the current event reaches the agent. The runner compares the full ordered changes with `expect`, dismisses every offer and fails on any mismatch, model call or write. Point `CARRY_FLOWS` at another JSONL file to score generated histories.
 
 `--trace` emits counts, timings and outcomes with no field contents. Decision time starts with the observed change and excludes rendering. The evaluator reports accuracy, interruptions and decision percentiles. `--langfuse` enables export with `LANGFUSE_BASE_URL`, `LANGFUSE_SECRET_KEY` and either `LANGFUSE_PUBLIC_KEY` or `LANGFUSE_PROJECT_ID`.
