@@ -215,7 +215,9 @@ impl Bar {
             item.setEnabled(true);
             item.setIndentationLevel(1);
             let details = self.submenu(&item, title, mtm);
-            self.add_to(&details, summary, None, mtm);
+            if lines.is_empty() {
+                self.add_to(&details, title, None, mtm);
+            }
             for line in lines {
                 self.add_to(&details, line, None, mtm);
             }

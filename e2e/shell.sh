@@ -175,7 +175,7 @@ shot_menu menu-recent
 menu_click 'Verified in Numbers'
 nap 0.6
 DETAILS=$(submenu_names 'Verified in Numbers')
-echo "$DETAILS" | grep -q '✓ Numbers · '
+echo "$DETAILS" | grep -q '✓ .*Numbers · '
 check "Recent shows the receipt details" $? "$DETAILS"
 shot receipt-details
 crop receipt-details $((ITEM_X - 700)) "$ITEM_Y" 1000 360
