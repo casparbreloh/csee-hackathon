@@ -1,4 +1,5 @@
 use carry_agent::{Applied, Change, Outcome, Plan, Proposal, Question};
+use carry_desktop::preview::{LINE_CHARS, items, visible};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
@@ -18,6 +19,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Tone {
     Offer,
+    Preview,
     Ask,
     Done,
     Problem,
@@ -42,7 +44,6 @@ pub(super) enum Pick {
 
 const WIDTH: f64 = 420.;
 const TITLE_CHARS: usize = 44;
-const LINE_CHARS: usize = 64;
 const TITLE_ROWS: usize = 2;
 
 fn wrap(text: &str, limit: usize, rows: usize) -> Vec<String> {
@@ -92,6 +93,15 @@ pub(super) fn ghost_cell<'a>(
     Some((cell, chip))
 }
 
+fn chip_width(chip: &[String]) -> f64 {
+    chip.iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as f64
+        * 6.6
+        + 24.
+}
+
 fn listed(change: &Change) -> String {
     let guessed = match &change.target {
         carry_agent::Target::Cells { values, .. } => values.iter().any(|cell| cell.guessed),
@@ -124,8 +134,9 @@ fn clip(text: &str, limit: usize) -> String {
 
 impl Card {
     pub(super) fn offer(plan: &Plan) -> Self {
-        let mut card = Self::preview(plan);
+        let mut card = Self::plan(plan, plan.changes.iter().map(listed).collect());
         card.badge = "Tab ⇥";
+        card.tone = Tone::Offer;
         card.lines.push(match &plan.alternative {
             Some(action) => format!("⌥⇥ {} instead · Esc dismiss", action.title()),
             None => "Esc dismiss".into(),
@@ -133,7 +144,7 @@ impl Card {
         card
     }
 
-    fn preview(plan: &Plan) -> Self {
+    fn plan(plan: &Plan, items: Vec<String>) -> Self {
         let runs = match plan.runs {
             0 => None,
             1 => Some("matched 1 past run".to_owned()),
@@ -146,10 +157,10 @@ impl Card {
         lines.extend(runs);
         Self {
             title: plan.action.title(),
-            items: plan.changes.iter().map(listed).collect(),
+            items,
             lines,
             badge: "Preview",
-            tone: Tone::Offer,
+            tone: Tone::Preview,
         }
     }
 
@@ -209,6 +220,18 @@ fn rgb(red: f64, green: f64, blue: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.)
 }
 
+fn text_field(text: &str, size: f64, mtm: MainThreadMarker) -> Retained<NSTextField> {
+    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
+    label
+}
+
+fn fits(text: &str, width: f64, size: f64, mtm: MainThreadMarker) -> bool {
+    let label = text_field(text, size, mtm);
+    label.sizeToFit();
+    label.frame().size.width <= width
+}
+
 fn label(
     view: &NSView,
     text: &str,
@@ -217,8 +240,7 @@ fn label(
     color: &NSColor,
     mtm: MainThreadMarker,
 ) {
-    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
+    let label = text_field(text, size, mtm);
     label.setTextColor(Some(color));
     label.setFrame(frame);
     view.addSubview(&label);
@@ -277,13 +299,7 @@ pub(super) fn ghost(
         mtm,
     );
     ghost.orderFrontRegardless();
-    let width = chip
-        .iter()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0) as f64
-        * 6.6
-        + 24.;
+    let width = chip_width(chip);
     let height = 12. + 17. * chip.len() as f64;
     let area = Area {
         x: cell.x,
@@ -349,7 +365,7 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
     layer.setBorderWidth(1.);
     layer.setBorderColor(Some(&NSColor::darkGrayColor().CGColor()));
     let accent = match card.tone {
-        Tone::Offer | Tone::Done => rgb(0.52, 0.79, 1.),
+        Tone::Offer | Tone::Preview | Tone::Done => rgb(0.52, 0.79, 1.),
         Tone::Ask | Tone::Problem => rgb(0.98, 0.75, 0.3),
     };
     let muted = rgb(0.64, 0.67, 0.74);
@@ -391,9 +407,14 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
         .map(|item| (item, &bright))
         .chain(card.lines.iter().map(|line| (line, &muted)));
     for (i, (text, color)) in rows.enumerate() {
+        let text = if card.tone == Tone::Preview && i < card.items.len() {
+            text.clone()
+        } else {
+            clip(text, LINE_CHARS)
+        };
         label(
             &view,
-            &clip(text, LINE_CHARS),
+            &text,
             NSRect::new(
                 NSPoint::new(41., first - 18. * i as f64),
                 NSSize::new(WIDTH - 56., 17.),
@@ -524,12 +545,28 @@ pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
         Proposal::Wait {} => println!("Carry stays quiet"),
         Proposal::Ask(question) => show(anchor, &Card::ask(question), 6., mtm),
         Proposal::Offer(plan) => {
-            let mut card = Card::preview(plan);
+            let items = items(&plan.changes, |row| fits(row, WIDTH - 56., 12., mtm));
+            let complete = items.is_some();
+            let mut card = Card::plan(
+                plan,
+                items.unwrap_or_else(|| vec!["Details don’t fit in this preview".into()]),
+            );
             if let Some(other) = &plan.alternative {
                 card.lines.push(format!("Or {}", other.title()));
             }
             show(anchor, &card, 6., mtm);
-            if let Some((target, chip)) = ghost_cell(plan, "Preview") {
+            if complete
+                && let Some((target, chip)) = ghost_cell(plan, "Preview")
+                && visible(&target.value) == target.value
+                && fits(&target.value, 226., 55. * 0.34, mtm)
+                && {
+                    let note = chip_width(&chip).max(238.);
+                    note <= width - anchor.x + 119.
+                        && chip
+                            .iter()
+                            .all(|line| visible(line) == *line && fits(line, note - 18., 11.5, mtm))
+                }
+            {
                 let cell = Area {
                     x: anchor.x - 119.,
                     y: anchor.y,
