@@ -12,6 +12,19 @@ pub struct RoutineOffer {
     pub(crate) source_id: String,
 }
 
+pub struct Prepared {
+    pub(crate) routine: Routine,
+    pub(crate) changes: Vec<Change>,
+    pub(crate) runs: usize,
+    pub(crate) source_id: String,
+}
+
+impl Prepared {
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+}
+
 pub struct Executed<E> {
     pub changes: Vec<Change>,
     pub applied: Vec<Applied<E>>,

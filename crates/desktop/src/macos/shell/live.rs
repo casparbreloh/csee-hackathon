@@ -6,17 +6,17 @@ use super::{
         text::Accessibility,
         ui::{self, Card, Pick, Tone},
     },
-    Watch,
+    Watch, wake,
 };
 use carry_agent::{
     Adapter, Change, OfferExit,
-    live::{Coordinator, Declined, Desk, LiveConfig, Ready},
+    live::{Coordinator, Declined, Desk, LiveConfig, Offered},
     table::Sheet,
     text::{Form, Slot},
 };
 use carry_desktop::{
     preview::{CHANGED, UNREAD, items},
-    shell::progress,
+    shell::{Wake, progress},
 };
 use carry_observation::live_source::{LiveSource, SourceStatus};
 use objc2::MainThreadMarker;
@@ -26,13 +26,22 @@ use std::{
     error::Error,
     fs,
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const CARD_WIDTH: f64 = 420.;
+const SAFETY: Duration = Duration::from_secs(3);
 
 struct Native {
     root: PathBuf,
+    stage: &'static str,
+}
+
+impl Native {
+    fn read<T>(&self, kind: &str, app: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let stage = self.stage;
+        wake::timed(format_args!("{stage} read {kind} · {app}"), work)
+    }
 }
 
 impl Desk for Native {
@@ -46,43 +55,49 @@ impl Desk for Native {
         if !app.eq_ignore_ascii_case("Numbers") {
             return Err(format!("Carry reads tables only in Numbers, not {app}").into());
         }
-        Numbers::front().grid(table)
+        self.read("table", app, || Numbers::front().grid(table))
     }
 
     fn fields(&mut self, app: &str) -> Result<Vec<Slot>> {
-        Accessibility::of(Some(app))?.slots()
+        self.read("fields", app, || Accessibility::of(Some(app))?.slots())
     }
 
     fn folder(&mut self, app: &str, folder: &str) -> Result<Vec<String>> {
-        if !app.eq_ignore_ascii_case("Finder") {
-            return Err(format!("Carry reads folders only in Finder, not {app}").into());
-        }
-        let relative = Path::new(folder);
-        let mut walked = self.root.clone();
-        for component in relative.components() {
-            let Component::Normal(part) = component else {
-                return Err(format!("{folder} is not a plain folder path").into());
-            };
-            walked.push(part);
-            if !fs::symlink_metadata(&walked)?.is_dir() {
-                return Err(format!("{folder} is not a folder").into());
-            }
-        }
-        let mut names = Vec::new();
-        for entry in fs::read_dir(&walked)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                names.push(entry.file_name().to_string_lossy().into_owned());
-            }
-        }
-        Ok(names)
+        let root = self.root.clone();
+        self.read("folder", app, || listed(root, app, folder))
     }
+}
+
+fn listed(root: PathBuf, app: &str, folder: &str) -> Result<Vec<String>> {
+    if !app.eq_ignore_ascii_case("Finder") {
+        return Err(format!("Carry reads folders only in Finder, not {app}").into());
+    }
+    let relative = Path::new(folder);
+    let mut walked = root;
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err(format!("{folder} is not a plain folder path").into());
+        };
+        walked.push(part);
+        if !fs::symlink_metadata(&walked)?.is_dir() {
+            return Err(format!("{folder} is not a folder").into());
+        }
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&walked)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(names)
 }
 
 pub(super) struct Live {
     source: LiveSource,
     coordinator: Coordinator,
     desk: Native,
+    prepared: bool,
 }
 
 fn now_ms() -> u64 {
@@ -101,10 +116,15 @@ pub(super) fn open(config: &str) -> Result<Live> {
         .or_else(|| env::var_os("HOME"))
         .map(PathBuf::from)
         .ok_or("Set CARRY_FILE_ROOT to the folder that holds the workflow's files")?;
+    let watch = watch.on_trigger(|| {
+        wake::mark("trigger queued");
+        wake::post(Wake::Trigger);
+    });
     Ok(Live {
         source: LiveSource::capture(watch, false)?,
         coordinator,
-        desk: Native { root },
+        desk: Native { root, stage: "" },
+        prepared: false,
     })
 }
 
@@ -112,7 +132,10 @@ impl Live {
     fn drain(&mut self) {
         while let Some(trigger) = self.source.try_recv() {
             let workflow = trigger.candidate.workflow_id.clone();
-            if self.coordinator.observe(trigger) {
+            let began = Instant::now();
+            let kept = self.coordinator.observe(trigger);
+            wake::took("observe", began.elapsed());
+            if kept {
                 println!("Trigger: {workflow}");
             }
         }
@@ -128,14 +151,42 @@ fn title(changes: &[Change]) -> String {
 }
 
 impl Watch for Live {
-    type Due = Ready;
+    type Due = Offered;
 
-    fn due(&mut self) -> Result<Option<Ready>> {
+    fn every(&self) -> Duration {
+        SAFETY
+    }
+
+    async fn due(&mut self) -> Result<Option<Offered>> {
         if let SourceStatus::Failed(reason) = self.source.status() {
             return Err(format!("Capture stopped: {reason}").into());
         }
         self.drain();
-        Ok(self.coordinator.due(&mut self.desk, now_ms()))
+        self.desk.stage = "due";
+        let began = Instant::now();
+        let Some(ready) = self.coordinator.due(&mut self.desk, now_ms()) else {
+            return Ok(None);
+        };
+        wake::took("due", began.elapsed());
+        let began = Instant::now();
+        let decided = Coordinator::decide(ready, None).await;
+        wake::took("decide", began.elapsed());
+        self.drain();
+        self.desk.stage = "fresh";
+        let offered = wake::timed("settle", || {
+            self.coordinator.settle(decided, &mut self.desk, now_ms())
+        });
+        if offered.is_none() {
+            if self.coordinator.prepared() {
+                if !self.prepared {
+                    wake::mark("prepared · waits for its app");
+                }
+            } else {
+                println!("Carry stays quiet");
+            }
+        }
+        self.prepared = self.coordinator.prepared();
+        Ok(offered)
     }
 
     fn rearm(&mut self) {
@@ -153,13 +204,7 @@ impl Watch for Live {
         progress(&self.source.progress(), self.coordinator.waiting())
     }
 
-    async fn offer(&mut self, ready: Ready, mtm: MainThreadMarker) -> Result<Option<Settled>> {
-        let decided = Coordinator::decide(ready, &mut self.desk, None).await;
-        self.drain();
-        let Some(offered) = self.coordinator.settle(decided, &mut self.desk, now_ms()) else {
-            println!("Carry stays quiet");
-            return Ok(None);
-        };
+    async fn offer(&mut self, offered: Offered, mtm: MainThreadMarker) -> Result<Option<Settled>> {
         let app = bundle(offered.app());
         let rows = items(offered.changes(), |row| {
             ui::fits(row, CARD_WIDTH - 56., 12., mtm)
@@ -174,7 +219,7 @@ impl Watch for Live {
         let mut anchor = ui::preview_anchor(mtm);
         if first.target.in_place()
             && let Ok(mut kind) = adapter(&first)
-            && let Ok(areas) = kind.locate(&first)
+            && let Ok(areas) = wake::timed("locate", || kind.locate(&first))
         {
             if let Some(area) = areas.iter().flatten().next() {
                 anchor = NSPoint::new(area.x + area.width / 2., area.y + area.height + 8.);
@@ -193,10 +238,12 @@ impl Watch for Live {
         card.tone = Tone::Offer;
         card.lines.push("Esc dismiss".into());
         panels.push(ui::panel(anchor, &card, mtm));
+        wake::mark("offer drawn");
         let summary = format!("{} · {}", first.app, first.summary);
         let (settled, trace) = match ui::hold_keys(&app, panels, false, false)? {
             Pick::Primary => {
                 self.drain();
+                self.desk.stage = "tab";
                 let built = |change: &Change| {
                     adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
                 };

@@ -1,4 +1,4 @@
-use carry_desktop::shell::{Recent, Shell, Status, Trigger, ago, progress};
+use carry_desktop::shell::{Recent, Shell, Status, Trigger, Wake, Wakes, ago, progress};
 use carry_observation::live_source::{ProgressState, ProgressStep, WorkflowProgress};
 use std::time::{Duration, Instant};
 
@@ -216,4 +216,57 @@ fn watching_shows_the_progress_note_and_other_states_hide_it() {
     shell.resume();
     shell.note(None);
     assert_eq!(shell.headline(now), "Watching for an offer");
+}
+
+const SAFETY: Duration = Duration::from_secs(3);
+const SOON: Duration = Duration::from_millis(5);
+
+fn settled(now: Instant) -> (Shell, Wakes) {
+    let shell = Shell::new(true);
+    let mut wakes = Wakes::new(SAFETY);
+    assert_eq!(wakes.due(&shell, now), Some(Wake::Tick));
+    (shell, wakes)
+}
+
+#[test]
+fn a_trigger_is_acted_on_at_once_without_waiting_for_a_tick() {
+    let now = Instant::now();
+    let (shell, mut wakes) = settled(now);
+    assert_eq!(wakes.due(&shell, now + SOON), None);
+    wakes.wake(Wake::Trigger);
+    assert_eq!(wakes.due(&shell, now + SOON), Some(Wake::Trigger));
+    assert_eq!(wakes.due(&shell, now + 2 * SOON), None);
+}
+
+#[test]
+fn an_app_activation_is_acted_on_at_once() {
+    let now = Instant::now();
+    let (shell, mut wakes) = settled(now);
+    wakes.wake(Wake::Activated);
+    assert_eq!(wakes.due(&shell, now + SOON), Some(Wake::Activated));
+}
+
+#[test]
+fn without_a_wake_only_the_slow_safety_tick_checks() {
+    let now = Instant::now();
+    let (shell, mut wakes) = settled(now);
+    assert_eq!(wakes.due(&shell, now + SAFETY - SOON), None);
+    assert_eq!(wakes.due(&shell, now + SAFETY), Some(Wake::Tick));
+    assert_eq!(wakes.due(&shell, now + SAFETY + SOON), None);
+}
+
+#[test]
+fn a_paused_or_offering_shell_ignores_wakes_until_it_may_offer() {
+    let now = Instant::now();
+    let (mut shell, mut wakes) = settled(now);
+    shell.pause();
+    wakes.wake(Wake::Trigger);
+    wakes.wake(Wake::Activated);
+    assert_eq!(wakes.due(&shell, now + SOON), None);
+    assert_eq!(wakes.due(&shell, now + 2 * SAFETY), None);
+    shell.resume();
+    shell.offering(true);
+    assert_eq!(wakes.due(&shell, now + 2 * SAFETY), None);
+    shell.offering(false);
+    assert_eq!(wakes.due(&shell, now + 2 * SAFETY), Some(Wake::Trigger));
 }

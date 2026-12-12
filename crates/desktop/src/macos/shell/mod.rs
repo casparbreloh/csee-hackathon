@@ -3,9 +3,10 @@ mod permissions;
 mod source;
 mod status;
 mod target;
+mod wake;
 
 use super::{Result, Settled, ui};
-use carry_desktop::shell::{Recent, Shell, Status, ago};
+use carry_desktop::shell::{Recent, Shell, Status, Wake, Wakes, ago};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEventMask, NSScreen};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint};
@@ -13,12 +14,17 @@ use std::time::{Duration, Instant};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const POLL: Duration = Duration::from_millis(800);
+const SLICE: f64 = 0.2;
 const RECHECK: Duration = Duration::from_secs(2);
 
 pub(super) trait Watch {
     type Due;
 
-    fn due(&mut self) -> Result<Option<Self::Due>>;
+    async fn due(&mut self) -> Result<Option<Self::Due>>;
+
+    fn every(&self) -> Duration {
+        POLL
+    }
 
     fn rearm(&mut self);
 
@@ -31,7 +37,7 @@ pub(super) trait Watch {
     async fn offer(&mut self, due: Self::Due, mtm: MainThreadMarker) -> Result<Option<Settled>>;
 }
 
-fn pump(seconds: f64, mtm: MainThreadMarker) {
+fn pump(seconds: f64, mtm: MainThreadMarker) -> Option<Wake> {
     let app = NSApplication::sharedApplication(mtm);
     let until = NSDate::dateWithTimeIntervalSinceNow(seconds);
     while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
@@ -40,8 +46,12 @@ fn pump(seconds: f64, mtm: MainThreadMarker) {
         unsafe { NSDefaultRunLoopMode },
         true,
     ) {
+        if let Some(wake) = wake::decode(&event) {
+            return Some(wake);
+        }
         app.sendEvent(&event);
     }
+    None
 }
 
 fn recent(settled: Settled) -> Recent {
@@ -70,11 +80,13 @@ pub(super) async fn live(config: &str, mtm: MainThreadMarker) -> Result<()> {
 }
 
 async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
+    wake::start();
     let target = target::Target::new(mtm);
+    target.watch_activations();
+    let mut wakes = Wakes::new(source.every());
     let mut bar = status::Bar::new(target.clone(), mtm);
     let mut window = permissions::Window::new(target.clone(), mtm);
     let mut shell = Shell::new(permissions::trusted());
-    let mut polled: Option<Instant> = None;
     let mut checked = Instant::now();
     let mut placed = false;
     let mut noted = None;
@@ -94,7 +106,10 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
             );
             placed = true;
         }
-        pump(0.2, mtm);
+        if let Some(woke) = pump(SLICE, mtm) {
+            wake::mark(format_args!("shell woke · {woke:?}"));
+            wakes.wake(woke);
+        }
         let now = Instant::now();
         for action in target.drain() {
             match action {
@@ -128,6 +143,7 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
                 }
                 target::Action::Settings(index) => permissions::settings(index),
                 target::Action::Quit => {
+                    target.unwatch();
                     window.close();
                     bar.remove();
                     println!("Quit");
@@ -153,11 +169,10 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
                 window.refresh(mtm);
             }
         }
-        if !shell.may_offer(now) || polled.is_some_and(|at| now.duration_since(at) < POLL) {
+        if wakes.due(&shell, now).is_none() {
             continue;
         }
-        polled = Some(now);
-        let due = match source.due() {
+        let due = match source.due().await {
             Ok(due) => {
                 shell.healthy();
                 due
@@ -175,6 +190,7 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
         println!("Status: {}", status::word(Status::Offering));
         let result = source.offer(due, mtm).await;
         shell.offering(false);
+        wakes.wake(Wake::Settled);
         match result {
             Ok(Some(settled)) => {
                 let entry = recent(settled);

@@ -1,10 +1,14 @@
+use super::wake;
+use carry_desktop::shell::Wake;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, NSObject, NSObjectProtocol, Sel},
     sel,
 };
-use objc2_app_kit::{NSMenu, NSMenuDelegate};
+use objc2_app_kit::{
+    NSMenu, NSMenuDelegate, NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
+};
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +74,12 @@ define_class!(
     }
 
     impl Target {
+        #[unsafe(method(activated:))]
+        fn activated(&self, _notification: &AnyObject) {
+            wake::mark("app activated");
+            wake::post(Wake::Activated);
+        }
+
         #[unsafe(method(pick:))]
         fn pick(&self, sender: &AnyObject) {
             let tag: isize = unsafe { msg_send![sender, tag] };
@@ -82,6 +92,23 @@ impl Target {
     pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(RefCell::new(Vec::new()));
         unsafe { msg_send![super(this), init] }
+    }
+
+    pub(super) fn watch_activations(&self) {
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        unsafe {
+            center.addObserver_selector_name_object(
+                self,
+                sel!(activated:),
+                Some(NSWorkspaceDidActivateApplicationNotification),
+                None,
+            );
+        }
+    }
+
+    pub(super) fn unwatch(&self) {
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        unsafe { center.removeObserver(self) };
     }
 
     pub(super) fn action() -> Sel {
