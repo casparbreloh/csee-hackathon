@@ -360,8 +360,10 @@ async fn partial_or_malformed_replies_stop_the_batch_without_echoing_content() {
     let mut trace = offer(1);
     trace.evaluate(false, true);
     let partial = r#"{"partialSuccess":{"rejectedSpans":"1","errorMessage":"private"}}"#;
+    let oversized = " ".repeat(65_537);
     for replies in [
-        &[(200, partial)][..],
+        &[(200, "{}"), (200, oversized.as_str())][..],
+        &[(200, partial)],
         &[(200, r#"{"partialSuccess":{"rejectedSpans":2}}"#)],
         &[(200, r#"{"partialSuccess":"private"}"#)],
         &[(200, "private")],

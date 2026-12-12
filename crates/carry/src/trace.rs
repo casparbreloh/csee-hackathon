@@ -1,4 +1,4 @@
-use reqwest::{Client, RequestBuilder, Response, StatusCode, Url, redirect::Policy};
+use reqwest::{Client, RequestBuilder, StatusCode, Url, redirect::Policy};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -304,7 +304,9 @@ impl Langfuse {
         }
         let client = Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(if local { 3 } else { 35 }))
+            .read_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(if local { 5 } else { 45 }))
             .redirect(Policy::none())
             .build()
             .map_err(|_| TRANSPORT)?;
@@ -323,20 +325,26 @@ impl Langfuse {
         })
     }
 
-    async fn post(request: &RequestBuilder, data: &impl Serialize) -> Result<Response> {
+    async fn post(request: &RequestBuilder, data: &impl Serialize) -> Result<Vec<u8>> {
         let req = request.try_clone().ok_or(TRANSPORT)?;
-        let res = req.json(data).send().await.map_err(|_| TRANSPORT)?;
+        let mut res = req.json(data).send().await.map_err(|_| TRANSPORT)?;
         if !res.status().is_success() || res.status() == StatusCode::MULTI_STATUS {
             return Err(REJECTED);
         }
-        Ok(res)
+        let mut bytes = Vec::new();
+        while let Some(chunk) = res.chunk().await.map_err(|_| TRANSPORT)? {
+            if bytes.len() + chunk.len() > 65_536 {
+                return Err(REJECTED);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
     }
 
     pub async fn export(&self, trace: &Trace) -> Result {
         let eval = trace.scores.contains_key("decision_correct");
         let env = if eval { "evaluation" } else { "desktop" };
-        let res = Self::post(&self.traces, &trace.otlp(env)).await?;
-        let bytes = res.bytes().await.map_err(|_| TRANSPORT)?;
+        let bytes = Self::post(&self.traces, &trace.otlp(env)).await?;
         if !bytes.is_empty() {
             let reply: Value = serde_json::from_slice(&bytes).map_err(|_| REJECTED)?;
             if !reply.is_object() || reply.get("partialSuccess").is_some_and(|p| !p.is_object()) {
