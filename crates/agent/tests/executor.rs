@@ -104,6 +104,7 @@ fn typed_changes_round_trip_with_their_targets() {
             values: vec![Cell {
                 column: "Queue".into(),
                 value: "Vendor review".into(),
+                before: Some(String::new()),
                 guessed: false,
             }],
         }
@@ -223,6 +224,7 @@ fn the_first_cell_or_text_change_is_previewed_in_place() {
         fields: vec![Field {
             label: "Message".into(),
             value: "Thanks, the remaining half is due Friday.".into(),
+            before: None,
             guessed: true,
         }],
     };

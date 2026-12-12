@@ -167,6 +167,7 @@ impl Surface for Numbers {
                 values: vec![Cell {
                     column: "Queue".into(),
                     value: destination.into(),
+                    before: Some(String::new()),
                     guessed: false,
                 }],
             },

@@ -133,6 +133,7 @@ impl Offer {
                 values: vec![Cell {
                     column: "queue".into(),
                     value: self.destination.clone(),
+                    before: None,
                     guessed: false,
                 }],
             },

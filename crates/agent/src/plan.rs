@@ -36,6 +36,8 @@ fn is_false(value: &bool) -> bool {
 pub struct Cell {
     pub column: String,
     pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub guessed: bool,
 }
@@ -44,6 +46,8 @@ pub struct Cell {
 pub struct Field {
     pub label: String,
     pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub guessed: bool,
 }

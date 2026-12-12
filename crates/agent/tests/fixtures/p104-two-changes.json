@@ -16,7 +16,7 @@
           "kind": "cells",
           "table": "Purchase requests",
           "row": "P-104",
-          "values": [{"column": "Queue", "value": "Vendor review"}]
+          "values": [{"column": "Queue", "value": "Vendor review", "before": ""}]
         }
       },
       {
