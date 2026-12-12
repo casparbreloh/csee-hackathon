@@ -350,3 +350,14 @@ fn a_click_while_listening_or_thinking_changes_nothing() {
     island.toggle();
     assert!(matches!(island.view(), View::Thinking { .. }));
 }
+
+#[test]
+fn a_click_beside_the_job_pills_leaves_the_job_on_screen() {
+    let mut island = Island::new(true);
+    island.working(4, "Press Save");
+    assert!(!island.toggle());
+    assert!(matches!(island.view(), View::Working { .. }));
+    island.waiting("Send?");
+    assert!(!island.toggle());
+    assert!(matches!(island.view(), View::Waiting { .. }));
+}

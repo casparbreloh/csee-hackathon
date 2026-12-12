@@ -3,7 +3,7 @@ use super::super::{
     background::{self, Answer},
 };
 use carry_desktop::{
-    background::{JobDir, Ready},
+    background::{JobDir, Progress, Ready, Task, Work},
     shell::{Background, Recent},
 };
 use objc2::MainThreadMarker;
@@ -44,19 +44,58 @@ impl Jobs {
         if self.running.is_some() {
             return Err("A background job is already running".into());
         }
-        let job = background::start(&task)?;
+        self.spawn(background::start(&task)?);
+        Ok(())
+    }
+
+    pub(super) fn operate(&mut self, goal: &str, folder: &std::path::Path) -> Result<()> {
+        if self.running.is_some() {
+            return Err("A background job is already running".into());
+        }
+        self.spawn(background::create(&Task::operate(goal, folder)?)?);
+        Ok(())
+    }
+
+    pub(super) fn operating(&self) -> Option<Progress> {
+        let (job, _) = self.running.as_ref()?;
+        let operator = job
+            .read()
+            .is_ok_and(|task| matches!(task.work[..], [Work::Operator { .. }]));
+        operator.then(|| job.latest()).flatten()
+    }
+
+    pub(super) fn question(&self) -> Option<String> {
+        self.running.as_ref().and_then(|(job, _)| job.asked())
+    }
+
+    pub(super) fn answer(&self, go_on: bool) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|(job, _)| job.answer(go_on).is_ok())
+    }
+
+    pub(super) fn stop(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|(job, _)| job.stop().is_ok())
+    }
+
+    fn spawn(&mut self, job: JobDir) {
         println!("Background job {}", job.path().display());
         let worker = job.clone();
         let handle = std::thread::spawn(move || {
-            background::execute(&worker, |progress| {
-                println!("{} · {}", progress.status().line(), progress.note);
-            })
+            background::execute(
+                &worker,
+                |progress| {
+                    println!("{} · {}", progress.status().line(), progress.note);
+                },
+                |_| None,
+            )
             .map(drop)
             .map_err(|error| error.to_string())
         });
         self.running = Some((job, handle));
         self.failed = None;
-        Ok(())
     }
 
     pub(super) fn status(&mut self) -> Option<Background> {

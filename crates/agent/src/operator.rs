@@ -59,6 +59,13 @@ pub struct Pixel {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relocate {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Act {
     Set { set: u32, text: String },
@@ -71,6 +78,7 @@ pub enum Act {
     Key { key: Key },
     Click { click: Pixel },
     Write { write: usize },
+    File { file: Relocate },
     Done { done: bool },
 }
 
@@ -100,6 +108,7 @@ impl fmt::Display for Act {
             Act::Key { key } => write!(f, "Press {key:?}"),
             Act::Click { click } => write!(f, "Click at {}, {}", click.x, click.y),
             Act::Write { write } => write!(f, "Write change {write}"),
+            Act::File { file } => write!(f, "File {} as {}", file.from, file.to),
             Act::Done { .. } => write!(f, "Done"),
         }
     }
@@ -283,6 +292,7 @@ pub enum Stop {
     StepLimit,
     OutOfTime,
     Mismatch(String),
+    Replans(usize),
     Failed(String),
 }
 
@@ -298,6 +308,7 @@ impl fmt::Display for Stop {
                 f,
                 "Stopped after a second mismatch: {why}. Nothing claimed."
             ),
+            Stop::Replans(count) => write!(f, "Stopped after {count} replans. Nothing claimed."),
             Stop::Failed(why) => write!(f, "Failed: {why}. Nothing claimed."),
         }
     }
@@ -329,13 +340,17 @@ impl<E> Report<E> {
 pub struct Limits {
     pub steps: usize,
     pub budget: Duration,
+    pub replans: usize,
 }
+
+const MAX_REPLANS: usize = 4;
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
             steps: 20,
             budget: Duration::from_secs(120),
+            replans: MAX_REPLANS,
         }
     }
 }
@@ -347,6 +362,15 @@ pub trait Screen {
 pub trait Hands {
     fn perform(&mut self, act: &Act, frame: &Observation) -> Result<Handled, Failure>;
     fn check(&mut self, expect: &Expect, frame: &Observation) -> Result<Option<String>, Failure>;
+
+    fn admit(
+        &mut self,
+        _act: &Act,
+        _frame: &Observation,
+        _change: Option<&Change>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub struct Brief<'a> {
@@ -557,6 +581,13 @@ impl<P: Pilot, D: Screen + Hands> Operator<P, D> {
                 Touched::Nothing,
             ));
         }
+        let writing = match act {
+            Act::Write { write } => steps.get(*write).map(|(change, _)| (*change).clone()),
+            _ => None,
+        };
+        if let Err(why) = self.desk.admit(act, frame, writing.as_ref()) {
+            return Ok((Handled::Refused(why), Touched::Nothing));
+        }
         if let Act::Write { write } = act {
             let Some((change, adapter)) = steps.get_mut(*write) else {
                 return Ok((
@@ -614,10 +645,17 @@ impl<P: Pilot, D: Screen + Hands> Operator<P, D> {
         seen: &mut dyn FnMut(&Turn),
     ) -> Stop {
         let mut mismatch: Option<String> = None;
+        let mut replans = 0;
         let mut checked = false;
         loop {
             if let Some(stop) = self.halted(turns, start, abort) {
                 return stop;
+            }
+            if mismatch.is_some() {
+                if replans >= self.limits.replans.min(MAX_REPLANS) {
+                    return Stop::Replans(replans);
+                }
+                replans += 1;
             }
             let frame = match self.desk.observe() {
                 Ok(frame) => frame,
@@ -766,6 +804,7 @@ Address elements by id:
 - {\"type\": \"...\"} types into the focused element. {\"key\": name} presses return, tab, delete, space or an arrow.
 - {\"write\": n} applies expected change n through Carry's own verified adapter, which checks the item and reads it back. Prefer it for any change listed with write true. It needs no selection or typing, only that the change's app and window are in front, so it can directly follow, in the same batch, the action that brings that window to front.
 When every expected change is writable and its window is already in front, the whole plan is just those writes: do not click, select or type first.
+- {\"file\": {\"from\": \"Inbox/a.pdf\", \"to\": \"Invoices/b.pdf\"}} renames or moves one file inside the folder of copies, with paths relative to that folder. Carry checks the file and the free destination first and reads the result back. Use it for every rename or move instead of Finder keys or dragging. It works whatever window is in front.
 - {\"click\": {\"x\", \"y\"}} clicks a pixel. Use it only for things that have no id, such as a spreadsheet cell or a canvas.
 - {\"done\": true} means every expected change is now visible.
 Give each action an expect when its effect can be read back: {\"id\": id, \"value\": \"...\"} for the element's value after the action, {\"window\": \"title\"} for the front window's title, or {\"app\": \"name\"} for the app in front. Use null when nothing can be read back.

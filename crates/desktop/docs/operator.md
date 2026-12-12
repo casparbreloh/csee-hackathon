@@ -52,7 +52,7 @@ Each change's `app` selects the surface that sets up the fictional data, reads i
    - A refusal (unknown id, secure field, click outside the window, no hands-off way, adapter precheck or read-back failed) counts as a mismatch, and so does an empty plan.
    - **Fresh reads are reused.** A change read as holding after the last action, or written and read back by the executor, is *fresh*. The final verification reads only changes that aren't fresh, so a run that ends on a read-back reads once, not twice. Any hands action makes every earlier read stale; a failed or partial adapter write makes its own change stale.
    - An action without `expect` (or an adapter write, or a mismatch) is read back before the loop waits for the next streamed step, so a run that is already done never waits for the rest of the reply.
-5. **Mismatch rules.** The first mismatch stops the batch. Carry re-observes and replans **once**, with the mismatch text in the prompt and the reasoning effort raised from `low` to `medium`. If the replanned batch also mismatches, the run stops with `Mismatch` and claims nothing. A batch that runs clean resets this, so two independent hiccups far apart don't end a long run.
+5. **Mismatch rules.** The first mismatch stops the batch. Carry re-observes and replans **once**, with the mismatch text in the prompt and the reasoning effort raised from `low` to `medium`. If the replanned batch also mismatches, the run stops with `Mismatch` and claims nothing. A batch that runs clean resets this, so two independent hiccups far apart don't end a long run. A run gets at most four replans in total. Set `CARRY_OPERATOR_REPLANS` to a lower value to reduce this limit. Asking for one more stops it with `Replans` ("Stopped after 4 replans. Nothing claimed.").
 6. **Repeat** until all changes hold, the model says `done`, Esc, the step limit or the budget.
 
 ## Marks
@@ -79,10 +79,13 @@ The model answers with strict structured output: `{"steps": [{"act": …, "expec
 | `{"type": "…"}` | Type into the focused element |
 | `{"key": "return"}` | `return`, `tab`, `delete`, `space` or an arrow. Escape is absent because Esc is the user's stop key. |
 | `{"write": 0}` | Apply expected change 0 through its adapter (only when the prompt lists it with `write: true`) |
+| `{"file": {"from": "Inbox/Scan-01.pdf", "to": "Invoices/INV-4101.pdf"}}` | Rename or move one file inside the folder of copies (VM jobs only) |
 | `{"click": {"x": 600, "y": 240}}` | Pixel fallback, in window pixels |
 | `{"done": true}` | Finished |
 
 **Adapter writes.** `write` runs the change through the shared `execute()`: precheck, apply, read-back. A `set` whose element label matches a field of a writable text change, with the same value, is also routed there as a one-field `Change`, so it's verified the same way. A `set` with a different value goes to the GUI. The turn's actuator is then `adapter`.
+
+**File action.** In a VM job the hands get a `filing::Root` on the folder of copies. `file` takes two paths relative to it and runs `Root::relocate`: the precheck opens every folder without following symlinks, requires a regular source file and a free destination name in an existing folder, and fingerprints the file. The apply is one `renameat` with `NOREPLACE`. The read-back requires the same inode at the destination, nothing left at the source, and the same fingerprint. Anything else is a refusal the model sees, and nothing is created or overwritten. The turn's actuator is `adapter`. Without a folder of copies `file` is refused. `tests/relocate.rs` covers it offline. Finder renames and moves need drag or modifier chords, which the hands don't have, so the model files through this action instead of Finder keys.
 
 **Pixel fallback.** A click inside a marked element acts on that element, like `press` (or `focus` for a text field). Only a click on unmarked pixels (a spreadsheet canvas, an app without Accessibility) takes the hit-test ladder below.
 
@@ -116,6 +119,26 @@ Pixel clicks, `type` and `key` keep the v1 ladder:
   - `AXPress` on a system dialog button (the Contacts prompt) works without moving the cursor.
 - An `AXPress` that returns `kAXErrorCannotComplete` counts as performed. Apps that open a modal from the press return it after the press has already happened, and retrying through pid would press twice.
 
+
+## Safety gate
+
+Every action passes `Hands::admit(act, frame, change)` in `Operator::act`, before any refusal check, the adapter write or the hands. This covers element-id actions, `write`, `open` and the click fallback. The default allows everything. `carry_desktop::actuate::Actuators` implements it when it is built with `.guarded(Guard { allowed, asker, halted })`.
+
+| Action | What `carry_agent::gate::check` gets | App |
+| --- | --- | --- |
+| `press`, `click` | `Press { role, label }` of the mark, or of the element under the pixel (an empty role and label when nothing is there) | the frame's app |
+| `set`, `type` | `Type { role, label, secure }` of the mark or of the focused element | the frame's app |
+| `key` | `Keys { combo }`, for example `return` | the frame's app |
+| `open` | `Keys { "" }`, so only the allowlist applies | the app being opened |
+| `file` | `Keys { "" }` | Finder |
+| `write` | `Keys { "" }` | the expected change's app |
+| `focus`, `select_row`, `scroll` | allowlist only | the frame's app |
+
+- **Allow** acts.
+- **Refuse** returns `Handled::Refused(reason)`, which counts as a mismatch, so the model replans.
+- **Ask** calls `asker.ask(question)`. Continue acts. Stop acts on nothing, sets `halted`, refuses every later action, and the run's abort check ends the run as "Stopped. Nothing claimed."
+
+`allowed: None` is a VM run, and `Some(apps)` is a foreground run. In VM jobs the asker is the [job folder channel](background.md#operator-goals). See the [gate table](../../agent/README.md#safety-gate).
 
 ## Agent cursor
 
@@ -238,7 +261,6 @@ Screenshots of one successful run, exactly as the model saw them: [step 0](opera
 - Typing via pid goes to the frontmost app, which is usually the app the model just clicked. A pid click may not activate a background app (not measured), so a model that clicks into a non-frontmost window and then types could type into the frontmost one. The read-back catches this.
 - The cursor animation adds about 0.2 s a step. It could overlap the settle.
 - No modifier keys or drag yet. Scroll posts a per-pid wheel event at the element's centre and wasn't exercised live. Add new `Act` variants with tests first.
-- The mismatch budget resets after a clean batch, so a model that alternates a harmless action with an empty plan runs until the step limit or budget. In practice the step limit (20 actions) and the budget (120 s) bound it.
 - Marks cover the front window only. Other apps are reachable through `open`, other windows of the front app through their `AXWindow` marks.
 - Long runs could move to #97's background jobs: `Operator` only needs a `Screen + Hands` desk and a `Pilot`, so a warm-VM desk can drive the same loop.
 - Esc is polled every 10 ms through `CGEventSourceKeyState`. An in-flight model call isn't cancelled; the action it returns is dropped.

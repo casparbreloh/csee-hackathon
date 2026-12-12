@@ -3,7 +3,7 @@ use carry_agent::{
     operator::{
         Act, Actuator, Batch, Bounds, Brief, Demonstration, Edited, Expect, Failure, Handled,
         Hands, Key, Limits, Mark, ModelPilot, Observation, Operator, Pilot, Pixel, Plan, Planned,
-        Replay, Report, Screen, Stop, Task, Turn,
+        Relocate, Replay, Report, Screen, Stop, Task, Turn,
     },
 };
 use rig_core::providers::openai::OpenAIConfig;
@@ -26,6 +26,8 @@ struct Form {
     stuck: Vec<u32>,
     written: Vec<Change>,
     reads: usize,
+    admitted: Vec<String>,
+    refuse: Option<Act>,
 }
 
 type World = Rc<RefCell<Form>>;
@@ -86,6 +88,19 @@ impl Hands for Desk {
             Act::Click { .. } => Actuator::Pid,
             _ => Actuator::Ax,
         }))
+    }
+
+    fn admit(&mut self, act: &Act, _: &Observation, change: Option<&Change>) -> Result<(), String> {
+        let mut form = self.0.borrow_mut();
+        let seen = match change {
+            Some(change) => format!("{act} · {}", change.summary),
+            None => act.to_string(),
+        };
+        form.admitted.push(seen);
+        if form.refuse.as_ref() == Some(act) {
+            return Err("the user stopped the run at the safety gate".into());
+        }
+        Ok(())
     }
 
     fn check(&mut self, expect: &Expect, _: &Observation) -> Result<Option<String>, Failure> {
@@ -662,6 +677,7 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
             {"act": {"key": "return"}, "expect": null},
             {"act": {"click": {"x": 4, "y": 5}}, "expect": null},
             {"act": {"write": 0}, "expect": null},
+            {"act": {"file": {"from": "Inbox/Scan-01.pdf", "to": "Invoices/INV-4101.pdf"}}, "expect": null},
             {"act": {"done": true}, "expect": null}
         ],
         "reason": "fill the form"
@@ -692,6 +708,12 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
                 click: Pixel { x: 4, y: 5 }
             },
             &Act::Write { write: 0 },
+            &Act::File {
+                file: Relocate {
+                    from: "Inbox/Scan-01.pdf".into(),
+                    to: "Invoices/INV-4101.pdf".into()
+                }
+            },
             &Act::Done { done: true },
         ]
     );
@@ -714,6 +736,9 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
         json!({"key": "escape"}),
         json!({"set": 7}),
         json!({"drag": 7}),
+        json!({"file": {"from": "Inbox/Scan-01.pdf"}}),
+        json!({"file": "Inbox/Scan-01.pdf"}),
+        json!({"file": {"from": "a", "to": "b", "overwrite": true}}),
     ] {
         assert!(
             serde_json::from_value::<Act>(invalid.clone()).is_err(),
@@ -823,6 +848,7 @@ async fn the_model_pilot_sends_the_marked_window_and_elements_but_never_a_secure
         "{body}"
     );
     assert!(body.contains("Request R-502"));
+    assert!(!body.contains("Finder list view"));
     assert!(body.contains("Passphrase"));
     assert!(!body.contains(SECRET));
     assert_eq!(sent["reasoning"]["effort"], "low");
@@ -836,6 +862,43 @@ async fn the_model_pilot_sends_the_marked_window_and_elements_but_never_a_secure
             .sum::<usize>(),
         1
     );
+}
+
+#[tokio::test]
+async fn renames_and_moves_go_through_the_file_action_not_finder_keys() {
+    let http = replies([json!({
+        "steps": [{"act": {"file": {"from": "Inbox/Scan-01.pdf", "to": "Invoices/INV-4101.pdf"}}, "expect": null}],
+        "reason": "file the scan",
+    })]);
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let mut pilot = ModelPilot::new(client, "gpt-5.4", None);
+    let observed = Observation {
+        app: "Finder".into(),
+        title: "Paperwork".into(),
+        marks: vec![mark(1, "AXRow", "Inbox", None)],
+        ..frame(&Form::default())
+    };
+    let task = Task {
+        goal: "Rename the scan in Inbox to its invoice number and move it to Invoices".into(),
+        changes: vec![],
+    };
+    let mut plan = pilot
+        .plan(&brief(&task, &observed, None, &[]))
+        .await
+        .unwrap();
+    assert_eq!(
+        drain(&mut plan).await[0].act,
+        Act::File {
+            file: Relocate {
+                from: "Inbox/Scan-01.pdf".into(),
+                to: "Invoices/INV-4101.pdf".into()
+            }
+        }
+    );
+    let body = String::from_utf8_lossy(&http.requests()[0].body).into_owned();
+    assert!(body.contains("renames or moves one file inside the folder of copies"));
+    assert!(body.contains("instead of Finder keys or dragging"));
+    assert!(!body.contains("Finder list view"));
 }
 
 #[tokio::test]
@@ -889,6 +952,106 @@ async fn a_demonstration_goes_into_the_prompt_as_steps_and_keyframes_before_the_
     let keyframe = body.find("data:image/jpeg;base64,").unwrap();
     let screenshot = body.find("data:image/png;base64,").unwrap();
     assert!(keyframe < screenshot);
+}
+
+#[tokio::test]
+async fn the_gate_sees_every_action_including_writes_and_open_before_it_runs() {
+    let mut run = Run::new();
+    run.writes = true;
+    let pilot = Script::new([vec![
+        step(
+            Act::Open {
+                open: "Requests".into(),
+            },
+            None,
+        ),
+        step(
+            Act::Click {
+                click: Pixel { x: 5, y: 5 },
+            },
+            None,
+        ),
+        step(Act::Write { write: 0 }, None),
+    ]]);
+    let (report, _) = run.go(pilot, &never).await;
+    assert!(report.verified());
+    assert_eq!(
+        run.world.borrow().admitted,
+        [
+            "Open Requests",
+            "Click at 5, 5",
+            "Write change 0 · Fill R-502"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_action_the_gate_stops_never_reaches_the_hands_or_the_adapter() {
+    let mut run = Run::new();
+    run.writes = true;
+    run.world.borrow_mut().refuse = Some(Act::Write { write: 0 });
+    let pilot = Script::new([vec![step(Act::Write { write: 0 }, None)]]);
+    let (report, shown) = run.go(pilot, &|| false).await;
+    assert_eq!(
+        shown[0],
+        "Write change 0 · refused: the user stopped the run at the safety gate"
+    );
+    assert!(run.world.borrow().written.is_empty());
+    assert!(!report.verified());
+    let run = Run::new();
+    run.world.borrow_mut().refuse = Some(Act::Press { press: 3 });
+    let (_, shown) = run
+        .go(
+            Script::new([vec![step(Act::Press { press: 3 }, None)]]),
+            &never,
+        )
+        .await;
+    assert!(shown[0].contains("refused"), "{shown:?}");
+    assert!(run.world.borrow().performed.is_empty());
+}
+
+async fn check_replan_budget(requested: usize, expected: usize) {
+    let mut run = Run::new();
+    run.limits.replans = requested;
+    run.world.borrow_mut().stuck = vec![1];
+    let stuck = || vec![set(1, "Sam Rivera")];
+    let clean = || vec![step(Act::Press { press: 3 }, None)];
+    let pilot = Script::new([
+        stuck(),
+        clean(),
+        stuck(),
+        clean(),
+        stuck(),
+        clean(),
+        stuck(),
+        clean(),
+        stuck(),
+        clean(),
+    ]);
+    let calls = pilot.calls.clone();
+    let (report, _) = run.go(pilot, &never).await;
+    assert_eq!(report.stop, Stop::Replans(expected));
+    assert_eq!(calls.get(), 2 * expected + 1, "no call past the limit");
+    assert_eq!(
+        report.stop.to_string(),
+        format!("Stopped after {expected} replans. Nothing claimed.")
+    );
+    assert!(report.applied.is_empty());
+}
+
+#[tokio::test]
+async fn a_run_stops_after_four_replans_even_when_clean_batches_reset_the_mismatch() {
+    check_replan_budget(Limits::default().replans, 4).await;
+}
+
+#[tokio::test]
+async fn a_larger_budget_cannot_authorize_a_fifth_replan() {
+    check_replan_budget(5, 4).await;
+}
+
+#[tokio::test]
+async fn a_lower_replan_budget_is_respected() {
+    check_replan_budget(2, 2).await;
 }
 
 #[tokio::test]

@@ -502,3 +502,48 @@ fn a_question_in_the_chat_takes_a_typed_number_or_name() {
     assert_eq!(island.pick("3"), None);
     assert_eq!(island.pick("paint it blue"), None);
 }
+
+#[test]
+fn the_operator_keeps_the_step_and_progress_clear_of_the_camera() {
+    let mut island = Island::new(true);
+    island.working(0, "Starting");
+    let start = face(&island, 0);
+    assert_eq!(start.left, Some(Mark::Words("VM".into())));
+    assert_eq!(
+        start.right,
+        Some(Mark::Both(Glyph::Progress(0.), "…".into()))
+    );
+    island.background(Some((4, 12)));
+    island.working(4, "Press Save");
+    let (face, at) = shape(&island, &notched());
+    assert_eq!(face.left, Some(Mark::Words("Step 4".into())));
+    assert_eq!(
+        face.right,
+        Some(Mark::Both(Glyph::Progress(4. / 12.), "4/12".into()))
+    );
+    assert_eq!(
+        face.below,
+        Below::Question {
+            question: "Press Save".into(),
+            options: vec!["Stop".into()]
+        }
+    );
+    clear_of_the_camera(&at, Cutout::of(&notched()));
+}
+
+#[test]
+fn a_gate_replaces_job_progress_with_the_question_and_approve_and_stop() {
+    let mut island = Island::new(true);
+    island.background(Some((4, 0)));
+    island.working(4, "Press Send");
+    island.waiting("Send?");
+    let (face, at) = shape(&island, &notched());
+    assert_eq!(
+        face.below,
+        Below::Question {
+            question: "Waiting for you: Send?".into(),
+            options: vec!["Approve".into(), "Stop".into()]
+        }
+    );
+    clear_of_the_camera(&at, Cutout::of(&notched()));
+}

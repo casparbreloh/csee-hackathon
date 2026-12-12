@@ -658,6 +658,7 @@ pub struct Decided {
     prepared: Option<Bound>,
     trace: Option<Trace>,
     reply: Option<String>,
+    goal: Option<String>,
 }
 
 struct Warm {
@@ -923,6 +924,7 @@ pub struct Coordinator {
     echoes: Vec<Echo>,
     memory: Memory,
     replied: Option<String>,
+    operated: Option<String>,
     asked: Option<Asked>,
     decisions: VecDeque<(String, String)>,
 }
@@ -1384,6 +1386,10 @@ impl Coordinator {
         self.replied.take()
     }
 
+    pub fn operate(&mut self) -> Option<String> {
+        self.operated.take()
+    }
+
     pub fn prepared(&self) -> bool {
         self.warm.is_some()
     }
@@ -1600,6 +1606,7 @@ impl Coordinator {
     ) -> Decided {
         let Ready { context, key, work } = ready;
         let mut reply = None;
+        let mut goal = None;
         let (result, trace) = match work {
             Work::Prepared(warm) => {
                 let (prepared, trace) = *warm;
@@ -1612,6 +1619,10 @@ impl Coordinator {
                     Intent::Remember { rule } => Some(Bound::Rule(Box::new(rule))),
                     Intent::Reply { text } => {
                         reply = Some(text);
+                        None
+                    }
+                    Intent::Operate { goal: asked } => {
+                        goal = Some(asked);
                         None
                     }
                     intent => request::changes(&request.focus, &intent).map(Bound::Request),
@@ -1693,6 +1704,7 @@ impl Coordinator {
             trace: result.is_ok().then_some(trace),
             prepared: result.ok().flatten(),
             reply,
+            goal,
         }
     }
 
@@ -1719,9 +1731,11 @@ impl Coordinator {
             prepared,
             trace,
             reply,
+            goal,
         } = decided;
         if context.generation == self.generation {
             self.replied = reply;
+            self.operated = goal;
         }
         let now_ms = sync(self);
         let mut trace = trace?;

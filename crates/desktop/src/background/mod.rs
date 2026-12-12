@@ -1,4 +1,7 @@
+mod diff;
 pub mod vm;
+
+pub use diff::{Cell, Delta, Grid, Tables, diff};
 
 use crate::{filing::Root, shell::Background};
 use carry_agent::{
@@ -15,15 +18,22 @@ use std::{
     error::Error,
     fmt::Display,
     fs::{self, File, OpenOptions},
+    future::Future,
     io::{self, ErrorKind, Read, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
 
 pub const SHARE: &str = "carry";
 pub const GUEST_ROOT: &str = "/Volumes/My Shared Files/carry";
 const KEPT_BUILDS: usize = 2;
+const LONGEST_GOAL: usize = 500;
+const MOST_FILES: usize = 2_000;
+const MOST_BYTES: u64 = 512 * 1024 * 1024;
+const ANSWER_WAIT: Duration = Duration::from_secs(600);
+const ANSWER_POLL: Duration = Duration::from_millis(100);
 
 type Failure = Box<dyn Error>;
 
@@ -45,6 +55,48 @@ pub enum Work {
     Scenario {
         scenario: Value,
     },
+    Operator {
+        goal: String,
+    },
+}
+
+fn goal(text: &str) -> io::Result<String> {
+    let goal = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if goal.is_empty() || goal.chars().count() > LONGEST_GOAL {
+        return Err(invalid(format!(
+            "an operator goal needs 1 to {LONGEST_GOAL} characters"
+        )));
+    }
+    Ok(goal)
+}
+
+fn measure(path: &Path, files: &mut usize, bytes: &mut u64) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        for entry in fs::read_dir(path)? {
+            measure(&entry?.path(), files, bytes)?;
+            if *files > MOST_FILES || *bytes > MOST_BYTES {
+                return Ok(());
+            }
+        }
+    } else {
+        *files += 1;
+        *bytes += meta.len();
+    }
+    Ok(())
+}
+
+fn small(path: &Path) -> io::Result<()> {
+    let (mut files, mut bytes) = (0, 0);
+    measure(path, &mut files, &mut bytes)?;
+    if files > MOST_FILES || bytes > MOST_BYTES {
+        return Err(invalid(format!(
+            "{} is too large to copy for the operator (at most {MOST_FILES} files and {} MB)",
+            path.display(),
+            MOST_BYTES / 1024 / 1024
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -82,6 +134,23 @@ fn template(routine: &Value) -> io::Result<RoutineTemplate> {
 }
 
 impl Task {
+    pub fn operate(goal_text: &str, folder: &Path) -> io::Result<Self> {
+        let goal = goal(goal_text)?;
+        let folder = std::path::absolute(folder)?;
+        if !fs::symlink_metadata(&folder)?.is_dir() {
+            return Err(invalid(format!("{} is not a folder", folder.display())));
+        }
+        small(&folder)?;
+        let task = Self {
+            title: goal.clone(),
+            document: None,
+            folder: Some(folder),
+            work: vec![Work::Operator { goal }],
+        };
+        task.check()?;
+        Ok(task)
+    }
+
     pub fn load(path: &Path) -> io::Result<Self> {
         let path = &std::path::absolute(path)?;
         let base = path.parent().unwrap_or(Path::new("/"));
@@ -120,6 +189,17 @@ impl Task {
         if self.work.is_empty() {
             return Err(invalid("the task has no work"));
         }
+        let operators = self
+            .work
+            .iter()
+            .filter(|work| matches!(work, Work::Operator { .. }))
+            .count();
+        if operators > 0 && self.work.len() > 1 {
+            return Err(invalid("an operator goal runs alone"));
+        }
+        if operators > 0 && self.document.is_none() && self.folder.is_none() {
+            return Err(invalid("an operator goal needs a document or a folder"));
+        }
         for work in &self.work {
             match work {
                 Work::Changes { changes } => {
@@ -146,6 +226,9 @@ impl Task {
                 }
                 Work::Scenario { scenario } => {
                     scenario_changes(scenario)?;
+                }
+                Work::Operator { goal: text } => {
+                    goal(text)?;
                 }
             }
         }
@@ -472,6 +555,71 @@ impl JobDir {
         self.path.join("result.json")
     }
 
+    pub fn screen(&self) -> PathBuf {
+        self.path.join("screen.jpg")
+    }
+
+    pub fn stop(&self) -> io::Result<()> {
+        fs::write(self.path.join("stop"), b"")
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.path.join("stop").exists()
+    }
+
+    fn question(&self) -> PathBuf {
+        self.path.join("ask.json")
+    }
+
+    fn reply(&self) -> PathBuf {
+        self.path.join("answer")
+    }
+
+    pub fn asked(&self) -> Option<String> {
+        if self.stopping() || self.reply().exists() {
+            return None;
+        }
+        let asked: Asked = read_json(&self.question()).ok()?;
+        Some(asked.question)
+    }
+
+    pub fn answer(&self, go_on: bool) -> io::Result<()> {
+        if go_on && self.asked().is_none() {
+            return Err(io::Error::other("No pending question to approve"));
+        }
+        if !go_on {
+            self.stop()?;
+        }
+        fs::write(self.reply(), if go_on { "continue" } else { "stop" })
+    }
+
+    pub fn wait(&self, question: &str, patience: Duration) -> bool {
+        let _ = fs::remove_file(self.reply());
+        let asked = Asked {
+            question: question.to_owned(),
+        };
+        if write_json(&self.question(), &asked).is_err() {
+            return false;
+        }
+        let started = Instant::now();
+        let answer = loop {
+            if let Ok(text) = fs::read_to_string(self.reply()) {
+                break !self.stopping() && text.trim() == "continue";
+            }
+            if self.stopping() {
+                break false;
+            }
+            if started.elapsed() >= patience {
+                let _ = self.stop();
+                break false;
+            }
+            thread::sleep(ANSWER_POLL);
+        };
+        let _ = fs::remove_file(self.question());
+        let _ = fs::remove_file(self.reply());
+        answer
+    }
+
     pub fn read(&self) -> io::Result<Job> {
         read_json(&self.task())
     }
@@ -491,6 +639,11 @@ impl JobDir {
     pub fn discard(&self) -> io::Result<()> {
         remove_tree(&self.path)
     }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Asked {
+    question: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -547,20 +700,63 @@ pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub millis: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff: Vec<Delta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operated: Option<Operated>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Operated {
+    pub finished: bool,
+    pub stop: String,
+    pub steps: usize,
+    #[serde(skip)]
+    pub screenshot: Option<Vec<u8>>,
 }
 
 impl Report {
     pub fn verified(&self) -> bool {
+        if let Some(operated) = &self.operated {
+            return self.error.is_none() && operated.finished && !self.diff.is_empty();
+        }
         self.error.is_none()
             && !self.done.is_empty()
             && self.done.iter().all(|done| done.check == Check::Verified)
     }
+
+    pub fn changes(&self) -> usize {
+        if self.operated.is_some() {
+            self.diff.iter().map(Delta::count).sum()
+        } else {
+            self.done.len()
+        }
+    }
+}
+
+pub struct Controls<'a> {
+    pub seen: &'a mut dyn FnMut(&str),
+    pub stop: &'a dyn Fn() -> bool,
+    pub ask: Box<dyn FnMut(&str) -> bool>,
 }
 
 pub trait Bench: Adapter<Error = Failure> {
     fn open(&mut self, document: &Path) -> Result<(), Failure>;
     fn table(&mut self, table: &str) -> Result<Vec<Vec<String>>, Failure>;
     fn close(&mut self) -> Result<(), Failure>;
+
+    fn tables(&mut self, _document: &Path) -> Result<Option<Tables>, Failure> {
+        Ok(None)
+    }
+
+    fn operate(
+        &mut self,
+        _goal: &str,
+        _places: &[PathBuf],
+        _controls: Controls<'_>,
+    ) -> impl Future<Output = Result<Operated, Failure>> {
+        async { Err("this bench has no operator".into()) }
+    }
 }
 
 struct Copies<'a, B> {
@@ -653,6 +849,11 @@ impl<F: FnMut(&Progress)> Log<'_, F> {
         self.step = (self.step + 1).min(self.of);
         self.note(note);
     }
+
+    fn turn(&mut self, note: impl Into<String>) {
+        self.step += 1;
+        self.note(note);
+    }
 }
 
 fn progress_file(job: &JobDir) -> io::Result<fs::File> {
@@ -697,8 +898,16 @@ pub async fn run<B: Bench>(
         folder: None,
         error: None,
         millis: 0,
+        diff: Vec::new(),
+        operated: None,
     };
-    if let Err(error) = work(job, &task, bench, local, &mut log, &mut report).await {
+    let done = match task.work.as_slice() {
+        [Work::Operator { goal }] => {
+            operate(job, &task, goal, bench, local, &mut log, &mut report).await
+        }
+        _ => work(job, &task, bench, local, &mut log, &mut report).await,
+    };
+    if let Err(error) = done {
         report.error = Some(error.to_string());
         log.note(format!("Failed: {error}"));
     }
@@ -744,6 +953,7 @@ async fn work<B: Bench, F: FnMut(&Progress)>(
                         .map(|item| Planned::Item(template.clone(), item)),
                 );
             }
+            Work::Operator { .. } => return Err("an operator goal runs alone".into()),
         }
     }
     log.of = plan.len();
@@ -766,6 +976,72 @@ async fn work<B: Bench, F: FnMut(&Progress)>(
         }
     }
     let [document, folder] = hashes;
+    report.document = document;
+    report.folder = folder;
+    Ok(())
+}
+
+fn places(task: &Job, local: &Path) -> [Option<PathBuf>; 2] {
+    [&task.document, &task.folder]
+        .map(|original| original.as_ref().map(|original| local.join(&original.name)))
+}
+
+fn outputs(
+    job: &JobDir,
+    task: &Job,
+    copies: &[Option<PathBuf>; 2],
+) -> io::Result<[Option<String>; 2]> {
+    let mut hashes = [None, None];
+    for ((original, copy), hash) in [&task.document, &task.folder]
+        .into_iter()
+        .zip(copies)
+        .zip(&mut hashes)
+    {
+        if let (Some(original), Some(copy)) = (original, copy) {
+            let output = job.output().join(&original.name);
+            remove_tree(&output)?;
+            copy_tree(copy, &output)?;
+            *hash = Some(digest(&output)?);
+        }
+    }
+    Ok(hashes)
+}
+
+async fn operate<B: Bench, F: FnMut(&Progress)>(
+    job: &JobDir,
+    task: &Job,
+    goal: &str,
+    bench: &mut B,
+    local: &Path,
+    log: &mut Log<'_, F>,
+    report: &mut Report,
+) -> Result<(), Failure> {
+    let copies = places(task, local);
+    let [document, folder] = &copies;
+    stage(job, task, local, [document, folder])?;
+    log.note("Operator starting");
+    let places = copies.iter().flatten().cloned().collect::<Vec<_>>();
+    let controls = Controls {
+        seen: &mut |note| log.turn(note),
+        stop: &|| job.stopping(),
+        ask: {
+            let asking = job.clone();
+            Box::new(move |question| asking.wait(question, ANSWER_WAIT))
+        },
+    };
+    let operated = bench.operate(goal, &places, controls).await?;
+    if let Some(image) = &operated.screenshot {
+        fs::write(job.screen(), image)?;
+    }
+    let finished = operated.finished;
+    let stop = operated.stop.clone();
+    report.operated = Some(operated);
+    if !finished {
+        return Err(stop.into());
+    }
+    let mut read = |path: &Path| bench.tables(path).ok().flatten();
+    report.diff = diff(&job.input(), local, &mut read)?;
+    let [document, folder] = outputs(job, task, &copies)?;
     report.document = document;
     report.folder = folder;
     Ok(())
@@ -895,7 +1171,7 @@ impl Ready {
 
     pub fn status(&self) -> Background {
         Background::Ready {
-            changes: self.report.done.len(),
+            changes: self.report.changes(),
             title: self.task.title.clone(),
         }
     }
@@ -958,6 +1234,9 @@ pub fn apply(ready: &Ready, confirm: impl FnOnce(&Ready) -> bool) -> io::Result<
     if !confirm(ready) {
         return Ok(Applied::Declined);
     }
+    if ready.report.operated.is_some() {
+        return replayed(ready);
+    }
     let task = &ready.task;
     let changes = ready
         .changes()
@@ -1019,4 +1298,54 @@ pub fn apply(ready: &Ready, confirm: impl FnOnce(&Ready) -> bool) -> io::Result<
         }
     }
     Ok(Applied::Done(receipt(&changes, &applied)))
+}
+
+fn replayed(ready: &Ready) -> io::Result<Applied> {
+    let task = &ready.task;
+    let mut held = true;
+    if let Some(document) = &task.document {
+        let output = ready.job.output().join(&document.name);
+        if !swap(task, document, &output)? {
+            return Ok(Applied::Stale(format!(
+                "{} changed just before the write. Nothing was written.",
+                document.name
+            )));
+        }
+        held &= Some(digest(&document.path)?) == ready.report.document;
+    }
+    if let Some(folder) = &task.folder {
+        let output = ready.job.output().join(&folder.name);
+        let inside = ready
+            .report
+            .diff
+            .iter()
+            .filter(|delta| delta.path().starts_with(&format!("{}/", folder.name)))
+            .cloned()
+            .collect::<Vec<_>>();
+        diff::replay(&folder.path, &output, &folder.name, &inside, &task.id)?;
+        held &= Some(digest(&folder.path)?) == ready.report.folder;
+    }
+    let deltas = &ready.report.diff;
+    let mark = if held { "✓" } else { "!" };
+    let title = match (held, deltas.len()) {
+        (true, 1) => "Verified".to_owned(),
+        (true, count) => format!("All {count} changes verified"),
+        (false, _) => format!(
+            "Check {}",
+            [&task.document, &task.folder]
+                .into_iter()
+                .flatten()
+                .map(|original| original.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" and ")
+        ),
+    };
+    Ok(Applied::Done(Receipt {
+        title,
+        lines: deltas
+            .iter()
+            .map(|delta| format!("{mark} {}", delta.line()))
+            .collect(),
+        verified: held,
+    }))
 }
