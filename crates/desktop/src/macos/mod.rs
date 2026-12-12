@@ -1,5 +1,6 @@
 mod finder;
 mod numbers;
+mod operator;
 mod ui;
 
 use self::{
@@ -76,6 +77,7 @@ enum Mode {
     Both { card: bool },
     ProbeD6,
     Preview(Proposal),
+    Operator(String),
 }
 
 fn load_proposal(path: &str) -> Result<Proposal> {
@@ -97,9 +99,10 @@ pub(super) async fn run() -> Result<()> {
         ["--both", "--card"] => Mode::Both { card: true },
         ["--probe-d6"] => Mode::ProbeD6,
         ["--preview", path] => Mode::Preview(load_proposal(path)?),
+        ["--operator", path] => Mode::Operator(path.to_owned()),
         _ => {
             return Err(
-                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --preview <scenario.json>]".into(),
+                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --preview <scenario.json> | --operator <scenario.json>]".into(),
             );
         }
     };
@@ -116,6 +119,9 @@ pub(super) async fn run() -> Result<()> {
         return probe_d6(mtm);
     }
     let client = openai_client()?;
+    if let Mode::Operator(path) = &mode {
+        return operator::run(path, client, mtm).await;
+    }
     match mode {
         Mode::Numbers { card } => run_demo(Numbers::open()?, vec![], card, client, mtm).await,
         Mode::Both { card } => {

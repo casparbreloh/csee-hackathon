@@ -2,6 +2,7 @@ mod credentials;
 mod decision;
 mod execute;
 mod langfuse;
+pub mod operator;
 mod plan;
 mod receipt;
 mod trace;

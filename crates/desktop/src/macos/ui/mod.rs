@@ -4,7 +4,7 @@ mod keys;
 mod preview;
 
 pub(crate) use self::{
-    draw::{linger, show},
+    draw::{linger, panel, show, tick},
     ghost::{Area, ghost},
     keys::{accept, hold},
     preview::preview,
