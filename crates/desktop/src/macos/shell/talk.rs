@@ -103,6 +103,12 @@ impl Talking {
         })
     }
 
+    pub(super) fn model_name(&self) -> &str {
+        self.model
+            .as_ref()
+            .map_or("none", |(_, name)| name.as_str())
+    }
+
     pub(super) fn model(&self) -> Option<Matcher<'_>> {
         self.model
             .as_ref()

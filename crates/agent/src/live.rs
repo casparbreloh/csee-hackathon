@@ -41,7 +41,14 @@ const REQUEST_MS: u64 = 60_000;
 const ASKED: &str = "question";
 const DECISIONS: usize = 6;
 const RECENT: usize = 20;
-const CONTEXT_BYTES: usize = 6_000;
+const CONTEXT_BYTES: usize = 9_000;
+const CHAT_TURNS: usize = 6;
+const ABOUT: &str = "about Carry:
+Carry is a macOS assistant in the notch. It notices repeated edits in Numbers tables, form fields and Finder file moves.
+After 2 matching examples it offers the next one as a ghost: a constant value, a copy from another column, or a folder move. Tab (⇥) applies it, Esc dismisses it. It stays quiet when unsure.
+Commands: \"set these to X\" sets the selected rows; \"no, X\" corrects a suggestion; \"remember: …\" keeps a rule; \"never suggest …\" blocks a value; \"what do you remember?\" lists the rules; \"why?\" explains a decision.
+\"Carry, do: …\" or \"do: …\" runs a task in a background VM on copies of the files, shows the changes for Tab, and pauses for Approve before Send, Delete or Pay.
+Hold right ⌥ to talk; tap it to open or close the chat.";
 const LANDING_MS: u64 = 30_000;
 const ECHO_MS: u64 = 60_000;
 
@@ -927,6 +934,16 @@ pub struct Coordinator {
     operated: Option<String>,
     asked: Option<Asked>,
     decisions: VecDeque<(String, String)>,
+    situation: Option<Situation>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Situation {
+    pub model: String,
+    pub learning: bool,
+    pub vm: String,
+    pub active: bool,
+    pub chat: Vec<String>,
 }
 
 pub(crate) fn revision(value: &impl Hash) -> u64 {
@@ -2019,12 +2036,35 @@ impl Coordinator {
         }
     }
 
+    pub fn situate(&mut self, situation: Situation) {
+        self.situation = Some(situation);
+    }
+
     fn known(&self, focus: Option<&Focus>) -> String {
         let app = focus.and_then(Focus::app);
-        let mut lines = vec![format!(
+        let mut lines = vec![ABOUT.to_owned(), "status:".to_owned()];
+        if let Some(situation) = &self.situation {
+            let on = |yes: bool, word: &str, no: &str| if yes { word } else { no }.to_owned();
+            lines.push(format!("model: {}", situation.model));
+            lines.push(format!("learning: {}", on(situation.learning, "on", "off")));
+            lines.push(format!("background VM: {}", situation.vm));
+            lines.push(format!(
+                "Carry is {}",
+                on(situation.active, "active", "paused")
+            ));
+        }
+        lines.push(format!("memory rules: {}", self.memory.rules().len()));
+        if let Some(situation) = &self.situation
+            && !situation.chat.is_empty()
+        {
+            lines.push("chat, latest last:".to_owned());
+            let skip = situation.chat.len().saturating_sub(CHAT_TURNS);
+            lines.extend(situation.chat.iter().skip(skip).cloned());
+        }
+        lines.push(format!(
             "focus: {}",
             focus.map_or_else(|| "nothing selected".to_owned(), focused)
-        )];
+        ));
         lines.push("decisions, latest last:".to_owned());
         let (here, elsewhere): (Vec<_>, Vec<_>) = self
             .decisions
