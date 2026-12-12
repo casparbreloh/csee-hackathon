@@ -1,7 +1,7 @@
-use super::infra::{encode, local_requests_only};
+use super::infra::{InspectorMode, encode, local_requests_only};
 use async_stream::stream;
 use axum::{
-    Router,
+    Json, Router,
     extract::State,
     middleware,
     response::{
@@ -14,21 +14,34 @@ use carry_trace::{
     Subscription,
     recording::{Record, Recording},
 };
-use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
+use std::{convert::Infallible, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use tower_http::services::ServeDir;
 
 #[derive(Clone)]
 pub enum TraceFeed {
     Live(Subscription),
-    Saved(Arc<Recording>),
+    Saved {
+        recording: Arc<Recording>,
+        filename: Option<String>,
+    },
 }
 
 impl TraceFeed {
-    pub fn router(self, address: SocketAddr) -> Router {
+    pub fn router(self, address: SocketAddr, assets: PathBuf) -> Router {
         Router::new()
             .route("/api/carry-trace", get(events))
+            .route("/api/inspector-mode", get(mode))
+            .fallback_service(ServeDir::new(assets))
             .with_state(self)
             .layer(middleware::from_fn_with_state(address, local_requests_only))
     }
+}
+
+async fn mode(State(feed): State<TraceFeed>) -> Json<InspectorMode> {
+    Json(match feed {
+        TraceFeed::Live(_) => InspectorMode::LiveTrace,
+        TraceFeed::Saved { filename, .. } => InspectorMode::SavedTrace { filename },
+    })
 }
 
 async fn events(State(feed): State<TraceFeed>) -> Response {
@@ -45,7 +58,7 @@ async fn events(State(feed): State<TraceFeed>) -> Response {
                     }
                 }
             }
-            TraceFeed::Saved(recording) => {
+            TraceFeed::Saved { recording, .. } => {
                 yield Ok(encode("header", &recording.header));
                 for event in &recording.events {
                     yield Ok(encode("trace", Record::Event { event: event.clone() }));

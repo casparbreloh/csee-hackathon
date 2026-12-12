@@ -8,7 +8,7 @@ use std::{
 
 use async_stream::stream;
 use axum::{
-    Router,
+    Json, Router,
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
@@ -26,6 +26,17 @@ use super::{
     workflow::Progress,
 };
 use crate::{capture::CaptureOptions, purchase_trigger::ReplayContext};
+
+#[derive(serde::Serialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub(super) enum InspectorMode {
+    Events,
+    LiveTrace,
+    SavedTrace {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
+    },
+}
 
 #[derive(serde::Serialize)]
 struct InitialStatus {
@@ -58,6 +69,10 @@ pub(super) fn router(
     };
     Router::new()
         .route("/api/events", get(events))
+        .route(
+            "/api/inspector-mode",
+            get(async || Json(InspectorMode::Events)),
+        )
         .fallback_service(ServeDir::new(assets))
         .with_state(state)
         .layer(middleware::from_fn_with_state(address, local_requests_only))

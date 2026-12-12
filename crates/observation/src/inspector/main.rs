@@ -2,7 +2,7 @@ use carry_observation::{
     capture::CaptureOptions,
     decision_step::OpenAiDecisionProvider,
     event_workflow::{DecisionMode, SignalFrame, Workflow},
-    inspector::{Inspector, TraceFeed},
+    inspector::{Inspector, TraceFeed, default_assets},
     request_profiles::RequestProfiles,
 };
 use carry_trace::recording::Recording;
@@ -27,7 +27,7 @@ struct Replay {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let mut assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("inspector/dist");
+    let mut assets = default_assets();
     let mut port = 8787;
     let mut options = CaptureOptions::default();
     let mut profiles = None;
@@ -82,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!(
                     "observation-inspector [--port N] [--assets DIRECTORY] [--request-permission] [--purchase-selections] [--profiles PATH]\n\
                      observation-inspector [--port N] [--assets DIRECTORY] --signals PATH --workflow PATH [--decision-record PATH | --live-decisions] [--replay-interval-ms N]\n\
-                     observation-inspector [--port N] --carry-trace PATH"
+                     observation-inspector [--port N] [--assets DIRECTORY] --carry-trace PATH"
                 );
                 return Ok(());
             }
@@ -96,11 +96,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if replay.is_some() || capture_options {
             return Err("Carry trace mode cannot start capture or signal replay".into());
         }
+        let filename = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
         let recording = Recording::read(BufReader::new(fs::File::open(path)?))?;
         let listener = Inspector::listen(port).await?;
         let address = listener.local_addr()?;
-        let router = TraceFeed::Saved(Arc::new(recording)).router(address);
+        let router = TraceFeed::Saved {
+            recording: Arc::new(recording),
+            filename,
+        }
+        .router(address, assets);
         println!("Carry Inspector stream: http://{address}/api/carry-trace");
+        println!("Carry Inspector: http://{address}/");
         axum::serve(listener, router).await?;
         return Ok(());
     }

@@ -1,6 +1,9 @@
 use super::Result;
 use carry_agent::live::DecisionCheckpoint;
-use carry_observation::{capture::Observation, inspector::TraceFeed};
+use carry_observation::{
+    capture::Observation,
+    inspector::{TraceFeed, default_assets},
+};
 use carry_trace::{
     Collector,
     recording::Recorder,
@@ -10,7 +13,7 @@ use serde::Serialize;
 use std::{
     env,
     net::{Ipv4Addr, TcpListener},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use tokio::runtime::{Builder, Runtime};
 
@@ -91,8 +94,11 @@ impl TraceHost {
         };
         let inspector = if let Some(listener) = listener {
             let address = listener.local_addr()?;
-            let router = TraceFeed::Live(collector.subscribe()).router(address);
+            let assets = env::var_os("CARRY_TRACE_INSPECTOR_ASSETS")
+                .map_or_else(default_assets, PathBuf::from);
+            let router = TraceFeed::Live(collector.subscribe()).router(address, assets);
             println!("Carry Inspector stream: http://{address}/api/carry-trace");
+            println!("Carry Inspector: http://{address}/");
             listener.set_nonblocking(true)?;
             let runtime = Builder::new_multi_thread()
                 .worker_threads(1)

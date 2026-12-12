@@ -34,6 +34,11 @@ Add `"learn": true` to also learn from repeated edits, next to the workflows. Wi
 CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
 ```
 
+### Live Trace Inspector
+
+- Set `CARRY_TRACE_INSPECTOR_PORT` to serve the running Desktop trace on loopback. Open `/` for the Inspector or `/api/carry-trace` for the SSE stream. The Inspector does not start separate capture.
+- `CARRY_TRACE_INSPECTOR_ASSETS` overrides the build checkout’s `crates/observation/inspector/dist`. Point it only at the built frontend directory, not a directory with recordings or other private files. Without built assets, the stream still works and `/` can return 404.
+
 ## Routine templates
 
 A template sits next to its workflow as `<workflow>.routine.json`. It says how to build a `Routine` from trusted app reads:
