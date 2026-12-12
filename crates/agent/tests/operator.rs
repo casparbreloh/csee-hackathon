@@ -770,6 +770,7 @@ async fn the_model_pilot_sends_the_marked_window_and_elements_but_never_a_secure
         "{body}"
     );
     assert!(body.contains("Request R-502"));
+    assert!(!body.contains("Finder list view"));
     assert!(body.contains("Passphrase"));
     assert!(!body.contains(SECRET));
     assert_eq!(sent["reasoning"]["effort"], "low");
@@ -783,6 +784,40 @@ async fn the_model_pilot_sends_the_marked_window_and_elements_but_never_a_secure
             .sum::<usize>(),
         1
     );
+}
+
+#[tokio::test]
+async fn finder_distinguishes_expanding_folders_from_renaming_them() {
+    let http = RecordingHttpClient::new(reply(json!({
+        "steps": [{"act": {"key": "right"}, "expect": null}],
+        "reason": "expand the selected folder",
+    })));
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let mut pilot = ModelPilot::new(client, "gpt-5.4", None);
+    let observed = Observation {
+        app: "Finder".into(),
+        title: "Paperwork".into(),
+        marks: vec![mark(1, "AXRow", "Inbox", None)],
+        ..frame(&Form::default())
+    };
+    pilot
+        .plan(&Brief {
+            task: &Task {
+                goal: "Look inside Inbox".into(),
+                changes: vec![],
+            },
+            turns: &[],
+            frame: &observed,
+            mismatch: None,
+            demonstration: None,
+            writable: &[],
+        })
+        .await
+        .unwrap();
+    let body = String::from_utf8_lossy(&http.requests()[0].body).into_owned();
+    assert!(body.contains("Finder list view"));
+    assert!(body.contains("right to expand"));
+    assert!(body.contains("Return renames"));
 }
 
 #[tokio::test]

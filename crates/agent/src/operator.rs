@@ -745,6 +745,11 @@ impl Pilot for ModelPilot {
             "elements": frame.elements(),
             "previous_actions": history,
         });
+        if frame.app == "Finder" {
+            prompt["navigation"] = json!(
+                "In Finder list view, select a collapsed folder and press right to expand it. Check the next screenshot for its contents. Return renames the selected item. Use space for Quick Look on a selected file."
+            );
+        }
         if let Some(mismatch) = brief.mismatch {
             prompt["mismatch"] = json!(mismatch);
         }
