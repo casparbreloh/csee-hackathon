@@ -328,7 +328,7 @@ check "(d) read back: L-506 untouched" $?
 echo "== (e) move two selected Finder files by typing"
 osascript -e 'on run {dir}' -e 'tell application "Finder"' -e 'activate' -e 'open (POSIX file dir as alias)' \
     -e 'set current view of front window to list view' \
-    -e 'set bounds of front window to {160, 160, 900, 560}' -e 'end tell' -e 'end run' "$DEMO/$INTAKE" > /dev/null 2>&1
+    -e 'set bounds of front window to {520, 220, 1240, 620}' -e 'end tell' -e 'end run' "$DEMO/$INTAKE" > /dev/null 2>&1
 nap 1
 osascript -e 'on run {dir}' -e 'tell application "Finder"' -e 'activate' \
     -e 'set here to folder (POSIX file dir as alias)' \
