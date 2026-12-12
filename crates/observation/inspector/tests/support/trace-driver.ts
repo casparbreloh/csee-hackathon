@@ -112,6 +112,10 @@ export class TraceDriver {
     await expect(details.getByText('Observation', { exact: true })).toBeVisible();
   }
   async shouldShowReadBacks(count: number) { await expect(this.page.getByRole('button', { name: /Read Back passed/ })).toHaveCount(count); }
+  async shouldUseCompactTimelineText() {
+    await expect(this.page.getByText('Attempt 1', { exact: true })).toHaveCSS('font-size', '13px');
+    await expect(this.page.getByText('Tab pressed', { exact: true })).toHaveCSS('font-size', '12px');
+  }
   async shouldShowOutcome(outcome: string) { await expect(this.page.getByRole('button', { name: new RegExp(`^Attempt 1.*${outcome}$`) })).toBeVisible(); }
   startAttempt() { for (const event of [matched, ready, shown, tab, firstVerified]) this.send('trace', event); }
   readBackSecondEffect() { this.send('trace', secondVerified); }
@@ -139,6 +143,7 @@ export class TraceDriver {
   async shouldShowConcurrentWatches() {
     const watches = this.page.getByRole('region', { name: 'Watching' });
     await expect(watches.getByRole('button', { name: /Numbers to Finder.*Waiting for Finder request ID/ })).toBeVisible();
+    await expect(watches.getByText('Repeated cell edit', { exact: true })).toHaveCSS('font-size', '12px');
     await watches.getByRole('button', { name: /Repeated cell edit/ }).click();
     await expect(this.page.getByRole('complementary', { name: /Detection graph for Repeated cell edit/ }).getByText('Second demonstration', { exact: true })).toBeVisible();
   }

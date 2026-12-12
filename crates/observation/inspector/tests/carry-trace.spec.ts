@@ -40,6 +40,7 @@ test('updates the live outcome only after every effect is verified and survives 
   await trace.open('live-trace');
   await trace.shouldShowConnected();
   trace.startAttempt();
+  await trace.shouldUseCompactTimelineText();
   await trace.shouldShowOutcome('Accepted');
   trace.readBackSecondEffect();
   await trace.shouldShowReadBacks(2);

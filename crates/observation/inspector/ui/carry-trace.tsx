@@ -6,7 +6,6 @@ import { attemptOutcome, attemptTitle, elapsed, eventLabel, evidenceIds, field, 
 import { activeWatches, AttemptGraph, DetectionGraph, type Watch } from './carry-trace-graph';
 import { BrowseTraceInputs, EvidenceList, ObservationDetails } from './carry-trace-evidence';
 import { useCarryTrace } from './use-carry-trace';
-import './carry-trace.css';
 
 const colors: Record<Outcome, string> = { Held: 'yellow', Dropped: 'red', Shown: 'blue', Dismissed: 'gray', Verified: 'teal',
   Accepted: 'blue', Unverified: 'orange', 'In progress': 'gray' };
