@@ -1,5 +1,6 @@
 use super::{
     Result, Settled,
+    finder::Finder,
     numbers::Numbers,
     text::Accessibility,
     ui::{self, Area, Card, Pick},
@@ -42,6 +43,12 @@ impl Kind for Fill {
     }
 }
 
+impl Kind for Finder {
+    fn locate(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
+        self.place(change)
+    }
+}
+
 impl Kind for Numbers {
     fn locate(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
         self.cells_at(change)
@@ -55,6 +62,9 @@ pub(super) fn adapter(change: &Change) -> Result<Box<dyn Kind>> {
         ))?)))),
         Target::Cells { .. } if change.app.eq_ignore_ascii_case("Numbers") => {
             Ok(Box::new(Numbers::front()))
+        }
+        Target::File { .. } if change.app.eq_ignore_ascii_case("Finder") => {
+            Ok(Box::new(Finder::bind(change)?))
         }
         _ => Err(format!("No adapter fills this kind of change in {}", change.app).into()),
     }
@@ -101,11 +111,17 @@ fn placed(kind: &mut dyn Kind, change: &Change, app: &str) -> Result<Vec<Option<
     }
 }
 
-fn chip(plan: &Plan, rows: &[usize]) -> Vec<String> {
-    let mut chip = vec![match rows.len() {
+fn chip(plan: &Plan, shown: usize, rows: &[usize]) -> Vec<String> {
+    let mut chip = plan
+        .changes
+        .get(shown)
+        .filter(|change| !change.target.in_place())
+        .map(|change| vec![change.summary.clone()])
+        .unwrap_or_default();
+    chip.push(match rows.len() {
         1 => "Tab accept · Esc dismiss".to_owned(),
         n => format!("Tab first row · ⌘↵ all {n} rows · Esc dismiss"),
-    }];
+    });
     chip.extend(
         plan.changes
             .iter()
@@ -160,7 +176,15 @@ pub(super) fn preview(
             }
             ui::ghost_cells(&pairs, mtm)
         }
-        Target::File { .. } => Vec::new(),
+        Target::File { name, from, to } => {
+            for area in areas.iter().flatten() {
+                println!(
+                    "Showing file move {name} · {from} → {to} at x {:.0}, y {:.0}, {:.0} × {:.0}",
+                    area.x, area.y, area.width, area.height
+                );
+            }
+            Vec::new()
+        }
     }
 }
 
@@ -181,11 +205,14 @@ pub(super) fn offered(proposal: Proposal) -> Result<Plan> {
 
 impl Staged {
     pub(super) fn new(plan: Plan) -> Result<Self> {
+        if plan.changes.is_empty() {
+            return Err("The scenario offers no change".into());
+        }
         let shown = plan
             .changes
             .iter()
             .position(|change| change.target.in_place())
-            .ok_or("The scenario has no change to show in place")?;
+            .unwrap_or(0);
         let kinds = plan
             .changes
             .iter()
@@ -264,7 +291,7 @@ impl Staged {
             y: bottom - first.height,
             ..first.clone()
         };
-        panels.push(ui::note(&last, &chip(&plan, &rows), mtm));
+        panels.push(ui::note(&last, &chip(&plan, shown, &rows), mtm));
         let (trace, approval) = Trace::scenario(&plan.changes);
         let pick = ui::hold_keys(&app, panels, false, rows.len() > 1)?;
         let chosen = match pick {

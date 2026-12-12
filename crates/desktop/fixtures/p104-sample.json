@@ -1,0 +1,27 @@
+{
+  "sheet": "Intake",
+  "table": "Purchase requests",
+  "widths": [115, 200, 160, 190],
+  "rows": [
+    ["Request", "Supplier", "Category", "Queue"],
+    ["P-100", "Atlas Paper", "New vendor", "Vendor review"],
+    ["P-101", "Studio West", "Renewal", "Purchasing"],
+    ["P-102", "Pacific Press", "Renewal", "Purchasing"],
+    ["P-103", "Beacon Labs", "New vendor", "Vendor review"],
+    ["P-104", "Northstar Print", "New vendor", ""]
+  ],
+  "item": "P-104",
+  "fact": "Category",
+  "column": "Queue",
+  "queue": "Intake",
+  "destinations": ["Vendor review"],
+  "file": {
+    "name": "P-104.txt",
+    "content": "Purchase request P-104\n\nNorthstar Print is a new vendor."
+  },
+  "example": {
+    "item": "P-103",
+    "activity": "Selected a new vendor request in Intake",
+    "queue": "Vendor review"
+  }
+}

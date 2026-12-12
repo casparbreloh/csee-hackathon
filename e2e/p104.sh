@@ -20,6 +20,8 @@ CONTENT="Northstar Print is a new vendor"
 e2e_start "p104-$MODE"
 numbers_close_all
 finder_close_matching "Carry-"
+finder_close_matching "Intake"
+finder_close_matching "Vendor review"
 [ -n "${E2E_DISPLAY:-}" ] && record_start
 app_start --both
 
@@ -30,7 +32,7 @@ INTAKE_DIR=${line#"Carry will move $FILE from "}
 SESSION_DIR=${INTAKE_DIR%/*}
 SESSION=${SESSION_DIR##*/}
 INTAKE=$INTAKE_DIR/$FILE
-DEST="$SESSION_DIR/Vendor review · $SESSION/$FILE"
+DEST="$SESSION_DIR/Vendor review/$FILE"
 [ -n "$line" ] && [ -f "$INTAKE" ] && [ ! -f "$DEST" ]
 check "file starts in Intake" $? "$SESSION"
 

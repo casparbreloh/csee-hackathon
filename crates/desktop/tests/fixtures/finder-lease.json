@@ -1,0 +1,15 @@
+{
+  "expected": {
+    "kind": "offer",
+    "action": {"branch": "route", "item": "Lease 14 Elm St", "destination": "Signed/2026"},
+    "reason": "Signed leases are filed by year, like the Birch Lane lease",
+    "runs": 2,
+    "changes": [
+      {
+        "app": "Finder",
+        "summary": "File Lease 14 Elm St.pdf under Signed/2026",
+        "target": {"kind": "file", "name": "Lease 14 Elm St.pdf", "from": "Inbox/Contracts", "to": "Signed/2026"}
+      }
+    ]
+  }
+}

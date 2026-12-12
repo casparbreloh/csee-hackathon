@@ -137,7 +137,8 @@ impl Approval<'_> {
         let primary = self
             .changes
             .iter()
-            .position(|change| change.target.in_place());
+            .position(|change| change.target.in_place())
+            .or((!self.changes.is_empty()).then_some(0));
         let matches = primary.is_some_and(|first| {
             let shown = &self.changes[first];
             self.changes

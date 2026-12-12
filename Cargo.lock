@@ -233,6 +233,8 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "rustix",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "unicode-segmentation",
