@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 
 E2E_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-E2E_INPUT=$E2E_ROOT/target/e2e/input
+E2E_INPUT=${E2E_INPUT:-$E2E_ROOT/target/e2e/input}
 NUMBERS_ID=com.apple.Numbers
 
 PASS_COUNT=0
@@ -60,6 +60,10 @@ load_env() {
 }
 
 ensure_input() {
+    if [ -n "${E2E_PREBUILT:-}" ]; then
+        [ -x "$E2E_INPUT" ] || die "E2E_INPUT is not executable: $E2E_INPUT"
+        return 0
+    fi
     if [ ! -x "$E2E_INPUT" ] || [ "$E2E_ROOT/e2e/input.swift" -nt "$E2E_INPUT" ]; then
         mkdir -p "$(dirname "$E2E_INPUT")"
         swiftc -O -o "$E2E_INPUT" "$E2E_ROOT/e2e/input.swift" || die "could not compile e2e/input.swift"
@@ -68,6 +72,7 @@ ensure_input() {
 
 ensure_bin() {
     if [ -z "${E2E_BIN:-}" ]; then
+        [ -z "${E2E_PREBUILT:-}" ] || die "E2E_BIN must be set when E2E_PREBUILT is set"
         E2E_BIN=$E2E_ROOT/target/debug/carry-desktop
         if [ ! -x "$E2E_BIN" ]; then
             (cd "$E2E_ROOT" && cargo build --locked -p carry-desktop) || die "cargo build failed"
@@ -136,7 +141,7 @@ display_index() { echo "${DISPLAY_INDEX:-1}"; }
 
 record_start() {
     [ -n "$REC_PID" ] && return 0
-    screencapture -x -v -V "${E2E_RECORD_SECONDS:-60}" -D "$(display_index)" "$RUN_DIR/recording.mov" > /dev/null 2>&1 &
+    "$E2E_INPUT" record "$(display_index)" "$RUN_DIR/recording.mov" "${E2E_RECORD_SECONDS:-60}" > /dev/null 2> "$RUN_DIR/recording.log" &
     REC_PID=$!
     nap 1
 }
@@ -216,7 +221,9 @@ numbers_select() {
 }
 
 finder_close_matching() {
-    osascript -e "tell application \"Finder\" to close (every Finder window whose name contains \"$1\")" > /dev/null 2>&1
+    osascript -e 'on run {needle}' -e 'tell application "Finder"' \
+        -e 'repeat with w in (get every Finder window whose name contains needle)' -e 'close w' -e 'end repeat' \
+        -e 'end tell' -e 'end run' "$1" > /dev/null 2>&1
 }
 
 e2e_cleanup() {
