@@ -139,9 +139,13 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
                     source.choose(&option);
                 }
             }
-            Input::Open => {
-                shown.island.enter(Entry::Click);
+            Input::Toggle => {
+                let open = shown.island.toggle();
                 shown.show(mtm);
+                if open {
+                    drop(shown);
+                    source.cancel();
+                }
             }
             Input::Clear => {
                 shown.island.clear();

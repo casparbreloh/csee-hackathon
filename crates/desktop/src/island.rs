@@ -50,6 +50,7 @@ pub struct Display {
     pub top_inset: f64,
     pub menu_bar: f64,
     pub notch: Option<(f64, f64)>,
+    pub scale: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,6 +448,21 @@ impl Island {
     pub fn escape(&mut self) {
         self.chat = false;
         self.view = View::Compact;
+    }
+
+    pub fn toggle(&mut self) -> bool {
+        let busy =
+            !self.chat && matches!(self.view, View::Listening { .. } | View::Thinking { .. });
+        if busy {
+            return false;
+        }
+        if self.expanded() {
+            let open = self.chat || matches!(self.view, View::Question { .. });
+            self.escape();
+            return open;
+        }
+        self.open();
+        false
     }
 
     pub fn tick(&mut self, now_ms: u64) -> bool {

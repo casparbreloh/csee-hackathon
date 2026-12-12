@@ -63,7 +63,7 @@ pub(crate) enum Input {
     Choose(usize),
     Send(String),
     Escape,
-    Open,
+    Toggle,
     Clear,
     Settings(Pane),
 }
@@ -74,7 +74,7 @@ impl Input {
             Self::Choose(index) => format!("choice {}", index + 1),
             Self::Send(_) => "send".into(),
             Self::Escape => "escape".into(),
-            Self::Open => "open".into(),
+            Self::Toggle => "toggle".into(),
             Self::Clear => "clear".into(),
             Self::Settings(pane) => format!("settings · {pane:?}"),
         }
@@ -86,6 +86,7 @@ struct Shown {
     face: Face,
     chat: bool,
     accent: u32,
+    band: f64,
     word: String,
     turns: Vec<&'static str>,
 }
@@ -131,6 +132,7 @@ pub(crate) fn display(mtm: MainThreadMarker) -> Display {
         top_inset: inset,
         menu_bar,
         notch,
+        scale: screen.backingScaleFactor(),
     }
 }
 
@@ -243,10 +245,12 @@ impl Panel {
 
     pub(crate) fn render(&mut self, island: &Island, mtm: MainThreadMarker) -> bool {
         let listened = self.listened_ms(island);
+        let display = display(mtm);
         let shown = Shown {
             face: notch::face(island, listened),
             chat: island.chatting(),
             accent: notch::accent(cursor_colour()),
+            band: Cutout::of(&display).height,
             word: word(island),
             turns: island.history().turns().map(Turn::word).collect(),
         };
@@ -255,7 +259,6 @@ impl Panel {
         }
         let before = self.shown.take();
         let was_chat = before.as_ref().is_some_and(|before| before.chat);
-        let display = display(mtm);
         let layout = notch::layout(&shown.face, Cutout::of(&display), display.frame, measure);
         let scene = Scene {
             face: shown.face.clone(),
@@ -333,10 +336,9 @@ impl Panel {
             .find(|spot| inside(point, &spot.frame))
             .map(|spot| spot.input.clone())
             .or_else(|| {
-                self.shown
-                    .as_ref()
-                    .is_some_and(|shown| !shown.chat)
-                    .then_some(Input::Open)
+                let chat = self.shown.as_ref().is_some_and(|shown| shown.chat);
+                let band = self.shown.as_ref().map_or(0., |shown| shown.band);
+                (!chat || point.y <= band).then_some(Input::Toggle)
             })
     }
 

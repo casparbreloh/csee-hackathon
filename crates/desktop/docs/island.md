@@ -7,7 +7,7 @@ The island is Carry's one pop-up. Carry lives inside the hardware notch: a pure 
 | Control | Effect |
 | --- | --- |
 | **Carry active** (menu, check mark) | On: Carry watches workflows and learned routines and offers at the right moment. Off: nothing is captured, polled or offered. It replaces Pause/Resume. **Pause for 1 hour** stays and also turns it off until the hour ends. |
-| **Chat with Carry…** (menu) or a **click on the notch** | Opens the chat. Neither closes it; Esc does. A click does nothing while Carry listens or thinks. |
+| **Chat with Carry…** (menu) or a **click on the notch** | A click toggles: it opens the chat from the idle notch and closes every open state (chat, answer, reply, miss, question, done) back to watching. In the chat only the notch row toggles, so clicks in the field and the turns don't close it. A click does nothing while Carry listens or thinks. Esc closes the focused chat. |
 | **Tap right ⌥** (shorter than `HOLD_MS`, 250 ms) | Opens the chat, or closes it. After a reply, miss or done it opens the chat to answer. This works while Carry is inactive, so you can still ask explicitly. |
 | **Hold right ⌥** | Talk, as in [Talk to Carry](talk.md). The island shows the waveform and the transcript. |
 | **Carry remembers** (menu) | Lists every rule in [memory](../../agent/README.md#memory) in plain words. ✕ forgets one, **Forget all** forgets every rule. |
@@ -24,6 +24,7 @@ If the key watcher can't hear the key (no Input Monitoring), live mode keeps run
 - Short content sits in the **ears** left and right of the camera, at menu-bar height. Both ears are as wide as the wider one, so the shape stays centred. Longer content drops **below** the notch. Nothing is drawn over the camera.
 - Without a notch (an external display or an older Mac), the same shape hangs from the top centre at menu-bar height, and the two ears join into one row.
 - It never leaves the screen.
+- `Cutout::of` snaps the camera outward to device pixels with `Display::scale` (the backing scale), and ears are whole points, so both sides of the shape extend past the camera by the same number of pixels.
 
 The window sits above the menu bar (`NSStatusWindowLevel`), borderless and non-activating, on every Space. Only its painted shape takes clicks. Hover is polled from the pointer position, so the front app keeps focus.
 

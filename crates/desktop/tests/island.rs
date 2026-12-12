@@ -313,3 +313,40 @@ fn question_shortcuts_only_take_one_plain_key_for_a_visible_choice_in_the_origin
     let mut unknown = QuestionKeys::new(None, 2);
     assert_eq!(unknown.press(None, key(b'1'), true), None);
 }
+
+#[test]
+fn a_click_on_the_open_notch_closes_every_expanded_state() {
+    let open = |change: &dyn Fn(&mut Island)| {
+        let mut island = Island::new(true);
+        change(&mut island);
+        island
+    };
+    let states = [
+        open(&|i| i.open()),
+        open(&|i| i.answer(vec!["Set 2 rows to Hold".into()])),
+        open(&|i| i.reply("Yes, I hear you.", 0)),
+        open(&|i| i.miss(Miss::Unknown("paint it blue".into()), 0)),
+        open(&|i| i.settled("All 2 changes verified", true, 0)),
+    ];
+    for mut island in states {
+        island.toggle();
+        assert_eq!(*island.view(), View::Compact);
+        assert!(!island.chatting());
+    }
+    let mut island = Island::new(true);
+    assert!(!island.toggle());
+    assert!(island.chatting());
+    assert!(island.toggle());
+    assert!(!island.expanded());
+}
+
+#[test]
+fn a_click_while_listening_or_thinking_changes_nothing() {
+    let mut island = Island::new(true);
+    island.listen();
+    island.toggle();
+    assert!(matches!(island.view(), View::Listening { .. }));
+    island.heard("set these to Hold");
+    island.toggle();
+    assert!(matches!(island.view(), View::Thinking { .. }));
+}
