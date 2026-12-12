@@ -61,8 +61,9 @@ if [ "$MODE" = tab ]; then
     [ "$(fields)" = "INV-2041, INV-2042" ]
     check "read back: Find and Replace filled" $? "$(fields)"
 else
-    [ "$(fields)" = ", " ]
-    check "read back: fields still empty after Esc" $? "$(fields)"
+    FIELDS=$(fields)
+    [ "$FIELDS" = ", " ] || [ -z "$FIELDS" ]
+    check "read back: fields still empty after Esc (Esc also closes the find bar)" $? "$FIELDS"
     ! grep -q '^TextEdit: ' "$LOG"
     check "Carry applied nothing" $?
 fi
