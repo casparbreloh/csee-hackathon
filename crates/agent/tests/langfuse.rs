@@ -187,6 +187,24 @@ fn attribute(span: &Value, key: &str) -> Option<Value> {
     Some(serde_json::from_str(attr["value"]["stringValue"].as_str().unwrap()).unwrap())
 }
 
+async fn exported(trace: &Trace) -> (Value, Value) {
+    let (tx, rx) = mpsc::channel();
+    let capture = post(move |Json(body): Json<Value>| async move { tx.send(body).unwrap() });
+    let router = Router::new()
+        .route("/api/public/otel/v1/traces", capture.clone())
+        .route("/api/public/scores", capture);
+    collector(router)
+        .await
+        .export(trace, None, &[])
+        .await
+        .unwrap();
+    let body = rx.try_recv().unwrap();
+    let scores = rx.try_recv().unwrap();
+    assert_redacted(&body);
+    assert_redacted(&scores);
+    (body, scores)
+}
+
 async fn check_execution<const N: usize>(
     behaviours: [Behaviour; N],
     expected: [Applied<&str>; N],
@@ -221,20 +239,7 @@ async fn check_execution<const N: usize>(
 
     assert_eq!(http.requests().len(), 1);
     assert_eq!(desks.map(|d| (d.moves, d.reads)), calls);
-    let (tx, rx) = mpsc::channel();
-    let capture = post(move |Json(body): Json<Value>| async move { tx.send(body).unwrap() });
-    let router = Router::new()
-        .route("/api/public/otel/v1/traces", capture.clone())
-        .route("/api/public/scores", capture);
-    collector(router)
-        .await
-        .export(&trace, None, &[])
-        .await
-        .unwrap();
-    let body = rx.try_recv().unwrap();
-    let scores = rx.try_recv().unwrap();
-    assert_redacted(&body);
-    assert_redacted(&scores);
+    let (body, scores) = exported(&trace).await;
     let scores = scores.as_array().unwrap();
     for (name, value) in [
         ("accepted", true),
@@ -395,4 +400,35 @@ fn rejects_insecure_or_ambiguous_endpoints() {
             Err(ExportError::Configuration)
         ));
     }
+}
+
+#[tokio::test]
+async fn local_routes_export_counts_and_the_destination_index_without_a_generation() {
+    let request = |id: &str, queue: &str| Request {
+        id: id.into(),
+        queue: queue.into(),
+    };
+    let (_, mut trace) = Trace::route_exact(
+        &request("P-104", "Intake"),
+        "Private",
+        &[("Private", request("P-103", "Vendor review"))],
+        &["Other", "Vendor review"],
+    );
+    trace.dismiss();
+    let (body, scores) = exported(&trace).await;
+    let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        .as_array()
+        .unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        attribute(&spans[0], "input"),
+        Some(json!({"demonstrations":1,"recent":1}))
+    );
+    assert_eq!(
+        attribute(&spans[0], "output"),
+        Some(json!({"kind":"offer","destination_index":1,"dismissed":true}))
+    );
+    assert_eq!(scores.as_array().unwrap().len(), 1);
+    assert_eq!(scores[0]["name"], "accepted");
+    assert_eq!(scores[0]["value"], 0.);
 }

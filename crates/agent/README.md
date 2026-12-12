@@ -20,6 +20,8 @@ For multiple desks, the first move or read that fails to verify stops later move
 
 Carry validates every row before filtering. If no examples qualify, it stays quiet. Otherwise the model receives only the remaining descriptive fields from the current facts and eligible examples, in order. Keep IDs, private data, paths and executable values out of those fields. The returned index always refers to the original examples.
 
+For a settled selection with one explicit categorical value, `Trace::route_exact` takes the current request, its value, pairs of demonstrated values and completed requests, and the adapter’s supported destinations. It uses the same case-sensitive NFC comparison as mixed matching. Multiple distinct requests can support one route. Every matching result must name the same supported destination exactly. The offer counts only those matches. Invalid or conflicting evidence yields `Wait` without a model call. The adapter checks selection and freshness.
+
 The replay reads one JSON object and prints a one-based `selection` or zero. This exact match prints `{"selection":2}` offline.
 
 ```sh
@@ -74,4 +76,4 @@ The desktop and replay example export after the interaction. An export failure l
 - The `move-and-verify` tool span records `move_if_current_calls` and `read_request_calls`, including failures and confirmations. Each method’s `_ms` field sums elapsed milliseconds and is absent for zero calls. The ordered `effects` metadata repeats these fields per desk, with zero calls for skipped desks.
 - `latency_ms` measures model decisions before interaction or export, including wrong decisions. Failed or skipped calls have a null row latency and no latency score. The summary reports `latency_samples` and their `mean_latency_ms`, which is null for zero samples. Generation spans include model and available token counts.
 
-The [OTLP exporter](https://langfuse.com/integrations/native/opentelemetry) sends counts, decision kind, destination index, timings, model usage, outcome and static evaluation labels. [Scores](https://langfuse.com/docs/evaluation/evaluation-methods/scores-via-sdk) link by trace ID. Raw activities, request IDs, queue names, questions and credentials stay out of telemetry. OpenAI still receives the decision context. Use fictional data.
+The [OTLP exporter](https://langfuse.com/integrations/native/opentelemetry) sends counts, decision kind, destination index, timings, model usage, outcome and static evaluation labels. [Scores](https://langfuse.com/docs/evaluation/evaluation-methods/scores-via-sdk) link by trace ID. Raw activities, request IDs, queue names, questions and credentials stay out of telemetry. Model-backed decisions send their context to OpenAI. Use fictional data.

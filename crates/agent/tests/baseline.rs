@@ -140,6 +140,11 @@ async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
             c.selected.as_mut().unwrap().queue = " vendor REVIEW ".into();
             c.destinations.remove(0);
         },
+        |c| c.demonstrations[0].result.queue = "IntaKe".into(),
+        |c| {
+            c.selected.as_mut().unwrap().queue = "Cafe\u{301}".into();
+            c.demonstrations[0].result.queue = "CAFE\u{301}".into();
+        },
         |c| c.recent.clear(),
         |c| c.recent.reverse(),
         |c| c.recent.last_mut().unwrap().item = "P-105".into(),

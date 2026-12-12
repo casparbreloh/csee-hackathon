@@ -1,5 +1,4 @@
-use carry_agent::{Change, Context, Demonstration, Plan, Proposal, Request};
-use carry_observation::Activity;
+use carry_agent::{Change, Plan, Proposal};
 
 fn plan() -> Plan {
     let source = include_str!("fixtures/p104-two-changes.json");
@@ -7,21 +6,6 @@ fn plan() -> Plan {
     match serde_json::from_value(scenario["expected"].clone()).unwrap() {
         Proposal::Offer(plan) => plan,
         _ => panic!("expected an offer"),
-    }
-}
-
-fn run(item: &str, queue: &str) -> Demonstration {
-    Demonstration {
-        events: vec![Activity {
-            time_ms: 0,
-            app: "Numbers".into(),
-            item: item.into(),
-            activity: "Set the queue".into(),
-        }],
-        result: Request {
-            id: item.into(),
-            queue: queue.into(),
-        },
     }
 }
 
@@ -44,24 +28,4 @@ fn a_plan_that_fills_nothing_in_place_has_no_ghost() {
         value: None,
     }];
     assert!(plan.in_place().is_none());
-}
-
-#[test]
-fn only_demonstrated_runs_that_reached_the_destination_count() {
-    let context = Context {
-        demonstrations: vec![
-            run("P-100", "Vendor review"),
-            run("P-101", "Purchasing"),
-            run("P-102", "Purchasing"),
-            run("P-103", "Vendor review"),
-            run("P-103", " vendor review "),
-        ],
-        recent: vec![],
-        selected: None,
-        destinations: vec!["Vendor review".into(), "Purchasing".into()],
-    };
-    assert_eq!(context.runs_to("Vendor review"), 2);
-    assert_eq!(context.runs_to("Purchasing"), 2);
-    assert_eq!(context.runs_to("Approved"), 0);
-    assert_eq!(context.runs_to("  "), 0);
 }

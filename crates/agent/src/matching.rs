@@ -10,7 +10,7 @@ use serde::{
 };
 
 use crate::{
-    DecisionError, OpenAI, Usage,
+    DecisionError, Offer, OpenAI, Request, Usage,
     decision::{NFC, complete, visible_chars},
 };
 
@@ -63,6 +63,53 @@ struct Selection {
     selection: u32,
 }
 
+fn valid(text: &str) -> bool {
+    text.split_whitespace().eq(text.split(' ')) && visible_chars(text).eq(text.chars())
+}
+
+fn distinct<'a>(mut labels: impl Iterator<Item = &'a str>) -> Option<HashSet<Cow<'a, str>>> {
+    let mut keys = HashSet::new();
+    labels
+        .all(|label| valid(label) && keys.insert(NFC.normalize(label)))
+        .then_some(keys)
+}
+
+fn same_identity(left: &str, right: &str) -> bool {
+    NFC.normalize(left) == NFC.normalize(right)
+}
+
+pub(crate) fn route_exact(
+    request: &Request,
+    value: &str,
+    history: &[(&str, Request)],
+    destinations: &[&str],
+) -> Option<Offer> {
+    let ids = history.iter().map(|(_, row)| row.id.as_str());
+    distinct(ids.chain([request.id.as_str()]))?;
+    distinct(destinations.iter().copied().chain([request.queue.as_str()]))?;
+    if !valid(value)
+        || history
+            .iter()
+            .any(|(key, row)| !valid(key) || !valid(&row.queue) || request.in_queue(&row.queue))
+    {
+        return None;
+    }
+    let mut matches = history.iter().filter(|(key, _)| same_identity(key, value));
+    let (_, first) = matches.next()?;
+    if !destinations.contains(&first.queue.as_str()) {
+        return None;
+    }
+    let runs = matches.try_fold(1, |count, (_, row)| {
+        (row.queue == first.queue).then_some(count + 1)
+    })?;
+    Some(Offer {
+        request: request.clone(),
+        destination: first.queue.clone(),
+        reason: format!("{} · {value}", first.id),
+        runs,
+    })
+}
+
 fn values(facts: &Facts) -> Vec<Cow<'_, str>> {
     facts.values().map(|value| NFC.normalize(value)).collect()
 }
@@ -81,7 +128,7 @@ impl MatchContext {
         for (index, ExampleFacts { facts }) in self.examples.iter().enumerate() {
             if identity
                 .iter()
-                .all(|&key| NFC.normalize(&facts[key]) == NFC.normalize(&self.current[key]))
+                .all(|&key| same_identity(&facts[key], &self.current[key]))
             {
                 let facts = describe(facts);
                 examples.push(ExampleFacts { facts });
@@ -113,17 +160,12 @@ impl Matcher<'_> {
         context: &MatchContext,
         usage: &mut Option<Usage>,
     ) -> Result<Option<usize>, DecisionError> {
-        let invalid = |text: &String| {
-            text.split_whitespace().ne(text.split(' ')) || visible_chars(text).ne(text.chars())
+        let Some(mut keys) = distinct(context.current.keys().map(String::as_str)) else {
+            return Ok(None);
         };
-        let mut keys = HashSet::new();
         if context.examples.is_empty()
-            || context.current.is_empty()
-            || context
-                .current
-                .keys()
-                .any(|key| invalid(key) || !keys.insert(NFC.normalize(key)))
-            || context.current.values().any(invalid)
+            || keys.is_empty()
+            || !context.current.values().all(|v| valid(v))
         {
             return Ok(None);
         }
@@ -131,7 +173,7 @@ impl Matcher<'_> {
         let mut seen = HashSet::new();
         let mut exact = None;
         for (index, ExampleFacts { facts }) in context.examples.iter().enumerate() {
-            if facts.keys().ne(context.current.keys()) || facts.values().any(invalid) {
+            if facts.keys().ne(context.current.keys()) || !facts.values().all(|v| valid(v)) {
                 return Ok(None);
             }
             let example = values(facts);

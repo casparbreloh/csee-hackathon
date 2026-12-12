@@ -42,7 +42,9 @@ pub struct Request {
 
 impl Request {
     fn in_queue(&self, name: &str) -> bool {
-        self.queue.trim().eq_ignore_ascii_case(name)
+        let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+        nfd.normalize(self.queue.trim())
+            .eq_ignore_ascii_case(&nfd.normalize(name.trim()))
     }
 }
 

@@ -6,7 +6,7 @@ A native macOS assistant for CSEE × OpenAI, designed to recognize recurring tas
 
 ## Try Carry on macOS
 
-Set `OPENAI_API_KEY` in your shell or in the main checkout’s ignored `.env`. Carry reads that key from linked Git worktrees too. The shell takes precedence. Set `CARRY_MODEL` in your shell to override `gpt-6-luna`. A custom `OPENAI_BASE_URL` requires an explicit shell key.
+`--numbers` and `--both` run without an OpenAI key. For Finder alone, set `OPENAI_API_KEY` in your shell or in the main checkout’s ignored `.env`. Carry reads that key from linked Git worktrees too. The shell takes precedence. Set `CARRY_MODEL` in your shell to override `gpt-6-luna`. A custom `OPENAI_BASE_URL` requires an explicit shell key.
 
 Use a dedicated Mac desktop session for interactive tests. Grant Accessibility to the app launching Carry. The [agent evaluation](crates/agent/README.md) runs without focusing apps or sending input.
 
@@ -17,10 +17,10 @@ cargo run --locked -p carry-desktop -- --numbers
 ```
 
 1. Allow Automation access to Numbers if macOS asks. Carry creates an unsaved document using the Blank template. Leave the sample at its default zoom (125% on the test Mac).
-2. Select **C6** (“New vendor”). Carry reads the four completed examples and the selected request from the sample table. It sends these observations to OpenAI to decide whether to offer **D6 → Vendor review**.
+2. Select **C6** (“New vendor”). Carry reads the four completed examples and the selected request from the sample table. Carry compares the Category cells locally. The two matching examples agree on **D6 → Vendor review**.
 3. Press **Tab** while the suggestion is visible. Carry rechecks the document, sheet, selection, sample values and blank destination, then fills D6. A checkmark means it read the value back from Numbers. Close the sample without saving when finished.
 
-The model matches the selection to completed examples. This sample adapter supports only Vendor review. The adapter only targets the generated sample. The panel position assumes the default table layout. Carry embeds Agent Desktop for window bounds and uses in-process AppleScript for Numbers cells.
+An unknown category, conflicting results or an unsupported queue produces no offer. This sample adapter supports only Vendor review. The adapter only targets the generated sample. The panel position assumes the default table layout. Carry embeds Agent Desktop for window bounds and uses in-process AppleScript for Numbers cells.
 
 ### Finder
 
@@ -36,11 +36,11 @@ Select `P-104.txt` in the newly opened Intake folder in Finder list view. **Tab*
 cargo run --locked -p carry-desktop -- --both
 ```
 
-Carry opens a temporary Intake folder holding `P-104.txt` in Finder, then the Numbers sample. Select **C6** as in the Numbers demo. Carry shows **Vendor review** as ghost text in D6, in indigo on a light tint with a 2px ring. A dark chip below the cell reads “Tab accept · Esc dismiss”, “+ also moves P-104.txt to Vendor review in Finder” and “like 2 past runs”. Only demonstrated runs that reached the offered destination count. Add `--card` (`--both --card`, `--numbers --card`) to show the floating card instead. Questions always use the card.
+Carry opens a temporary Intake folder holding `P-104.txt` in Finder, then the Numbers sample. Select **C6** as in the Numbers demo. Carry shows **Vendor review** as ghost text in D6, in indigo on a light tint with a 2px ring. A dark chip below the cell reads “Tab accept · Esc dismiss”, “+ also moves P-104.txt to Vendor review in Finder” and “like 2 past runs”. The count covers matching Numbers rows. The Finder move comes from choosing `--both`. Add `--card` (`--both --card`, `--numbers --card`) to show the floating card instead. Questions always use the card.
 
-Carry finds D6 through Accessibility. It takes the column from the “Queue” header cell and the row from the “P-104” cell. If Numbers exposes neither, it falls back to an estimate from the default layout at 125% zoom and says so in the terminal. Before recording, run `cargo run --locked -p carry-desktop -- --probe-d6`. It opens the sample, prints D6’s rectangle and how it was found, and shows the ghost and chip for ten seconds without a model call. `--preview` on a plan with an in-place value also shows the ghost on a mock cell after the card. On **Tab**, Carry first rechecks the Numbers selection and the file’s contents and location. If either changed, it does nothing. Otherwise it fills D6, reads it back, then moves the file and confirms Finder shows it in Vendor review. The result card shows ✓ for each change a fresh read confirmed. It stops at the first change that fails, names it, and marks later changes as not attempted. Agent scenarios for this are in `crates/agent/tests/changes.rs`.
+Carry finds D6 through Accessibility. It takes the column from the “Queue” header cell and the row from the “P-104” cell. If either is unavailable, it falls back to an estimate from the default layout at 125% zoom and says so in the terminal. Before recording, run `cargo run --locked -p carry-desktop -- --probe-d6`. It opens the sample, prints D6’s rectangle and how it was found, and shows the ghost and chip for ten seconds without a model call. `--preview` on a plan with an in-place value also shows the ghost on a mock cell after the card. On **Tab**, Carry first rechecks the Numbers selection and the file’s contents and location. If either changed, it does nothing. Otherwise it fills D6, reads it back, then moves the file and verifies its identity and contents on disk in Vendor review. It checks D6 once more before claiming both changes succeeded. The result card shows ✓ for each change a fresh read confirmed. It stops at the first change that fails, names it, and marks later changes as not attempted. Agent scenarios for this are in `crates/agent/tests/changes.rs`.
 
-These demos run once. **Esc**, another key, a click, scrolling or leaving the app dismisses the suggestion. It expires after 15 seconds. Only the sample observations go to the model. A clarification shows on the card and in the terminal, then ends the run.
+These demos run once. **Esc**, another key, a click or scrolling dismisses the suggestion. Carry also dismisses it when a focus check sees another app in front. A brief switch between checks can go unnoticed. It expires after 15 seconds. When run alone, Finder sends the sample observations to the model. A clarification shows on the card and in the terminal, then ends the run.
 
 ## Preview the offer card
 
