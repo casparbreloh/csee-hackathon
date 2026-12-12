@@ -1,4 +1,6 @@
+mod draw;
 mod finder;
+mod island;
 mod numbers;
 mod offer;
 mod shell;
