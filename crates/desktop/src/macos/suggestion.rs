@@ -407,9 +407,12 @@ pub(super) fn hold(
     alternative: bool,
 ) -> Result<Pick, Box<dyn Error>> {
     let response = Cell::new(None);
+    let start = Instant::now();
+    let expired = || start.elapsed() >= Duration::from_secs(15);
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate
+        | CGEventFlags::CGEventFlagSecondaryFn
         | CGEventFlags::CGEventFlagShift;
     let result = CGEventTap::with_enabled(
         CGEventTapLocation::Session,
@@ -422,7 +425,7 @@ pub(super) fn hold(
             CGEventType::ScrollWheel,
         ],
         |_, kind, event| {
-            if response.get().is_some() {
+            if response.get().is_some() || expired() {
                 return CallbackResult::Keep;
             }
             let key = (matches!(kind, CGEventType::KeyDown)
@@ -439,7 +442,11 @@ pub(super) fn hold(
                         Pick::Interrupted
                     }
                 }
-                Some(code) if code == i64::from(KeyCode::ESCAPE) && held.is_empty() => {
+                Some(code)
+                    if code == i64::from(KeyCode::ESCAPE)
+                        && held.is_empty()
+                        && frontmost(app_id) =>
+                {
                     Pick::Dismissed
                 }
                 _ => Pick::Interrupted,
@@ -452,8 +459,7 @@ pub(super) fn hold(
             }
         },
         || {
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(15) {
+            while !expired() {
                 tick(0.03);
                 if let Some(answer) = response.get() {
                     return answer;
