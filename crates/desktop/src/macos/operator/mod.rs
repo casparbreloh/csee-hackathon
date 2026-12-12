@@ -376,15 +376,48 @@ fn appkit(mtm: MainThreadMarker) -> Result<()> {
     Ok(())
 }
 
-fn brief(goal: &str, places: &[PathBuf]) -> String {
-    let places = places
+fn brief(goal: &str, places: &[PathBuf], opened: &[PathBuf]) -> String {
+    let folders = places
         .iter()
         .map(|place| place.display().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
-        "{goal}\nWork only on the files in {places}. They are copies, open in Finder. Save every change before you answer done."
-    )
+    let named = |path: &PathBuf| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let apps = opened
+        .iter()
+        .filter(|path| is_app(path))
+        .filter_map(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .collect::<Vec<_>>();
+    let documents = opened
+        .iter()
+        .filter(|path| !is_app(path) && !places.contains(path))
+        .map(named)
+        .collect::<Vec<_>>();
+    let mut lines = vec![
+        goal.to_owned(),
+        format!("Work only on the copies in {folders}. Finder shows that folder."),
+    ];
+    if !apps.is_empty() {
+        lines.push(format!(
+            "Apps for this task, already open: {}.",
+            apps.join(", ")
+        ));
+    }
+    if !documents.is_empty() {
+        lines.push(format!(
+            "Documents already open in their apps: {}.",
+            documents.join(", ")
+        ));
+    }
+    lines.push("You see only the front window. Use open with an app's name to bring it to front. Save every change before you answer done.".to_owned());
+    lines.join("\n")
 }
 
 const OPENED: [&str; 6] = ["app", "txt", "pdf", "rtf", "md", "png"];
@@ -414,6 +447,7 @@ fn is_app(path: &std::path::Path) -> bool {
 
 fn opened(places: &[PathBuf]) -> Vec<PathBuf> {
     let mut opened = places.to_vec();
+    let mut apps = Vec::new();
     for place in places {
         let Ok(entries) = fs::read_dir(place) else {
             continue;
@@ -428,8 +462,14 @@ fn opened(places: &[PathBuf]) -> Vec<PathBuf> {
             })
             .collect::<Vec<_>>();
         found.sort();
-        opened.extend(found.into_iter().take(MOST_OPENED));
+        let (shipped, documents): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .take(MOST_OPENED)
+            .partition(|path| is_app(path));
+        opened.extend(documents);
+        apps.extend(shipped);
     }
+    opened.extend(apps);
     opened
 }
 
@@ -481,7 +521,7 @@ pub(super) async fn goal(
         demonstration: None,
     };
     let task = Task {
-        goal: brief(goal, places),
+        goal: brief(goal, places, &opened),
         changes: Vec::new(),
     };
     let escape = escape_watch();
