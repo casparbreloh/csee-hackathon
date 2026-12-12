@@ -2,6 +2,8 @@
 
 These scripts drive the real `carry-desktop` app with real mouse and key events, record the screen, and verify the result. They read Numbers and the filesystem directly, so the result does not depend on Carry's own report.
 
+For longer, manual operator sessions that go beyond current automation, see the [scenario library](scenarios/README.md).
+
 ## Prerequisites
 
 - macOS with Numbers (Creator Studio). The scripts address it as `application id "com.apple.Numbers"` because a Mac may have two Numbers apps.
