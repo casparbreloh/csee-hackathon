@@ -437,7 +437,8 @@ async fn a_draft_never_expands_its_scope_or_survives_an_edit_during_inference() 
         json!({"text":"A valid answer"}),
     ] {
         let form = Compose::with(&[("Note", "")]);
-        if reply["text"] == "A valid answer" {
+        let changed = reply["text"] == "A valid answer";
+        if changed {
             form.type_on_read(2, "Note", "User was typing");
         }
         let http = RecordingHttpClient::new(support::completion(reply).to_string());
@@ -452,6 +453,7 @@ async fn a_draft_never_expands_its_scope_or_survives_an_edit_during_inference() 
         .await;
         assert!(trace.model_called());
         assert!(!matches!(result, Ok(Some(_))));
+        assert_eq!(trace.superseded(), changed);
         assert_eq!(http.requests().len(), 1);
         assert!(form.writes().is_empty());
     }

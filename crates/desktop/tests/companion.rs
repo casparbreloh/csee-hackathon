@@ -14,7 +14,6 @@ fn run(flags: &[&str], events: Value) -> String {
         .current_dir(dir.path())
         .env_clear()
         .env("HOME", dir.path())
-        .arg("--companion")
         .args(flags)
         .arg("--tree")
         .arg(&tree)
@@ -81,4 +80,25 @@ fn the_browser_path_names_its_destination_and_headless_actions_stay_isolated() {
         ]),
     );
     assert!(clicked.contains("Use the example"), "{clicked}");
+}
+
+#[test]
+fn usage_separates_the_default_local_app_from_opt_in_actions_and_blocks_unattended_input() {
+    let binary = env!("CARGO_BIN_EXE_carry-desktop");
+    let usage = Command::new(binary).arg("--help").output().unwrap();
+    assert!(usage.status.success());
+    let text = String::from_utf8(usage.stdout).unwrap();
+    assert!(text.contains("--ai") && text.contains("--browser"));
+    assert_eq!(text.contains("--finder"), cfg!(target_os = "macos"));
+    for flags in [
+        &["--script", "actions.json"][..],
+        &["--inspect", "open"],
+        &["--browser", "default"],
+        &["--browser", "one", "--browser", "two"],
+        &["--ai", "--ai"],
+    ] {
+        let invalid = Command::new(binary).args(flags).output().unwrap();
+        assert!(!invalid.status.success());
+        assert!(invalid.stdout.is_empty());
+    }
 }

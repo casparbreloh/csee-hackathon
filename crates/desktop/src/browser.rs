@@ -90,40 +90,38 @@ impl Browser {
         (response["success"] == true).then(|| response["data"].take())
     }
 
-    fn evaluate(&self, input: Value) -> Result<Value> {
+    async fn query(&self, input: Value) -> Option<Value> {
+        if input["action"] == "list" {
+            let active = self.command(None).await?;
+            if !active["sessions"]
+                .as_array()?
+                .iter()
+                .any(|name| name == &self.session)
+            {
+                return None;
+            }
+        }
         let script = format!("{SCRIPT}({input})");
-        std::thread::scope(|scope| {
-            scope
-                .spawn(move || {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .ok()?;
-                    runtime.block_on(async {
-                        tokio::time::timeout(Duration::from_secs(4), async {
-                            if input["action"] == "list" {
-                                let active = self.command(None).await?;
-                                if !active["sessions"]
-                                    .as_array()?
-                                    .iter()
-                                    .any(|name| name == &self.session)
-                                {
-                                    return None;
-                                }
-                            }
-                            let mut data = self.command(Some(&script)).await?;
-                            (data["lifecycle"]["reused"] == true).then(|| data["result"].take())
-                        })
-                        .await
-                        .ok()
-                        .flatten()
-                    })
-                })
-                .join()
-                .ok()
-                .flatten()
-                .ok_or_else(|| FAILED.into())
-        })
+        let mut data = self.command(Some(&script)).await?;
+        (data["lifecycle"]["reused"] == true).then(|| data["result"].take())
+    }
+
+    fn evaluate(&self, input: Value) -> Result<Value> {
+        let run = || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(4), self.query(input))
+                    .await
+                    .ok()?
+            })
+        };
+        std::thread::scope(|scope| scope.spawn(run).join())
+            .ok()
+            .flatten()
+            .ok_or_else(|| FAILED.into())
     }
 
     pub fn fields(&self) -> Result<Vec<BrowserField>> {

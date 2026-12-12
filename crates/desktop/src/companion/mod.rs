@@ -251,7 +251,9 @@ impl State {
                         Ok((Ok(Some(draft)), _)) => {
                             Stage::Review(Box::new(Review { draft, title }))
                         }
-                        Ok((Ok(None), _)) if !ai => Stage::Problem(CHANGED),
+                        Ok((Ok(None), trace)) if !ai || trace.superseded() => {
+                            Stage::Problem(CHANGED)
+                        }
                         Ok((Ok(None), _)) => Stage::Problem(
                             "No draft available. Check the field or add detail to your request.",
                         ),
@@ -328,9 +330,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
             }
             "--settle" => flags.push(arg),
             _ => {
-                return Err(
-                    "Usage: carry-desktop --companion [--ai] [--browser SESSION] [--tree PATH | --snap PATH]".into(),
-                );
+                return Err("Invalid arguments. Run carry-desktop --help for usage.".into());
             }
         }
     }

@@ -100,6 +100,19 @@ impl Measurement {
         }
     }
 
+    fn proposal<T>(
+        self,
+        result: &Result<Option<T>, DecisionError>,
+        kinds: impl FnOnce(&T) -> Vec<&'static str>,
+    ) -> Trace {
+        let (decision, targets) = match result {
+            Ok(Some(candidate)) => ("offer", kinds(candidate)),
+            Ok(None) => ("wait", Vec::new()),
+            Err(_) => ("error", Vec::new()),
+        };
+        self.finish(decision, Details::Routine(targets))
+    }
+
     fn route(
         self,
         result: Option<&mut Decision>,
@@ -161,18 +174,15 @@ impl Trace {
         model: Option<(&OpenAI, &str)>,
     ) -> (Result<Option<Draft<S>>, DecisionError>, Self) {
         let mut measurement = Measurement::start(0);
-        let mut result =
-            Draft::prepare(form, app, label, request, model, &mut measurement.usage).await;
-        let (decision, kinds) = match &result {
-            Ok(Some(_)) => ("offer", vec!["text"]),
-            Ok(None) => ("wait", Vec::new()),
-            Err(_) => ("error", Vec::new()),
-        };
-        let mut trace = measurement.finish(decision, Details::Routine(kinds));
-        if let Ok(Some(draft)) = &mut result {
+        let result = Draft::prepare(form, app, label, request, model, &mut measurement.usage).await;
+        let trace = measurement.proposal(&result, |_| vec!["text"]);
+        trace.present(result, |mut draft, trace| {
+            if model.is_some() && !draft.current() {
+                return None;
+            }
             draft.feedback = trace.resolution();
-        }
-        (result, trace)
+            Some(draft)
+        })
     }
 
     pub async fn decide_routine<'a>(
@@ -194,12 +204,8 @@ impl Trace {
         {
             result = routine.decide(other, &mut measurement.usage).await;
         }
-        let (kind, kinds) = match &result {
-            Ok(Some(preview)) => ("offer", preview.kinds()),
-            Ok(None) => ("wait", Vec::new()),
-            Err(_) => ("error", Vec::new()),
-        };
-        (result, measurement.finish(kind, Details::Routine(kinds)))
+        let trace = measurement.proposal(&result, Preview::kinds);
+        (result, trace)
     }
 
     pub async fn offer_routine(
@@ -222,15 +228,11 @@ impl Trace {
     }
 
     fn bind(
-        (result, mut trace): (Result<Option<Preview<'_>>, DecisionError>, Self),
+        (result, trace): (Result<Option<Preview<'_>>, DecisionError>, Self),
         fresh: impl FnOnce() -> Option<Routine>,
     ) -> (Result<Option<RoutineOffer>, DecisionError>, Self) {
-        let preview = match result {
-            Ok(Some(preview)) => preview,
-            Ok(None) => return (Ok(None), trace),
-            Err(error) => return (Err(error), trace),
-        };
-        let offer = fresh().and_then(|routine| {
+        trace.present(result, |preview, trace| {
+            let routine = fresh()?;
             let changes = preview.changes_at(&routine)?.to_vec();
             Some(RoutineOffer {
                 feedback: trace.resolution(),
@@ -239,14 +241,27 @@ impl Trace {
                 runs: preview.runs(),
                 source_id: preview.source_id().to_owned(),
             })
-        });
-        if offer.is_none() {
-            trace.decision = "superseded";
-        }
-        (Ok(offer), trace)
+        })
     }
 
-    pub(crate) fn superseded(&self) -> bool {
+    fn present<T, U>(
+        mut self,
+        result: Result<Option<T>, DecisionError>,
+        refresh: impl FnOnce(T, &mut Self) -> Option<U>,
+    ) -> (Result<Option<U>, DecisionError>, Self) {
+        let candidate = match result {
+            Ok(Some(candidate)) => candidate,
+            Ok(None) => return (Ok(None), self),
+            Err(error) => return (Err(error), self),
+        };
+        let offer = refresh(candidate, &mut self);
+        if offer.is_none() {
+            self.decision = "superseded";
+        }
+        (Ok(offer), self)
+    }
+
+    pub fn superseded(&self) -> bool {
         self.decision == "superseded"
     }
 

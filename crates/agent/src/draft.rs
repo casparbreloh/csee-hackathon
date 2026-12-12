@@ -65,9 +65,6 @@ impl<S: Form> Draft<S> {
             let Some(value) = text.filter(|s| acceptable(s)) else {
                 return Ok(None);
             };
-            if !matches!(target.current(&change), Ok(true)) {
-                return Ok(None);
-            }
             if let Target::Text { fields } = &mut change.target {
                 fields[0].value = value;
             }
@@ -77,6 +74,10 @@ impl<S: Form> Draft<S> {
             target,
             change,
         }))
+    }
+
+    pub(crate) fn current(&mut self) -> bool {
+        matches!(self.target.current(&self.change), Ok(true))
     }
 
     pub fn change(&self) -> &Change {

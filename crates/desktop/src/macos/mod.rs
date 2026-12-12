@@ -78,7 +78,7 @@ fn context(
     }
 }
 
-enum Mode {
+pub(super) enum Mode {
     Finder,
     Numbers { card: bool },
     Both { card: bool },
@@ -100,10 +100,9 @@ fn proposal(path: &str) -> Result<Proposal> {
     Ok(Proposal::from_json(&fs::read(path)?).map_err(|_| "Invalid proposal JSON")?)
 }
 
-pub(super) async fn run() -> Result<()> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+pub(super) fn parse(args: &[String]) -> Result<Option<Mode>> {
     let mode = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => Mode::Finder,
+        ["--finder"] => Mode::Finder,
         ["--numbers"] => Mode::Numbers { card: false },
         ["--numbers", "--card"] => Mode::Numbers { card: true },
         ["--both"] => Mode::Both { card: false },
@@ -117,12 +116,12 @@ pub(super) async fn run() -> Result<()> {
         ["--shell", ref paths @ ..] if !paths.is_empty() => {
             Mode::Shell(paths.iter().map(|path| (*path).to_owned()).collect())
         }
-        _ => {
-            return Err(
-                "Usage: carry-desktop [--shell --live <config.json> | --shell <scenario.json | folder>... | --numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>]".into(),
-            );
-        }
+        _ => return Ok(None),
     };
+    Ok(Some(mode))
+}
+
+pub(super) async fn run(mode: Mode) -> Result<()> {
     objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())?;
     let mtm = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);
