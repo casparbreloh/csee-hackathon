@@ -19,7 +19,6 @@ use std::{error::Error, fs, path::PathBuf};
 
 pub(super) struct Finder {
     file: Move,
-    session: Option<String>,
     selection: bool,
 }
 
@@ -72,7 +71,6 @@ impl Finder {
     pub(super) fn bind(change: &Change) -> Result<Self> {
         Ok(Self {
             file: root()?.bind(change)?,
-            session: None,
             selection: false,
         })
     }
@@ -88,18 +86,11 @@ impl Finder {
     fn sample(selection: bool) -> Result<Self> {
         let sample = sample::p104();
         let temp = tempfile::Builder::new().prefix("Carry-").tempdir()?;
-        let session = temp
-            .path()
-            .file_name()
-            .ok_or("The sample folder has no name")?
-            .to_string_lossy()
-            .into_owned();
         let destination = sample
             .destinations
             .first()
             .ok_or("The sample has no destination")?;
-        let label = |label: &str| format!("{label} · {session}");
-        let (from, to) = (label(&sample.queue), label(destination));
+        let (from, to) = (sample.queue.clone(), destination.clone());
         fs::create_dir(temp.path().join(&from))?;
         fs::create_dir(temp.path().join(&to))?;
         fs::write(
@@ -115,11 +106,7 @@ impl Finder {
                 to,
             },
         })?;
-        let finder = Self {
-            file,
-            session: Some(session),
-            selection,
-        };
+        let finder = Self { file, selection };
         let source = finder.file.source();
         if !NSWorkspace::sharedWorkspace().openURL(&NSURL::from_directory_path(&source).unwrap()) {
             return Err("Could not open the demo folder in Finder".into());
@@ -132,13 +119,6 @@ impl Finder {
             println!("Carry will move {name} from {}", source.display());
         }
         Ok(finder)
-    }
-
-    fn folder(&self, label: &str) -> String {
-        match &self.session {
-            Some(session) => format!("{label} · {session}"),
-            None => label.to_owned(),
-        }
     }
 
     fn shown(&self) -> Result<Option<Shown>> {
@@ -231,8 +211,8 @@ impl Surface for Finder {
             summary: format!("Move {name} to {destination}"),
             target: Target::File {
                 name: name.into(),
-                from: self.folder(&request.queue),
-                to: self.folder(destination),
+                from: request.queue.clone(),
+                to: destination.into(),
             },
         }
     }

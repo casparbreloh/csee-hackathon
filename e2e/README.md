@@ -9,7 +9,7 @@ These scripts drive the real `carry-desktop` app with real mouse and key events,
 - Numbers opens new documents at **125% zoom** in a default-size window. The C6 click uses a fixed offset (`+533,+470`) from the window origin.
 - `OPENAI_API_KEY` in your shell or in the repo's `.env`. Shell values take precedence. The scripts never print the key.
 - Xcode command line tools (`swiftc`) and the Rust toolchain.
-- **Keep your hands off the mouse and keyboard during a run.** Each run closes all open Numbers documents without saving, and closes Finder windows whose names contain `Carry-`. Prefer a dedicated macOS VM or a separate desktop session.
+- **Keep your hands off the mouse and keyboard during a run.** Each run closes all open Numbers documents without saving, and closes Finder windows whose names contain `Carry-`, `Intake` or `Vendor review`. Prefer a dedicated macOS VM or a separate desktop session.
 
 On a VM, grant the permissions above once to the terminal app inside the guest. Then run the scripts from that terminal, not over SSH, which usually lacks these permissions.
 
@@ -25,6 +25,7 @@ Generic adapter scenarios run `carry-desktop --offer` on fixtures in `crates/des
 ```sh
 e2e/file.sh tab|esc|stale take    # Finder: Take-23.wav, Imports → Voices
 e2e/file.sh tab|esc|stale lease   # Finder: Lease 14 Elm St.pdf, Inbox/Contracts → Signed/2026
+e2e/file.sh suggest take          # Finder: the take move offered by a routine through --suggest
 e2e/stock.sh tab|esc|stale        # Numbers: three cells in SKU-0417 of "Stock count"
 ```
 
