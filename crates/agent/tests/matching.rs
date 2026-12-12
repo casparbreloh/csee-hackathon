@@ -177,10 +177,17 @@ async fn repeated_ambiguity_and_competing_synonyms_need_a_clear_answer() {
 }
 
 #[tokio::test]
-async fn a_model_cannot_override_a_literal_match() {
-    let http = RecordingHttpClient::new(support::completion(json!({"selection":2})).to_string());
-    let client = OpenAIConfig::new("test").connect(http.clone());
+async fn a_literal_description_needs_confirmation_of_the_same_example() {
     let input = context(drink("tea"), vec![drink("tea"), drink("coffee")]);
-    assert_eq!(descriptions(&client).select(&input).await.unwrap(), None);
-    assert_eq!(http.requests().len(), 1);
+    for (selection, expected) in [(1, Some(0)), (2, None)] {
+        let http = RecordingHttpClient::new(
+            support::completion(json!({"selection":selection})).to_string(),
+        );
+        let client = OpenAIConfig::new("test").connect(http.clone());
+        assert_eq!(
+            descriptions(&client).select(&input).await.unwrap(),
+            expected
+        );
+        assert_eq!(http.requests().len(), 1);
+    }
 }
