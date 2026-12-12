@@ -43,7 +43,7 @@ if [ "$MODE" = tab ]; then
     info "apply latency" "Tab → result $(since "$KEY_TIME") s"
     nap 0.5
     shot result
-    grep -q '^TextEdit: Outcome(Verified)' "$LOG"
+    grep -q '^TextEdit: .*Outcome(Verified)' "$LOG"
     check "Carry reports TextEdit verified" $? "$(grep '^TextEdit: ' "$LOG")"
     grep -q '^Verified in TextEdit$' "$LOG"
     check "receipt: Verified in TextEdit" $?

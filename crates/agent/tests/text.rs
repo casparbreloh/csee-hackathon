@@ -326,3 +326,16 @@ fn the_textedit_reminder_scenario_fills_the_empty_document() {
     assert_eq!(run(&compose, change), Applied::Outcome(Outcome::Verified));
     assert!(compose.value("Body").contains("INV-2041"));
 }
+
+#[test]
+fn the_find_and_replace_scenario_fills_two_fields_and_leaves_the_document() {
+    let changes = offered(include_str!("fixtures/textedit-find-replace.json"));
+    let [change] = changes.as_slice() else {
+        panic!("expected one change");
+    };
+    let compose = Compose::with(&[("Body", "Invoice INV-2041"), ("Find", ""), ("Replace", "")]);
+
+    assert_eq!(run(&compose, change), Applied::Outcome(Outcome::Verified));
+    assert_eq!(compose.writes(), ["Find", "Replace"]);
+    assert_eq!(compose.value("Body"), "Invoice INV-2041");
+}
