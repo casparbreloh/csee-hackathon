@@ -359,7 +359,14 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
         }
         if jobs.due() && shell.may_offer(now) {
             shell.offering(true);
-            bar.render(&shell, drawing, &hint, source.remembered(), Instant::now(), mtm);
+            bar.render(
+                &shell,
+                drawing,
+                &hint,
+                source.remembered(),
+                Instant::now(),
+                mtm,
+            );
             let offered = jobs.offer(mtm);
             shell.offering(false);
             match offered {
@@ -403,7 +410,14 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             continue;
         };
         shell.offering(true);
-        bar.render(&shell, drawing, &hint, source.remembered(), Instant::now(), mtm);
+        bar.render(
+            &shell,
+            drawing,
+            &hint,
+            source.remembered(),
+            Instant::now(),
+            mtm,
+        );
         println!("Status: {}", status::word(Status::Offering));
         let result = source.offer(due, mtm).await;
         shell.offering(false);

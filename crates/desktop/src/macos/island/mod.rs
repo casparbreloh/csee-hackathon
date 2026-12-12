@@ -564,13 +564,7 @@ impl Panel {
             edge = draw.origin.x - 16.;
         }
         if !shown.turns.is_empty() {
-            let clear = right(
-                content,
-                "Clear",
-                (edge, 8.),
-                (11.5, 0.3, &muted),
-                mtm,
-            );
+            let clear = right(content, "Clear", (edge, 8.), (11.5, 0.3, &muted), mtm);
             self.rows
                 .push((Retained::from(content), grown(clear, 6.), Input::Clear));
         }
