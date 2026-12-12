@@ -6,9 +6,12 @@ publish.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tempfile = "3"
 carry-agent = { path = "../agent" }
 carry-observation = { path = "../observation" }
 agent-desktop-core = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
