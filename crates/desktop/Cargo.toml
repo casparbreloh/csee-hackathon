@@ -31,11 +31,11 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage",
     "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem",
     "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSTextField", "NSView",
-    "NSWindow", "NSWorkspace", "NSFontDescriptor", "NSAccessibility", "NSText", "objc2-quartz-core", "objc2-core-graphics", "objc2-core-foundation",
+    "NSWindow", "NSWorkspace", "NSFontDescriptor", "NSAccessibility", "NSAttributedString", "NSText", "objc2-quartz-core", "objc2-core-graphics", "objc2-core-foundation",
 ] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAShapeLayer", "objc2-core-graphics", "objc2-core-foundation"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGColor", "CGPath"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAppleEventDescriptor", "NSAppleScript", "NSDictionary", "NSDate", "NSError", "NSLocale", "NSValue", "NSOperation", "NSSet", "NSNotification", "NSObjCRuntime", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAppleEventDescriptor", "NSAppleScript", "NSAttributedString", "NSDictionary", "NSDate", "NSError", "NSLocale", "NSValue", "NSOperation", "NSSet", "NSNotification", "NSObjCRuntime", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 
 [dev-dependencies]

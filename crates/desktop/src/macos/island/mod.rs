@@ -14,16 +14,16 @@ use carry_desktop::{
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{Bool, NSObjectProtocol},
+    runtime::{AnyObject, Bool, NSObjectProtocol},
 };
 use objc2_app_kit::{NSApplication, NSEventMask};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSEventType, NSFont, NSPanel, NSResponder,
-    NSRunningApplication, NSScreen, NSStatusBar, NSStatusWindowLevel, NSTextField, NSView,
-    NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSBackingStoreType, NSColor, NSEvent, NSEventType, NSFont, NSForegroundColorAttributeName,
+    NSPanel, NSResponder, NSRunningApplication, NSScreen, NSStatusBar, NSStatusWindowLevel,
+    NSTextField, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
+use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -228,10 +228,17 @@ impl Panel {
         field.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
         field.setTextColor(Some(&NSColor::whiteColor()));
         field.setFont(Some(&NSFont::systemFontOfSize_weight(14., 0.)));
-        field.setPlaceholderAttributedString(None);
-        field.setPlaceholderString(Some(&NSString::from_str(
-            "Ask Carry · e.g. set these to Vendor review",
-        )));
+        let muted = colour(SECONDARY).colorWithAlphaComponent(0.7);
+        let hint = unsafe {
+            NSAttributedString::new_with_attributes(
+                &NSString::from_str("Ask Carry · e.g. set these to Vendor review"),
+                &NSDictionary::from_slices(
+                    &[NSForegroundColorAttributeName],
+                    &[muted.as_ref() as &AnyObject],
+                ),
+            )
+        };
+        field.setPlaceholderAttributedString(Some(&hint));
         Self {
             panel,
             field,
