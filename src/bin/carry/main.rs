@@ -136,18 +136,14 @@ fn run() -> Result<(), &'static str> {
                 |s, o, c, t| s.hint(o, c, t),
             ));
         }
-        (None, Some(app)) if !opts.facts.is_empty() => {
-            let app = app.clone();
-            let item = opts.item.clone().ok_or(USAGE)?;
+        (None, Some(app)) => {
+            let item = opts.item.as_deref().ok_or(USAGE)?;
+            let mut desktop = Desktop::observe(app, item, &opts.facts).map_err(|_| USAGE)?;
             let agent = agent()?;
-            Desktop::observe(&app, &item, &opts.facts).map_err(|_| USAGE)?;
             #[cfg(target_os = "macos")]
             objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())
                 .map_err(|_| "Cannot start desktop observation")?;
             overlay::run(move |ui| {
-                let Ok(mut desktop) = Desktop::observe(&app, &item, &opts.facts) else {
-                    return;
-                };
                 runtime.block_on(watch(
                     agent,
                     &mut desktop,

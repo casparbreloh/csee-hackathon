@@ -19,7 +19,7 @@ use std::io::{self, ErrorKind};
 pub struct Desktop {
     app: String,
     context: Vec<String>,
-    desktop: Box<dyn PlatformAdapter>,
+    desktop: Box<dyn PlatformAdapter + Send>,
     revision: String,
     bound: BTreeMap<String, Binding>,
     foreground: bool,
@@ -155,9 +155,6 @@ impl Desktop {
     pub fn foreground_pid(&self) -> Option<u32> {
         self.foreground.then_some(self.pid)
     }
-    pub fn foreground(&self) -> bool {
-        self.foreground
-    }
 
     pub fn bounds(&self, label: &str) -> Option<(f32, f32, f32, f32)> {
         let rect = self.bound.get(label)?.bounds?.validate().ok()?;
@@ -169,34 +166,29 @@ impl Desktop {
         ))
     }
 
-    pub fn new(app: &str) -> io::Result<Self> {
-        Self::with_adapter(app, None, Platform::new())
-    }
-
     pub fn observe(app: &str, item: &str, facts: &[String]) -> io::Result<Self> {
-        Self::with_adapter(app, Some((item, facts)), Platform::new())
+        Self::with_adapter(app, item, facts, Platform::new())
     }
 
     pub fn with_adapter(
         app: &str,
-        context: Option<(&str, &[String])>,
-        desktop: impl PlatformAdapter + 'static,
+        item: &str,
+        facts: &[String],
+        desktop: impl PlatformAdapter + Send + 'static,
     ) -> io::Result<Self> {
-        if !valid_name(app) || app.trim().bytes().all(|b| b.is_ascii_digit()) {
+        if !valid_name(app) || app.trim().bytes().all(|b| b.is_ascii_digit()) || facts.is_empty() {
             return Err(ErrorKind::InvalidInput.into());
         }
         let mut labels = Vec::new();
-        if let Some((item, facts)) = context {
-            let mut seen = BTreeSet::new();
-            for label in std::iter::once(item).chain(facts.iter().map(String::as_str)) {
-                let key = key(label);
-                if !valid_name(label) || key.is_empty() || !seen.insert(key) {
-                    return Err(ErrorKind::InvalidInput.into());
-                }
-                labels.push(label.to_owned());
+        let mut seen = BTreeSet::new();
+        for label in std::iter::once(item).chain(facts.iter().map(String::as_str)) {
+            let key = key(label);
+            if !valid_name(label) || key.is_empty() || !seen.insert(key) {
+                return Err(ErrorKind::InvalidInput.into());
             }
-            labels[1..].sort();
+            labels.push(label.to_owned());
         }
+        labels[1..].sort();
         Ok(Self {
             app: app.into(),
             desktop: Box::new(desktop),
@@ -261,11 +253,9 @@ impl Surface for Desktop {
     }
 
     fn demonstrated(&self, field: &str) -> bool {
-        !self.context.is_empty()
-            && self
-                .bound
-                .get(field)
-                .is_some_and(|b| matches!(b.edit, Edit::Manual(_)))
+        self.bound
+            .get(field)
+            .is_some_and(|b| matches!(b.edit, Edit::Manual(_)))
     }
 
     fn read(&mut self) -> io::Result<Observation> {
@@ -354,9 +344,6 @@ impl Surface for Desktop {
         }
         if self.revision != revision {
             previous.clear();
-        }
-        if item.is_empty() {
-            item.clone_from(&revision);
         }
         let mut fields = BTreeMap::new();
         let mut bound = BTreeMap::new();

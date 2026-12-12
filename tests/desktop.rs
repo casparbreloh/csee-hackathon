@@ -1,10 +1,12 @@
 use carry::adapters::Desktop;
 
 #[test]
-fn native_requires_an_explicit_app_name() {
+fn desktop_needs_a_named_app_item_and_context_before_observing() {
     for invalid in ["", "   ", "\nNotes", "Desk\0App", "Notes\rOther", "1234"] {
         assert!(Desktop::observe(invalid, "Ticket", &["Kind".into()]).is_err());
     }
+    assert!(Desktop::observe("Ledger", "", &["Kind".into()]).is_err());
+    assert!(Desktop::observe("Ledger", "Ticket", &[]).is_err());
 }
 
 use agent_desktop_core::{
@@ -85,7 +87,7 @@ impl Desk {
     }
 
     fn observe(&self) -> Desktop {
-        Desktop::with_adapter("Ledger", Some(("Ticket", &["Kind".into()])), self.clone()).unwrap()
+        Desktop::with_adapter("Ledger", "Ticket", &["Kind".into()], self.clone()).unwrap()
     }
 }
 
@@ -264,10 +266,6 @@ fn the_observer_reads_only_the_requested_context_and_empty_unique_editable_field
         .into()
     );
     assert_eq!(before, native.read().unwrap());
-    let mut direct = Desktop::with_adapter("Ledger", None, desk).unwrap();
-    let manual = direct.read().unwrap();
-    assert_eq!(manual.fields, before.fields);
-    assert!(manual.facts.is_empty());
 }
 
 #[tokio::test]
@@ -493,8 +491,7 @@ fn a_synthetic_body_name_cannot_authorize_reading_a_context_value() {
         f.fields.pop();
         f.fields[0].name = Absent;
     }
-    let mut native =
-        Desktop::with_adapter("Ledger", Some(("Body", &["Kind".into()])), desk).unwrap();
+    let mut native = Desktop::with_adapter("Ledger", "Body", &["Kind".into()], desk).unwrap();
     assert!(native.read().is_err());
 }
 
