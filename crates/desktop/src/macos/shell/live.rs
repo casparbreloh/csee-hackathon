@@ -497,10 +497,10 @@ impl Live {
         wake::mark("decide · in the background");
         self.answers.ask(
             move || {
-                let decided = runtime.block_on(tokio::time::timeout(
-                    ANSWER,
-                    decide(ready, model.as_ref(), inputs.as_ref()),
-                ));
+                let decided = runtime.block_on(async {
+                    tokio::time::timeout(ANSWER, decide(ready, model.as_ref(), inputs.as_ref()))
+                        .await
+                });
                 wake::took("decide", began.elapsed());
                 decided.map_err(|_| format!("timed out after {} s", ANSWER.as_secs()))
             },
