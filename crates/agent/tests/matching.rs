@@ -129,7 +129,7 @@ async fn malformed_and_incomplete_selections_are_errors() {
     incomplete["status"] = json!("incomplete");
     incomplete["incomplete_details"] = json!({"reason":"max_output_tokens"});
     for reply in [
-        support::completion(json!({"selection":1,"action":"move"})),
+        support::completion(json!({"selection":1,"Private field":"move"})),
         support::completion(json!({"selection":"1"})),
         support::completion(json!([1])),
         incomplete,
@@ -144,6 +144,7 @@ async fn malformed_and_incomplete_selections_are_errors() {
             assert!(matches!(error, DecisionError::Incomplete));
         } else {
             assert!(matches!(error, DecisionError::Json(_)));
+            assert!(!format!("{error} {error:?}").contains("Private"));
         }
         assert_eq!(http.requests().len(), 1);
     }

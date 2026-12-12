@@ -57,6 +57,10 @@ async fn unsupported_and_missing_examples_cannot_authorize_an_offer() {
 #[tokio::test]
 async fn malformed_and_incomplete_model_answers_are_errors() {
     for invalid in [
+        json!(["wait"]),
+        json!(["ask", "Category?", ["New", "Renewal"]]),
+        json!(["offer", "P-103"]),
+        json!({"kind":"wait","Private field":"P-103"}),
         json!({"kind":"ask","options":["Yes", "No"]}),
         json!({"kind":"offer"}),
         json!({"kind":"offer","source_id":-1}),
@@ -64,10 +68,9 @@ async fn malformed_and_incomplete_model_answers_are_errors() {
     ] {
         let http = RecordingHttpClient::new(response(invalid).to_string());
         let client = OpenAIConfig::new("test").connect(http);
-        assert!(matches!(
-            decide(&client, "test", &context()).await,
-            Err(DecisionError::Json(_))
-        ));
+        let error = decide(&client, "test", &context()).await.unwrap_err();
+        assert!(matches!(error, DecisionError::Json(_)));
+        assert!(!format!("{error} {error:?}").contains("Private"));
     }
     let mut reply = response(json!({"kind":"offer","source_id":"P-103"}));
     reply["status"] = json!("incomplete");
@@ -77,6 +80,77 @@ async fn malformed_and_incomplete_model_answers_are_errors() {
         decide(&client, "test", &context()).await,
         Err(DecisionError::Incomplete)
     ));
+}
+
+#[tokio::test]
+async fn only_a_completed_assistant_answer_can_offer_a_route() {
+    let mut offer = response(json!({"kind":"offer","source_id":"P-103"}));
+    offer["error"] = json!(null);
+    offer["incomplete_details"] = json!(null);
+    offer["output"][0]["phase"] = json!("final_answer");
+    let message = &offer["output"][0];
+    let text = &message["content"][0]["text"];
+    for (field, invalid) in [
+        ("/status", json!(0)),
+        ("/status", json!(null)),
+        ("/error", json!({"message":"failed"})),
+        ("/incomplete_details", json!({"reason":"max_output_tokens"})),
+        ("/output/0/status", json!("incomplete")),
+        ("/output/0/role", json!("user")),
+        ("/output/0/phase", json!("commentary")),
+        (
+            "/output",
+            json!([{"type":"reasoning","status":"incomplete","summary":[]},message]),
+        ),
+        (
+            "/output",
+            json!([{"type":"reasoning","status":"in_progress","summary":[]},message]),
+        ),
+        (
+            "/output/0/content",
+            json!([{"type":"refusal","refusal":text}]),
+        ),
+        (
+            "/output/0/content",
+            json!([{"type":"output_text","text":text},{"type":"refusal","refusal":""}]),
+        ),
+        (
+            "/output",
+            json!([{"type":"message","role":"assistant","status":"completed","content":[]},message]),
+        ),
+    ] {
+        let mut reply = offer.clone();
+        *reply.pointer_mut(field).unwrap() = invalid;
+        let http = RecordingHttpClient::new(reply.to_string());
+        let client = OpenAIConfig::new("test").connect(http.clone());
+        assert!(
+            matches!(
+                decide(&client, "test", &context()).await,
+                Err(DecisionError::Incomplete)
+            ),
+            "{field}"
+        );
+        assert_eq!(http.requests().len(), 1);
+    }
+    let mut reply = offer;
+    reply["output"][0]["content"] = json!([
+        {"type":"output_text","text":r#"{"decision":"#},
+        {"type":"output_text","text":r#"{"kind":"offer","source_id":"P-103"}}"#}
+    ]);
+    reply["output"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"type":"reasoning","summary":[]}));
+    for status in [None, Some(json!(null)), Some(json!("completed"))] {
+        if let Some(value) = status {
+            reply["output"][0]["status"] = value;
+        }
+        let client = OpenAIConfig::new("test").connect(RecordingHttpClient::new(reply.to_string()));
+        assert!(matches!(
+            decide(&client, "test", &context()).await,
+            Ok(Decision::Offer(_))
+        ));
+    }
 }
 
 #[tokio::test]
