@@ -1,12 +1,11 @@
-use std::{env, process::Command};
+#[path = "support/command.rs"]
+mod command;
+
+use command::isolated_command;
+use std::process::Command;
 
 fn isolated_carry() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_carry"));
-    command.env_clear();
-    if let Some(profile_file) = env::var_os("LLVM_PROFILE_FILE") {
-        command.env("LLVM_PROFILE_FILE", profile_file);
-    }
-    command
+    isolated_command(env!("CARGO_BIN_EXE_carry"))
 }
 
 #[test]
