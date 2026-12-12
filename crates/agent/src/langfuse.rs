@@ -148,6 +148,7 @@ fn score_batch(trace: &Trace, additional: &[(&str, f64)], environment: &str) -> 
         Feedback::None | Feedback::Closed(OfferExit::TimedOut) => (),
         Feedback::Closed(OfferExit::Dismissed) => scores.push(("accepted", 0.)),
         Feedback::Closed(OfferExit::ContextChanged) => accepted(Some(Outcome::ContextChanged)),
+        Feedback::Closed(OfferExit::RefreshError) => accepted(None),
         Feedback::Executed(execution) => accepted(execution.outcome),
     }
     scores
@@ -245,6 +246,10 @@ fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
         Feedback::Closed(OfferExit::TimedOut) => output["timed_out"] = json!(true),
         Feedback::Closed(OfferExit::ContextChanged) => {
             output["outcome"] = json!(Outcome::ContextChanged)
+        }
+        Feedback::Closed(OfferExit::RefreshError) => {
+            output["outcome"] = json!("refresh_error");
+            error = true;
         }
         Feedback::Executed(execution) => {
             end = execution.start + execution.duration;

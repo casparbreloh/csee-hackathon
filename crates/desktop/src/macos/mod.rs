@@ -260,13 +260,20 @@ fn present<E: Eq, D: Demo<E>>(
     } else {
         suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?
     };
+    let cancel = |message: &str| suggestion::show(anchor, &Card::receipt(message, false), 2.5, mtm);
     let exit = match pick {
-        Pick::Primary if refresh()?.is_some() => None,
-        Pick::Primary => {
-            let cancelled = Card::receipt("Something changed. Nothing was done.", false);
-            suggestion::show(anchor, &cancelled, 2.5, mtm);
-            Some(OfferExit::ContextChanged)
-        }
+        Pick::Primary => match refresh() {
+            Ok(Some(_)) => None,
+            Ok(None) => {
+                cancel("Something changed. Nothing was done.");
+                Some(OfferExit::ContextChanged)
+            }
+            Err(error) => {
+                cancel("Couldn’t recheck the offer. Nothing was done.");
+                trace.end_offer(OfferExit::RefreshError);
+                return Err(error);
+            }
+        },
         Pick::Dismissed => Some(OfferExit::Dismissed),
         Pick::TimedOut => Some(OfferExit::TimedOut),
         Pick::Interrupted | Pick::Alternative => return Ok(()),
