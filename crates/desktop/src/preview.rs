@@ -1,7 +1,7 @@
 use carry_agent::{
     Adapter, Cell, Change, Executed, Matcher, OfferExit, Plan, Routine, RoutineOffer, Target, Trace,
 };
-use std::ops::Range;
+use std::{collections::VecDeque, io, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const LINE_CHARS: usize = 64;
@@ -180,6 +180,96 @@ fn layout(
         }
     }
     Some(rows)
+}
+
+pub struct Targets<A>(VecDeque<(Change, A)>);
+
+impl<A> Targets<A> {
+    pub fn bind<E>(
+        changes: &[Change],
+        mut build: impl FnMut(&Change) -> Result<A, E>,
+    ) -> Result<Self, E> {
+        let mut targets = VecDeque::with_capacity(changes.len());
+        for change in changes {
+            targets.push_back((change.clone(), build(change)?));
+        }
+        Ok(Self(targets))
+    }
+
+    pub fn locate<P, E>(
+        &mut self,
+        locate: impl FnOnce(&mut A, &Change) -> Result<Vec<Option<P>>, E>,
+    ) -> Option<Vec<Option<P>>> {
+        let (change, target) = self.0.front_mut()?;
+        match locate(target, change) {
+            Ok(areas) => Some(areas),
+            Err(_) if matches!(change.target, Target::File { .. }) => None,
+            Err(_) => Some(Vec::new()),
+        }
+    }
+
+    pub fn take(&mut self, change: &Change) -> io::Result<A> {
+        if let Some((expected, target)) = self.0.pop_front()
+            && &expected == change
+        {
+            return Ok(target);
+        }
+        self.0.clear();
+        Err(io::Error::other("No matching target was presented"))
+    }
+}
+
+pub struct Placement<A, P> {
+    pub app: String,
+    pub targets: Targets<A>,
+    pub areas: Vec<Vec<Option<P>>>,
+}
+
+impl<A, P: From<crate::marker::Rect>> Placement<A, P> {
+    pub fn live<E>(
+        changes: &[Change],
+        explicit: bool,
+        bundle: impl FnOnce(&str) -> Option<String>,
+        build: impl FnMut(&Change) -> Result<A, E>,
+        locate: impl FnOnce(&mut A, &Change) -> Result<Vec<Option<P>>, E>,
+        locator: &mut crate::locate::Locator,
+        board: &mut impl crate::locate::Board,
+    ) -> Option<Self> {
+        let first = changes.first()?;
+        let app = bundle(&first.app)?;
+        let mut targets = Targets::bind(changes, build).ok()?;
+        let areas = if matches!(first.target, Target::Cells { .. }) {
+            let rows = if explicit
+                && changes.iter().all(|change| {
+                    matches!(change.target, Target::Cells { .. })
+                        && change.app.eq_ignore_ascii_case(&first.app)
+                }) {
+                changes
+            } else {
+                &changes[..1]
+            };
+            locator
+                .locate_all(board, rows)
+                .into_iter()
+                .map(|placed| {
+                    Some(
+                        placed
+                            .ok()?
+                            .into_iter()
+                            .map(|rect| rect.map(P::from))
+                            .collect(),
+                    )
+                })
+                .collect::<Option<_>>()?
+        } else {
+            vec![targets.locate(locate)?]
+        };
+        Some(Self {
+            app,
+            targets,
+            areas,
+        })
+    }
 }
 
 pub struct Suggestion {
