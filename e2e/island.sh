@@ -260,6 +260,7 @@ empty 8 && empty 9
 check "read back: Esc after the answer wrote nothing" $? "$(queue 8); $(queue 9)"
 
 # (d) listening by speech, unclear and Esc write nothing
+WRITES=$(writes)
 select_range D10:D11
 printf '%s' "set these to Purchasing" > "$SPEECH"
 mark

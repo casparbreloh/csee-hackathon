@@ -175,13 +175,30 @@ end cellText
 """
 
 let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
+let gridRoles: Set<String> = ["AXCell", "AXRow", "AXColumn", "AXTable", "AXGrid"]
 let maxFieldBytes = 256 * 1024
 
 final class Collector {
+    struct Watch {
+        let element: AXUIElement
+        let role: String
+        let label: String?
+        let observer: AXObserver?
+    }
+
+    enum Update {
+        case activate(NSRunningApplication)
+        case focus(windowChanged: Bool)
+        case value(AXUIElement)
+        case finder
+    }
+
     var workspaceToken: NSObjectProtocol?
     var observer: AXObserver?
     var application: AXUIElement?
-    var focusedElement: AXUIElement?
+    var watch: Watch?
+    var collecting = false
+    var pending: Update?
     var currentApp: NSRunningApplication?
     var trusted = false
     let purchaseSelections = CommandLine.arguments.contains("--purchase-selections")
@@ -193,7 +210,6 @@ final class Collector {
     var lastSelection = CapturedSelection.unknown
     let changes: ChangeOptions?
     var generalCapture: Bool { !scopedCapture && changes == nil }
-    var field: AXUIElement?
     var tableKey: String?
     var scripts: [String: NSAppleScript] = [:]
     var reportedScriptErrors: Set<Int> = []
@@ -244,9 +260,9 @@ final class Collector {
             object: nil, queue: .main
         ) { [weak self] notification in
             guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            self?.activate(app)
+            self?.collect(.activate(app))
         }
-        if let app = NSWorkspace.shared.frontmostApplication { activate(app) }
+        if let app = NSWorkspace.shared.frontmostApplication { collect(.activate(app)) }
         if let changes = changes {
             if let root = changes.fileRoot { watchFiles(root) }
             _ = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
@@ -266,8 +282,7 @@ final class Collector {
         }
         observer = nil
         application = nil
-        focusedElement = nil
-        field = nil
+        stopWatching()
     }
 
     func watchesFields(_ app: NSRunningApplication) -> Bool {
@@ -275,23 +290,74 @@ final class Collector {
         return !changes.denies(app) && !changes.isNumbers(app)
     }
 
-    func notified(_ element: AXUIElement, _ name: String) {
-        if changes != nil, name == kAXValueChangedNotification as String {
-            if let current = field, CFEqual(current, element) { fieldValueChanged() }
+    func notified(_ source: AXObserver, _ element: AXUIElement, _ name: String) {
+        if name == kAXValueChangedNotification as String {
+            guard let watch = watch, watch.observer === source, CFEqual(watch.element, element) else { return }
+            collect(.value(element))
+        } else if observer === source {
+            if changes != nil, name == kAXSelectedRowsChangedNotification as String
+                || name == kAXSelectedChildrenChangedNotification as String {
+                collect(.finder)
+            } else {
+                collect(.focus(windowChanged: name == kAXFocusedWindowChangedNotification as String))
+            }
+        }
+    }
+
+    // AX and Apple Events can run a nested event loop. Finish the current read before
+    // following new focus. A value notification raised by the read itself needs no second read.
+    func collect(_ update: Update) {
+        if collecting {
+            switch update {
+            case .activate: pending = update
+            case .focus: if pending == nil { pending = update }
+            case .value, .finder: break
+            }
             return
         }
-        if changes != nil, name == kAXSelectedRowsChangedNotification as String
-            || name == kAXSelectedChildrenChangedNotification as String {
-            refreshFinder()
-            return
+        collecting = true
+        var next: Update? = update
+        while let event = next {
+            pending = nil
+            switch event {
+            case .activate(let app): activate(app)
+            case .focus(let windowChanged): refresh(windowChanged: windowChanged)
+            case .value(let element): refresh(valueFrom: element)
+            case .finder: refreshFinder()
+            }
+            next = pending
         }
-        refresh()
+        collecting = false
+    }
+
+    func makeObserver(_ app: NSRunningApplication) -> (AXError, AXObserver?) {
+        var created: AXObserver?
+        let status = AXObserverCreate(app.processIdentifier, { source, element, notification, context in
+            guard let context = context else { return }
+            Unmanaged<Collector>.fromOpaque(context).takeUnretainedValue().notified(source, element, notification as String)
+        }, &created)
+        return (status, created)
+    }
+
+    func isFrontmost(_ app: NSRunningApplication) -> Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
     }
 
     func activate(_ app: NSRunningApplication) {
+        guard isFrontmost(app) else { return }
+        if AXIsProcessTrusted() != trusted { reportPermission() }
+        if trusted, observer != nil, currentApp?.processIdentifier == app.processIdentifier,
+           currentApp?.bundleIdentifier == app.bundleIdentifier {
+            refresh()
+            return
+        }
         if changes != nil {
-            leaveField()
-            leaveNumbers()
+            if trusted {
+                leaveField()
+                leaveNumbers()
+            } else {
+                tableKey = nil
+            }
         }
         detach()
         currentApp = app
@@ -302,16 +368,11 @@ final class Collector {
             refreshScopedCapture()
         }
         guard generalCapture || watchesFields(app) else { return }
-        if AXIsProcessTrusted() != trusted { reportPermission() }
         guard trusted else { return }
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.5)
         application = element
-        var created: AXObserver?
-        let status = AXObserverCreate(app.processIdentifier, { _, element, notification, context in
-            guard let context = context else { return }
-            Unmanaged<Collector>.fromOpaque(context).takeUnretainedValue().notified(element, notification as String)
-        }, &created)
+        let (status, created) = makeObserver(app)
         guard status == .success, let created = created else {
             unavailable("AXObserverCreate: \(status.rawValue)")
             return
@@ -364,21 +425,54 @@ final class Collector {
         result == .success || result == .noValue || result == .attributeUnsupported
     }
 
-    func refresh() {
-        guard let app = currentApp, let application = application,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return }
+    func stillFocused(_ element: AXUIElement, _ app: NSRunningApplication, verify: Bool = false) -> Bool {
+        guard isFrontmost(app), let application = application else { return false }
+        if case .activate = pending { return false }
+        if verify || pending != nil {
+            guard let live = elementAttribute(application, kAXFocusedUIElementAttribute).1,
+                  CFEqual(live, element), isFrontmost(app) else { return false }
+            if case .focus = pending { pending = nil }
+        }
+        return true
+    }
+
+    func refresh(valueFrom source: AXUIElement? = nil, windowChanged: Bool = false) {
+        guard let app = currentApp, let application = application, isFrontmost(app) else { return }
         guard AXIsProcessTrusted() else {
             reportPermission()
             detach()
             return
         }
+        let (status, element) = elementAttribute(application, kAXFocusedUIElementAttribute)
+        guard readable(status) else {
+            stopWatching()
+            unavailable("AXFocusedUIElement: \(status.rawValue)")
+            return
+        }
+        if let source = source {
+            guard let element = element, CFEqual(source, element), let watch = watch else { return }
+            valueChanged(element, watch, app)
+            return
+        }
+        defer {
+            if changes != nil { refreshFinder() }
+            // Even a role-only read can echo focus on controls we do not watch.
+            if case .focus = pending, let element = element { _ = stillFocused(element, app) }
+        }
+        if let watch = watch, let element = element, CFEqual(watch.element, element),
+           changes != nil || !windowChanged {
+            // A grid can reuse a previously independent editor.
+            if editableRoles.contains(watch.role), !outsideGrid(element) { invalidateWatch() }
+            return
+        }
         if changes != nil {
-            refreshField(application, app)
-            refreshFinder()
+            leaveField()
+            if let element = element { focus(element, application, app) }
             return
         }
         let (windowStatus, window) = elementAttribute(application, kAXFocusedWindowAttribute)
         guard readable(windowStatus) else {
+            stopWatching()
             unavailable("AXFocusedWindow: \(windowStatus.rawValue)")
             return
         }
@@ -386,69 +480,72 @@ final class Collector {
             "app": identity(app),
             "title": window.flatMap { stringAttribute($0, kAXTitleAttribute) } as Any? ?? NSNull()
         ])
-        let (focusStatus, element) = elementAttribute(application, kAXFocusedUIElementAttribute)
-        guard readable(focusStatus) else {
-            unavailable("AXFocusedUIElement: \(focusStatus.rawValue)")
-            return
-        }
-        if let old = focusedElement, let observer = observer {
-            AXObserverRemoveNotification(observer, old, kAXValueChangedNotification as CFString)
-        }
-        focusedElement = element
-        guard let element = element else {
+        stopWatching()
+        if let element = element {
+            focus(element, application, app)
+        } else {
             emit("element_focused", ["app": identity(app), "element": NSNull()])
-            return
         }
-        if let observer = observer {
-            // Some controls do not support value-change notifications; focus capture still works.
-            _ = AXObserverAddNotification(observer, element, kAXValueChangedNotification as CFString,
-                                          Unmanaged.passUnretained(self).toOpaque())
-        }
-        let role = stringAttribute(element, kAXRoleAttribute)
-        let subrole = stringAttribute(element, kAXSubroleAttribute)
-        let label = stringAttribute(element, kAXTitleAttribute)
-            ?? stringAttribute(element, kAXDescriptionAttribute)
-        // Never request AXValue from a secure text field. Ordinary editable values are retained.
-        let value = subrole == kAXSecureTextFieldSubrole ? nil : stringAttribute(element, kAXValueAttribute)
-        emit("element_focused", ["app": identity(app), "element": [
-            "role": role as Any? ?? NSNull(),
-            "label": label as Any? ?? NSNull(),
-            "value": value as Any? ?? NSNull()
-        ]])
     }
 
-    func fieldValue(_ element: AXUIElement) -> String? {
-        // Never request AXValue from a secure text field.
-        guard stringAttribute(element, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
-              stringAttribute(element, kAXRoleAttribute) != kAXSecureTextFieldSubrole,
-              let value = stringAttribute(element, kAXValueAttribute),
-              value.utf8.count <= maxFieldBytes else { return nil }
-        return value
+    // In-cell editors can appear as ordinary text fields inside one or more groups.
+    // Inspect only the bounded parent chain on focus, never the grid's children or values.
+    func outsideGrid(_ element: AXUIElement) -> Bool {
+        var node = element
+        for _ in 0..<8 {
+            let (status, parent) = elementAttribute(node, kAXParentAttribute)
+            guard let parent = parent else { return status == .noValue || status == .attributeUnsupported }
+            guard let role = stringAttribute(parent, kAXRoleAttribute), !gridRoles.contains(role) else { return false }
+            if role == "AXWindow" || role == "AXApplication" || role == "AXWebArea" { return true }
+            node = parent
+        }
+        return false
+    }
+
+    func safeRole(_ element: AXUIElement, _ role: String) -> (safe: Bool, subrole: String?) {
+        guard role != kAXSecureTextFieldSubrole, !gridRoles.contains(role) else { return (false, nil) }
+        let (status, raw) = attribute(element, kAXSubroleAttribute)
+        let subrole = raw as? String
+        return (readable(status) && (raw == nil || subrole != nil) &&
+                subrole != kAXSecureTextFieldSubrole && !gridRoles.contains(subrole ?? ""), subrole)
     }
 
     func fieldLabel(_ element: AXUIElement) -> String? {
         for name in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute] {
             if let text = stringAttribute(element, name), !text.isEmpty { return text }
         }
-        if let title = elementAttribute(element, kAXTitleUIElementAttribute).1 {
+        if let title = elementAttribute(element, kAXTitleUIElementAttribute).1,
+           stringAttribute(title, kAXRoleAttribute) == kAXStaticTextRole,
+           safeRole(title, kAXStaticTextRole).safe {
             return stringAttribute(title, kAXValueAttribute) ?? stringAttribute(title, kAXTitleAttribute)
         }
         return nil
     }
 
-    func refreshField(_ application: AXUIElement, _ app: NSRunningApplication) {
-        let element = elementAttribute(application, kAXFocusedUIElementAttribute).1
-        if let current = field, let element = element, CFEqual(current, element) { return }
-        leaveField()
-        guard let element = element, let role = stringAttribute(element, kAXRoleAttribute),
-              editableRoles.contains(role) else { return }
-        let subrole = stringAttribute(element, kAXSubroleAttribute)
-        guard subrole != kAXSecureTextFieldSubrole, let value = fieldValue(element) else { return }
-        field = element
-        if let observer = observer {
-            _ = AXObserverAddNotification(observer, element, kAXValueChangedNotification as CFString,
-                                          Unmanaged.passUnretained(self).toOpaque())
+    func focus(_ element: AXUIElement, _ application: AXUIElement, _ app: NSRunningApplication) {
+        let role = stringAttribute(element, kAXRoleAttribute)
+        guard let role = role, generalCapture || editableRoles.contains(role) else {
+            if generalCapture { emitElement(app, role, nil, nil) }
+            return
         }
+        let (safe, subrole) = safeRole(element, role)
+        guard safe, !editableRoles.contains(role) || outsideGrid(element) else {
+            if generalCapture { emitElement(app, role, nil, nil) }
+            return
+        }
+        let label = generalCapture
+            ? stringAttribute(element, kAXTitleAttribute) ?? stringAttribute(element, kAXDescriptionAttribute)
+            : fieldLabel(element)
+        guard stillFocused(element, app, verify: true) else { return }
+        let value = stringAttribute(element, kAXValueAttribute)
+        guard stillFocused(element, app) else { return }
+        if generalCapture {
+            watchValue(element, role, label, app)
+            emitElement(app, role, label, value)
+            return
+        }
+        guard let value = value, value.utf8.count <= maxFieldBytes else { return }
+        watchValue(element, role, label, app)
         let window = elementAttribute(element, kAXWindowAttribute).1
             ?? elementAttribute(application, kAXFocusedWindowAttribute).1
         emit("field_focused", [
@@ -457,25 +554,72 @@ final class Collector {
             "field": [
                 "role": role,
                 "subrole": subrole as Any? ?? NSNull(),
-                "label": fieldLabel(element) as Any? ?? NSNull(),
+                "label": label as Any? ?? NSNull(),
                 "value": value
             ]
         ])
     }
 
-    func fieldValueChanged() {
-        guard let element = field, let app = currentApp else { return }
-        emit("field_value", ["app": identity(app), "value": fieldValue(element) as Any? ?? NSNull()])
+    func emitElement(_ app: NSRunningApplication, _ role: String?, _ label: String?, _ value: String?) {
+        emit("element_focused", ["app": identity(app), "element": [
+            "role": role as Any? ?? NSNull(),
+            "label": label as Any? ?? NSNull(),
+            "value": value as Any? ?? NSNull()
+        ]])
+    }
+
+    // A separate run loop source lets us retire the subscription locally, without
+    // messaging the previous control once it has lost focus.
+    func watchValue(_ element: AXUIElement, _ role: String, _ label: String?, _ app: NSRunningApplication) {
+        let (_, source) = makeObserver(app)
+        if let source = source,
+           AXObserverAddNotification(source, element, kAXValueChangedNotification as CFString,
+                                     Unmanaged.passUnretained(self).toOpaque()) == .success {
+            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(source), .commonModes)
+            watch = Watch(element: element, role: role, label: label, observer: source)
+        } else {
+            watch = Watch(element: element, role: role, label: label, observer: nil)
+        }
+    }
+
+    func stopWatching() {
+        if let source = watch?.observer {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(source), .commonModes)
+        }
+        watch = nil
+    }
+
+    func invalidateWatch() {
+        // A null FieldValue would still commit a previous, possibly partial edit.
+        stopWatching()
+        unavailable("Focused value unavailable")
+    }
+
+    func valueChanged(_ element: AXUIElement, _ watch: Watch, _ app: NSRunningApplication) {
+        guard stringAttribute(element, kAXRoleAttribute) == watch.role,
+              safeRole(element, watch.role).safe, stillFocused(element, app) else {
+            invalidateWatch()
+            return
+        }
+        let value = stringAttribute(element, kAXValueAttribute)
+        guard stillFocused(element, app) else {
+            invalidateWatch()
+            return
+        }
+        if generalCapture {
+            emitElement(app, watch.role, watch.label, value)
+        } else if let value = value, value.utf8.count <= maxFieldBytes {
+            emit("field_value", ["app": identity(app), "value": value])
+        } else {
+            invalidateWatch()
+        }
     }
 
     func leaveField() {
-        guard let element = field else { return }
-        field = nil
-        if let observer = observer {
-            AXObserverRemoveNotification(observer, element, kAXValueChangedNotification as CFString)
-        }
-        guard let app = currentApp else { return }
-        emit("field_left", ["app": identity(app), "value": fieldValue(element) as Any? ?? NSNull()])
+        guard watch != nil, let app = currentApp else { return }
+        stopWatching()
+        // Changes already holds the last observed value. Never ask a departed control for a final value.
+        emit("field_left", ["app": identity(app), "value": NSNull()])
     }
 
     func runNumbers(_ template: String, _ bundleId: String) -> String? {

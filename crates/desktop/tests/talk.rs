@@ -1,4 +1,10 @@
-use carry_desktop::talk::{HOLD_MS, Key, Press, Speech, TalkKey, Transcript, listen, selection};
+use carry_desktop::talk::{
+    HOLD_MS, Key, Press, Shortcut, Speech, TalkKey, Transcript, listen, listen_shortcut, selection,
+};
+use std::{
+    task::Poll,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn a_quick_tab_accepts_and_a_held_tab_talks() {
@@ -130,4 +136,94 @@ fn speech_is_heard_only_while_the_key_is_held() {
     assert_eq!(listen(&mut speech, || false), Ok(Transcript::Silence));
     assert_eq!(speech.started, 3);
     assert_eq!(speech.cancelled, 0);
+}
+
+#[test]
+fn only_an_isolated_release_can_open_chat() {
+    let now = Instant::now();
+    let mut shortcut = Shortcut::default();
+    assert!(!shortcut.down(now, false), "another key or button is held");
+    shortcut.up(now);
+    assert_eq!(shortcut.poll(now), Poll::Ready(None));
+
+    assert!(shortcut.down(now, true));
+    shortcut.interrupt();
+    let later = now + Duration::from_secs(1);
+    assert_eq!(shortcut.poll(later), Poll::Ready(None));
+    assert!(
+        !shortcut.down(later, true),
+        "a repeat cannot rearm the chord"
+    );
+    shortcut.up(later);
+    assert_eq!(shortcut.poll(later), Poll::Ready(None));
+
+    assert!(shortcut.down(later, true));
+    let release = later + Duration::from_millis(HOLD_MS - 1);
+    assert_eq!(shortcut.poll(release), Poll::Pending);
+    shortcut.up(release);
+    assert_eq!(shortcut.poll(release), Poll::Ready(Some(Key::Tap)));
+    assert_eq!(shortcut.poll(release), Poll::Ready(None));
+}
+
+#[test]
+fn typing_before_the_shell_handles_a_tap_supersedes_it() {
+    let now = Instant::now();
+    let mut shortcut = Shortcut::default();
+    shortcut.down(now, true);
+    shortcut.up(now);
+    shortcut.interrupt();
+    assert_eq!(shortcut.poll(now), Poll::Ready(None));
+}
+
+#[test]
+fn a_chord_during_dictation_cancels_without_transcribing() {
+    let mut speech = Recorded {
+        heard: vec![Some("a deliberate request".into())],
+        started: 0,
+        cancelled: 0,
+    };
+    let now = Instant::now();
+    let held = now + Duration::from_millis(HOLD_MS);
+    let mut shortcut = Shortcut::default();
+    shortcut.down(now, true);
+    assert_eq!(shortcut.poll(held), Poll::Ready(Some(Key::Hold)));
+    assert_eq!(shortcut.poll(held), Poll::Ready(None));
+    let cancelled = listen_shortcut(&mut speech, || {
+        shortcut.interrupt();
+        shortcut.up(held);
+        shortcut
+    });
+    assert_eq!(cancelled, Ok(None));
+    assert_eq!(speech.cancelled, 1);
+    assert_eq!(speech.heard.len(), 1);
+    assert_eq!(shortcut.poll(held), Poll::Ready(None));
+
+    assert!(shortcut.down(held, true));
+    let release = held + Duration::from_secs(1);
+    assert_eq!(shortcut.poll(release), Poll::Ready(Some(Key::Hold)));
+    let heard = listen_shortcut(&mut speech, || {
+        shortcut.up(release);
+        shortcut
+    });
+    assert_eq!(
+        heard,
+        Ok(Some(Transcript::Heard("a deliberate request".into())))
+    );
+    assert_eq!(speech.started, 2);
+    assert_eq!(speech.cancelled, 1);
+}
+
+#[test]
+fn delayed_processing_cannot_turn_a_hold_or_two_taps_into_a_single_tap() {
+    let now = Instant::now();
+    let mut shortcut = Shortcut::default();
+    let late = now + Duration::from_millis(HOLD_MS);
+    shortcut.down(now, true);
+    shortcut.up(late);
+    assert_eq!(shortcut.poll(late), Poll::Ready(None));
+    for _ in 0..2 {
+        shortcut.down(late, true);
+        shortcut.up(late);
+    }
+    assert_eq!(shortcut.poll(late), Poll::Ready(None));
 }

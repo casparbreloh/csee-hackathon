@@ -423,6 +423,12 @@ fn remembered(text: &str) -> Option<Said> {
     Some(spoken(&value).map_or(Said::Unclear, |value| Said::Never { value }))
 }
 
+impl Said {
+    pub fn refers_to_focus(&self) -> bool {
+        matches!(self, Self::Set { target, .. } if target.as_deref().is_none_or(deictic))
+    }
+}
+
 fn deictic(target: &str) -> bool {
     let target = folded(target);
     let target = target.strip_prefix("the ").unwrap_or(&target);

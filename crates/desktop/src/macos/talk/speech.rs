@@ -3,7 +3,7 @@ use super::{
     focus,
 };
 use block2::RcBlock;
-use carry_desktop::talk::Speech;
+use carry_desktop::talk::{Speech, form::FocusedField};
 use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
 use objc2_avf_audio::{
     AVAudioApplication, AVAudioApplicationRecordPermission, AVAudioRecorder, AVFormatIDKey,
@@ -81,21 +81,28 @@ pub(in crate::macos) fn hear(file: &Path) -> Result<()> {
 
 pub(in crate::macos) enum Engine {
     Apple(Apple),
-    Transcript(PathBuf),
+    Transcript(PathBuf, Option<FocusedField>),
 }
 
 impl Engine {
     pub(in crate::macos) fn new() -> Self {
         match env::var_os("CARRY_SPEECH_TRANSCRIPT") {
-            Some(path) => Self::Transcript(PathBuf::from(path)),
+            Some(path) => Self::Transcript(PathBuf::from(path), None),
             None => Self::Apple(Apple::new()),
+        }
+    }
+
+    pub(in crate::macos) fn take_field(&mut self) -> Option<FocusedField> {
+        match self {
+            Self::Apple(apple) => apple.field.take(),
+            Self::Transcript(_, field) => field.take(),
         }
     }
 
     pub(in crate::macos) fn name(&self) -> String {
         match self {
             Self::Apple(apple) => apple.engine(),
-            Self::Transcript(_) => "transcript file, no recognizer".into(),
+            Self::Transcript(..) => "transcript file, no recognizer".into(),
         }
     }
 }
@@ -106,14 +113,17 @@ impl Speech for Engine {
     fn start(&mut self) -> Result<()> {
         match self {
             Self::Apple(apple) => apple.start(),
-            Self::Transcript(_) => Ok(()),
+            Self::Transcript(_, field) => {
+                *field = focus::transcript_field();
+                Ok(())
+            }
         }
     }
 
     fn finish(&mut self) -> Result<Option<String>> {
         match self {
             Self::Apple(apple) => apple.finish(),
-            Self::Transcript(path) => Ok(Some(std::fs::read_to_string(path)?)),
+            Self::Transcript(path, _) => Ok(Some(std::fs::read_to_string(path)?)),
         }
     }
 
@@ -126,6 +136,7 @@ impl Speech for Engine {
 
 pub(in crate::macos) struct Apple {
     hints: Vec<String>,
+    field: Option<FocusedField>,
     locale: String,
     file: Option<PathBuf>,
     recorder: Option<Retained<AVAudioRecorder>>,
@@ -140,6 +151,7 @@ impl Apple {
             .unwrap_or_else(|| "en-US".into());
         Self {
             hints: Vec::new(),
+            field: None,
             locale,
             file: env::var_os("CARRY_SPEECH_FILE").map(PathBuf::from),
             recorder: None,
@@ -278,7 +290,7 @@ impl Speech for Apple {
         if self.file.is_none() {
             self.record()?;
         }
-        self.hints = focus::hints().unwrap_or_default();
+        (self.hints, self.field) = focus::hints().unwrap_or_default();
         println!("Talk: {} hints", self.hints.len());
         Ok(())
     }
