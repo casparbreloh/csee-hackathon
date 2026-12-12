@@ -252,6 +252,7 @@ pub(crate) async fn decide_inner(
                 return Ok(Decision::Wait);
             }
             Decision::Offer(Offer {
+                feedback: Default::default(),
                 request: selected.clone(),
                 destination: example.result.queue.clone(),
                 reason: format!("{} · {}", example.result.id, example.events[0].activity),

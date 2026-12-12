@@ -2,6 +2,7 @@ use crate::{
     Context, Decision, DecisionError, ExportError, Langfuse, Matcher, OpenAI, Outcome, Preview,
     Request, Routine, decision, execute::Effect, matching,
 };
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
@@ -21,23 +22,7 @@ pub struct Trace {
     pub(crate) demonstrations: usize,
     pub(crate) decision: &'static str,
     pub(crate) details: Details,
-    pub(crate) feedback: Feedback,
-}
-
-pub struct DecisionTrace(Trace);
-
-impl From<Trace> for DecisionTrace {
-    fn from(trace: Trace) -> Self {
-        Self(trace)
-    }
-}
-
-impl std::ops::Deref for DecisionTrace {
-    type Target = Trace;
-
-    fn deref(&self) -> &Trace {
-        &self.0
-    }
+    feedback: Option<Arc<OnceLock<Feedback>>>,
 }
 
 pub(crate) enum Details {
@@ -94,12 +79,17 @@ impl Measurement {
             demonstrations: self.demonstrations,
             decision,
             details,
-            feedback: Feedback::None,
+            feedback: None,
         }
     }
 
-    fn route(self, result: Option<&Decision>, recent: usize, queues: &[impl AsRef<str>]) -> Trace {
-        let (decision, destination_index) = match result {
+    fn route(
+        self,
+        result: Option<&mut Decision>,
+        recent: usize,
+        queues: &[impl AsRef<str>],
+    ) -> Trace {
+        let (decision, destination_index) = match result.as_deref() {
             Some(Decision::Offer(offer)) => (
                 "offer",
                 queues
@@ -110,21 +100,32 @@ impl Measurement {
             Some(Decision::Wait) => ("wait", None),
             None => ("error", None),
         };
-        self.finish(
+        let mut trace = self.finish(
             decision,
             Details::Route {
                 recent,
                 destination_index,
             },
-        )
+        );
+        if let Some(Decision::Offer(offer)) = result {
+            offer.feedback = Arc::downgrade(trace.feedback.get_or_insert_default());
+        }
+        trace
     }
 }
 
 impl Trace {
+    pub(crate) fn feedback(&self) -> &Feedback {
+        self.feedback
+            .as_ref()
+            .and_then(|slot| slot.get())
+            .unwrap_or(&Feedback::None)
+    }
+
     pub async fn decide_routine<'a>(
         matcher: Matcher<'_>,
         routine: &'a Routine,
-    ) -> (Result<Option<Preview<'a>>, DecisionError>, DecisionTrace) {
+    ) -> (Result<Option<Preview<'a>>, DecisionError>, Self) {
         let mut measurement = Measurement::start(routine.example_count());
         let result = routine.decide(matcher, &mut measurement.usage).await;
         let (kind, kinds) = match &result {
@@ -132,10 +133,7 @@ impl Trace {
             Ok(None) => ("wait", Vec::new()),
             Err(_) => ("error", Vec::new()),
         };
-        (
-            result,
-            DecisionTrace(measurement.finish(kind, Details::Routine(kinds))),
-        )
+        (result, measurement.finish(kind, Details::Routine(kinds)))
     }
 
     pub async fn decide(
@@ -144,9 +142,10 @@ impl Trace {
         context: &Context,
     ) -> (Result<Decision, DecisionError>, Self) {
         let mut measurement = Measurement::start(context.demonstrations.len());
-        let result = decision::decide_inner(client, model, context, &mut measurement.usage).await;
+        let mut result =
+            decision::decide_inner(client, model, context, &mut measurement.usage).await;
         let trace = measurement.route(
-            result.as_ref().ok(),
+            result.as_mut().ok(),
             context.recent.len(),
             &context.destinations,
         );
@@ -160,9 +159,9 @@ impl Trace {
         destinations: &[&str],
     ) -> (Decision, Self) {
         let measurement = Measurement::start(history.len());
-        let decision = matching::route_exact(request, value, history, destinations)
+        let mut decision = matching::route_exact(request, value, history, destinations)
             .map_or(Decision::Wait, Decision::Offer);
-        let trace = measurement.route(Some(&decision), 1, destinations);
+        let trace = measurement.route(Some(&mut decision), 1, destinations);
         (decision, trace)
     }
 
@@ -187,9 +186,5 @@ impl Trace {
 
     pub fn model_called(&self) -> bool {
         self.usage.is_some()
-    }
-
-    pub fn end_offer(&mut self, exit: OfferExit) {
-        self.feedback = Feedback::Closed(exit);
     }
 }

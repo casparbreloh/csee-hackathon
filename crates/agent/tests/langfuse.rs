@@ -233,12 +233,12 @@ async fn check_execution<const N: usize>(
     let reply = support::response(json!({"kind":"offer","source_id":"P-103"}));
     let http = RecordingHttpClient::new(reply.to_string());
     let client = OpenAIConfig::new("test").connect(http.clone());
-    let (result, mut trace) = Trace::decide(&client, "test-model", &support::context()).await;
+    let (result, trace) = Trace::decide(&client, "test-model", &support::context()).await;
     let Ok(Decision::Offer(offer)) = result else {
         panic!("expected an offer");
     };
     if let [desk] = &mut desks[..] {
-        let result = trace.accept(offer, desk);
+        let result = offer.accept(desk);
         assert_eq!(
             vec![result.map_or_else(Applied::Failed, Applied::Outcome)],
             expected
@@ -248,7 +248,7 @@ async fn check_execution<const N: usize>(
             .iter_mut()
             .map(|d| d as &mut dyn PurchaseDesk<Error = _>)
             .collect();
-        assert_eq!(trace.accept_each(offer, &mut targets), expected);
+        assert_eq!(offer.accept_each(&mut targets), expected);
     }
 
     assert_eq!(http.requests().len(), 1);
@@ -406,19 +406,26 @@ fn rejects_insecure_or_ambiguous_endpoints() {
     }
 }
 
-async fn local_exit(exit: OfferExit) -> (Value, Value) {
+fn local_offer() -> (carry_agent::Offer, Trace) {
     let request = |id: &str, queue: &str| Request {
         id: id.into(),
         queue: queue.into(),
     };
-    let (decision, mut trace) = Trace::route_exact(
+    let (decision, trace) = Trace::route_exact(
         &request("P-104", "Intake"),
         "Private",
         &[("Private", request("P-103", "Vendor review"))],
         &["Other", "Vendor review"],
     );
-    assert!(matches!(decision, Decision::Offer(_)));
-    trace.end_offer(exit);
+    let Decision::Offer(offer) = decision else {
+        panic!()
+    };
+    (offer, trace)
+}
+
+async fn local_exit(exit: OfferExit) -> (Value, Value) {
+    let (offer, trace) = local_offer();
+    offer.end(exit);
     let (spans, scores) = exported(&trace).await;
     assert_eq!(spans.len(), 1);
     let root = &spans[0];
@@ -660,4 +667,69 @@ async fn generation_counts_only_the_examples_in_the_request() {
             Some(json!({"demonstrations":1}))
         );
     }
+}
+
+#[tokio::test]
+async fn identical_routes_keep_separate_feedback_when_resolved_in_reverse() {
+    let (first, declined) = local_offer();
+    let (second, accepted) = local_offer();
+    let mut desk = Desk {
+        behaviour: Behaviour::Works,
+        moves: 0,
+        reads: 0,
+    };
+    assert_eq!(second.accept(&mut desk), Ok(Outcome::Verified));
+    let (spans, scores) = exported(&declined).await;
+    assert_eq!(spans.len(), 1);
+    assert!(scores.is_null());
+    first.end(OfferExit::Dismissed);
+    let (spans, scores) = exported(&accepted).await;
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[1]["traceId"], accepted.id());
+    assert_accepted(scores.as_array().unwrap(), "verified");
+    let (spans, scores) = exported(&declined).await;
+    assert_eq!(spans.len(), 1);
+    assert_eq!(attribute(&spans[0], "output").unwrap()["dismissed"], true);
+    assert_eq!(scores[0]["traceId"], declined.id());
+    assert_eq!(scores[0]["value"], 0.);
+    assert_eq!((desk.moves, desk.reads), (1, 1));
+}
+
+#[tokio::test]
+async fn export_takes_one_snapshot_for_spans_and_scores() {
+    let (offer, trace) = local_offer();
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(offer)));
+    let (tx, rx) = mpsc::channel();
+    let router = Router::new()
+        .route(
+            "/api/public/otel/v1/traces",
+            post(move |Json(body): Json<Value>| async move {
+                let root = &body["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+                assert!(
+                    attribute(root, "output")
+                        .unwrap()
+                        .get("dismissed")
+                        .is_none()
+                );
+                slot.lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .end(OfferExit::Dismissed);
+                Json(json!({}))
+            }),
+        )
+        .route(
+            "/api/public/scores",
+            post(move || async move { tx.send(()).unwrap() }),
+        );
+    collector(router)
+        .await
+        .export(&trace, None, &[])
+        .await
+        .unwrap();
+    assert!(rx.try_recv().is_err());
+    let (spans, scores) = exported(&trace).await;
+    assert_eq!(attribute(&spans[0], "output").unwrap()["dismissed"], true);
+    assert_eq!(scores[0]["value"], 0.);
 }

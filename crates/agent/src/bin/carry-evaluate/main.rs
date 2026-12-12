@@ -2,8 +2,8 @@ mod cases;
 mod routine;
 
 use carry_agent::{
-    Decision, DecisionError, DecisionTrace, Langfuse, Matcher, OfferExit, Outcome, RoutineCase,
-    RoutineKind, Trace, model_name, openai_client,
+    Decision, DecisionError, Langfuse, Matcher, OfferExit, Outcome, RoutineCase, RoutineKind,
+    Trace, model_name, openai_client,
 };
 use cases::{Action, Case, cases};
 use serde::Serialize;
@@ -25,11 +25,7 @@ impl Assessment {
     }
 }
 
-fn assess(
-    case: &mut Case,
-    decision: Decision,
-    trace: &mut Trace,
-) -> Result<Assessment, &'static str> {
+fn assess(case: &mut Case, decision: Decision) -> Result<Assessment, &'static str> {
     let (action, outcome) = match decision {
         Decision::Wait => (Action::Wait, None),
         Decision::Ask(_) => (Action::Ask, None),
@@ -39,9 +35,9 @@ fn assess(
             }
             let action = Action::Offer(offer.destination().into());
             let outcome = if case.action == action {
-                Some(trace.accept(offer, &mut case.desk)?)
+                Some(offer.accept(&mut case.desk)?)
             } else {
-                trace.end_offer(OfferExit::Dismissed);
+                offer.end(OfferExit::Dismissed);
                 None
             };
             (action, outcome)
@@ -64,7 +60,7 @@ struct Evaluation {
     action: Action,
     outcome: Option<Outcome>,
     kind: Option<RoutineKind>,
-    trace: DecisionTrace,
+    trace: Trace,
     assessment: Result<Assessment, &'static str>,
 }
 
@@ -116,10 +112,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let Some(flag) = args.next() else {
         let client = openai_client()?;
         let runs = cases().into_iter().map(async |mut case| {
-            let (decision, mut trace) = Trace::decide(&client, &model, &case.input).await;
+            let (decision, trace) = Trace::decide(&client, &model, &case.input).await;
             let assessment = match decision {
                 Ok(_) if !trace.model_called() => Err("fixture skipped the model"),
-                Ok(d) => assess(&mut case, d, &mut trace),
+                Ok(d) => assess(&mut case, d),
                 Err(error) => Err(model_error(error)),
             };
             Evaluation {
@@ -127,7 +123,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 action: case.action,
                 outcome: case.outcome,
                 kind: None,
-                trace: trace.into(),
+                trace,
                 assessment,
             }
         });
