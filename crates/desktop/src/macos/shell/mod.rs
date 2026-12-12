@@ -11,6 +11,7 @@ mod wake;
 
 use super::{
     Result, Settled,
+    completion::Driver,
     island::{self, Front, Input, Pressed, Shared, open_pane},
     ui,
 };
@@ -61,6 +62,10 @@ pub(super) trait Watch {
     fn choose(&mut self, _option: &str) {}
 
     fn cancel(&mut self) {}
+
+    fn occupied(&self) -> bool {
+        self.asking()
+    }
 
     fn asking(&self) -> bool {
         false
@@ -117,12 +122,28 @@ pub(super) fn glance() -> Result<()> {
 
 pub(super) async fn scenarios(paths: &[String], mtm: MainThreadMarker) -> Result<()> {
     let front = Front::shared(true, mtm);
-    run(source::open(paths)?, front, mtm).await
+    run(source::open(paths)?, front, None, mtm).await
 }
 
-pub(super) async fn live(config: &str, mtm: MainThreadMarker) -> Result<()> {
+pub(super) async fn live(config: &str, activity: bool, mtm: MainThreadMarker) -> Result<()> {
     let front = Front::shared(true, mtm);
-    run(live::open(config, front.clone())?, front, mtm).await
+    let source = live::open(config, front.clone())?;
+    let mut driver = if activity {
+        match Driver::open("") {
+            Ok(driver) => Some(driver),
+            Err(error) => {
+                eprintln!("Autocomplete unavailable: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let result = run(source, front, driver.as_mut(), mtm).await;
+    if let Some(driver) = driver {
+        driver.stop();
+    }
+    result
 }
 
 fn now_ms() -> u64 {
@@ -188,7 +209,12 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
     }
 }
 
-async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Result<()> {
+async fn run(
+    mut source: impl Watch,
+    front: Shared,
+    mut activity: Option<&mut Driver>,
+    mtm: MainThreadMarker,
+) -> Result<()> {
     wake::start();
     island::watch(island_woke);
     let target = target::Target::new(mtm);
@@ -227,7 +253,8 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             placed = true;
         }
         let mut inputs = Vec::new();
-        let woke = pump(SLICE, mtm, |event| {
+        let slice = if activity.is_some() { 0.045 } else { SLICE };
+        let woke = pump(slice, mtm, |event| {
             let shown = front.borrow();
             if let Some(input) = shown.panel.click(event).or_else(|| shown.panel.key(event)) {
                 inputs.push(input);
@@ -444,6 +471,9 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             shell.background(job);
         }
         if jobs.due() && shell.may_offer(now) {
+            if let Some(driver) = activity.as_deref_mut() {
+                driver.reset();
+            }
             shell.offering(true);
             bar.render(&shell, &hint, source.remembered(), Instant::now(), mtm);
             let offered = jobs.offer(mtm);
@@ -472,19 +502,33 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             }
         }
         let explicit = source.asking() && shell.may_ask();
-        if wakes.due(&shell, now).is_none() && !explicit {
-            continue;
-        }
-        let due = match source.due().await {
-            Ok(due) => {
-                shell.healthy();
-                due
+        let due = if wakes.due(&shell, now).is_some() || explicit {
+            match source.due().await {
+                Ok(due) => {
+                    shell.healthy();
+                    due
+                }
+                Err(error) => {
+                    shell.fail(error.to_string());
+                    None
+                }
             }
-            Err(error) => {
-                shell.fail(error.to_string());
-                continue;
-            }
+        } else {
+            None
         };
+        if let Some(driver) = activity.as_deref_mut() {
+            if due.is_some()
+                || explicit
+                || source.occupied()
+                || window.visible()
+                || !shell.may_complete(now, &front.borrow().island)
+            {
+                driver.reset();
+            } else if let Err(error) = objc2::rc::autoreleasepool(|_| driver.advance("", mtm)) {
+                driver.reset();
+                eprintln!("Autocomplete interrupted: {error}");
+            }
+        }
         let Some(due) = due else {
             continue;
         };

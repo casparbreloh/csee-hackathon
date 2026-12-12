@@ -270,3 +270,62 @@ fn a_paused_or_offering_shell_ignores_wakes_until_it_may_offer() {
     shell.offering(false);
     assert_eq!(wakes.due(&shell, now + 2 * SAFETY), Some(Wake::Trigger));
 }
+
+#[test]
+fn the_live_shell_relinquishes_tab_to_chat_voice_workflows_and_jobs() {
+    use carry_desktop::{island::Island, shell::Background};
+    let now = Instant::now();
+    let mut shell = Shell::new(true);
+    let mut island = Island::new(true);
+    assert!(shell.may_complete(now, &island));
+    island.open();
+    assert!(!shell.may_complete(now, &island));
+    island.escape();
+    island.listen();
+    assert!(!shell.may_complete(now, &island));
+    island.waiting("Continue?");
+    assert!(!shell.may_complete(now, &island));
+    island.escape();
+    shell.offering(true);
+    assert!(!shell.may_complete(now, &island));
+    shell.offering(false);
+    shell.background(Some(Background::Running { step: 1, of: 3 }));
+    assert!(!shell.may_complete(now, &island));
+    shell.background(Some(Background::Ready {
+        changes: 1,
+        title: "Proof".into(),
+    }));
+    assert!(!shell.may_complete(now, &island));
+    shell.background(None);
+    assert!(shell.may_complete(now, &island));
+}
+
+#[test]
+fn paused_unpermitted_or_unhealthy_shells_do_not_request_autocomplete() {
+    let now = Instant::now();
+    let mut shell = Shell::new(false);
+    let island = carry_desktop::island::Island::new(true);
+    assert!(!shell.may_complete(now, &island));
+    shell.permit(true);
+    shell.pause();
+    assert!(!shell.may_complete(now, &island));
+    shell.resume();
+    shell.fail("Disconnected");
+    assert!(!shell.may_complete(now, &island));
+    shell.healthy();
+    assert!(shell.may_complete(now, &island));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_combined_session_is_explicit_in_desktop_help() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_carry-desktop"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("--shell --live <config.json> [--activity]")
+    );
+}

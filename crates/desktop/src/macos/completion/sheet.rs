@@ -12,7 +12,6 @@ use carry_desktop::{
     locate::{Board, Snapshot, sheet_window::SheetWindow},
     marker::Rect,
 };
-use objc2::rc::autoreleasepool;
 use std::{collections::VecDeque, time::Instant};
 use tokio::task::JoinSet;
 
@@ -61,6 +60,7 @@ struct Proposal {
 
 #[derive(Default)]
 pub(super) struct Memory {
+    pause: Pause<[u32; 7]>,
     feedback: Feedback,
     last: Option<Selection>,
     written: VecDeque<(String, Change)>,
@@ -81,39 +81,36 @@ fn input() -> [u32; 7] {
 }
 
 impl Memory {
-    pub(super) fn watch(&mut self, watch: &Watch<'_>) -> Result<()> {
-        let mut pause = Pause::default();
-        while autoreleasepool(|_| ui::frontmost(watch.app)) {
-            autoreleasepool(|_| -> Result<()> {
-                ui::tick(0.04);
-                let keys = input();
-                if !pause.due(Instant::now(), keys) || !ui::frontmost(watch.app) {
-                    return Ok(());
-                }
-                let started = Instant::now();
-                let Some(selection) = Selection::read() else {
-                    self.last = None;
-                    return Ok(());
-                };
-                if input() != keys || self.last.as_ref() == Some(&selection) {
-                    return Ok(());
-                }
-                let targets = Targets::read(&selection.grid, &selection.range);
-                self.last = Some(selection.clone());
-                let Some(targets) = targets else {
-                    return Ok(());
-                };
-                let Some(changes) = self.predict(watch, &selection, targets, keys) else {
-                    return Ok(());
-                };
-                if input() != keys || !ui::frontmost(watch.app) {
-                    return Ok(());
-                }
-                self.present(watch, &selection, &changes, keys, started)
-            })?;
-        }
+    pub(super) fn reset(&mut self) {
         self.last = None;
-        Ok(())
+        self.pause.clear();
+    }
+
+    pub(super) fn advance(&mut self, watch: &Watch<'_>) -> Result<()> {
+        let keys = input();
+        if !self.pause.due(Instant::now(), keys) || !watch.current() {
+            return Ok(());
+        }
+        let started = Instant::now();
+        let Some(selection) = Selection::read() else {
+            self.last = None;
+            return Ok(());
+        };
+        if input() != keys || self.last.as_ref() == Some(&selection) {
+            return Ok(());
+        }
+        let targets = Targets::read(&selection.grid, &selection.range);
+        self.last = Some(selection.clone());
+        let Some(targets) = targets else {
+            return Ok(());
+        };
+        let Some(changes) = self.predict(watch, &selection, targets, keys) else {
+            return Ok(());
+        };
+        if input() != keys || !watch.current() {
+            return Ok(());
+        }
+        self.present(watch, &selection, &changes, keys, started)
     }
 
     fn predict(
@@ -179,7 +176,7 @@ impl Memory {
         let frame = desk.visible_grid(&shot)?;
         loop {
             ui::tick(0.012);
-            if input() != keys || !ui::frontmost(watch.app) {
+            if input() != keys || !watch.current() {
                 return None;
             }
             if let Some(reply) = pending.try_join_next() {
@@ -204,7 +201,7 @@ impl Memory {
         let areas = proposal.shot.positions(proposal.frame, changes);
         if Some(selection.window.bounds) != proposal.shot.window
             || Selection::read().as_ref() != Some(selection)
-            || !ui::frontmost(watch.app)
+            || !watch.current()
             || input() != keys
         {
             return Ok(());
@@ -219,7 +216,8 @@ impl Memory {
         );
         let (_trace, approval) = Trace::scenario(changes);
         let pick = shown.hold_while(watch.app, false, watch.mtm, || {
-            (!still_selected(keys, input())).then_some(OfferExit::ContextChanged)
+            (!watch.current() || !still_selected(keys, input()))
+                .then_some(OfferExit::ContextChanged)
         })?;
         let picked = Instant::now();
         let columns = Targets::read(&selection.grid, &selection.range)
@@ -238,7 +236,7 @@ impl Memory {
             return Ok(());
         }
         let after = input();
-        if pick != Pick::Primary || !still_selected(keys, after) || !ui::frontmost(watch.app) {
+        if pick != Pick::Primary || !still_selected(keys, after) || !watch.current() {
             shown.close();
             approval.end(OfferExit::ContextChanged);
             return Ok(());
@@ -254,7 +252,7 @@ impl Memory {
         let verified = approval.accept_table(&mut selection.desk(), &selection.grid, || {
             focused(selection.window.number).as_ref() == Some(&selection.window)
                 && after == input()
-                && ui::frontmost(watch.app)
+                && watch.current()
         });
         if verified {
             self.feedback.record(scope, Response::Verified);

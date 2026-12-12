@@ -7,7 +7,7 @@ use objc2_app_kit::NSWorkspace;
 
 use super::{
     Result,
-    text::{Caret, caret},
+    text::{Active, Caret, caret},
     ui::{self, Offer, Pick},
 };
 use carry_agent::{OfferExit, OpenAI, Trace, complete::after_pause, openai, receipt, text::Slot};
@@ -23,7 +23,11 @@ use objc2_app_kit::NSEvent;
 use session::{Prompt, Session};
 use std::{
     cell::{Cell, RefCell},
-    sync::Arc,
+    rc::{Rc, Weak},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{runtime::Builder, task::JoinSet};
@@ -40,6 +44,7 @@ fn count(kind: CGEventType) -> u32 {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Motion {
+    revision: u64,
     events: [u32; 8],
 }
 
@@ -47,6 +52,7 @@ impl Motion {
     fn read() -> Option<Self> {
         use CGEventType::*;
         (NSEvent::pressedMouseButtons() == 0).then(|| Self {
+            revision: revision(),
             events: [
                 LeftMouseDown,
                 RightMouseDown,
@@ -63,6 +69,7 @@ impl Motion {
 }
 
 struct Watch<'a> {
+    revision: u64,
     app: &'a str,
     client: Arc<OpenAI>,
     feedback: &'a RefCell<Feedback>,
@@ -78,6 +85,10 @@ fn probe(reason: &'static str) {
 }
 
 impl Watch<'_> {
+    fn current(&self) -> bool {
+        revision() == self.revision && ui::frontmost(self.app)
+    }
+
     fn predict(
         &self,
         snap: &Caret,
@@ -107,7 +118,7 @@ impl Watch<'_> {
             if forwarded.get()
                 || Motion::read() != Some(motion)
                 || count(CGEventType::KeyDown) != keys
-                || !ui::frontmost(self.app)
+                || !self.current()
             {
                 return None;
             }
@@ -222,80 +233,85 @@ impl Watch<'_> {
         Ok(())
     }
 
-    fn watch(&self) -> Result<()> {
-        let session = RefCell::new(Session::new());
-        let forwarded = Cell::new(false);
-        CGEventTap::with_enabled(
-            CGEventTapLocation::Session,
-            CGEventTapPlacement::TailAppendEventTap,
-            CGEventTapOptions::ListenOnly,
-            vec![
-                CGEventType::KeyDown,
-                CGEventType::LeftMouseDown,
-                CGEventType::LeftMouseUp,
-                CGEventType::RightMouseDown,
-                CGEventType::OtherMouseDown,
-                CGEventType::ScrollWheel,
-            ],
-            |_, kind, event| {
-                forwarded.set(true);
-                let now = Instant::now();
-                if let Ok(mut state) = session.try_borrow_mut() {
-                    match kind {
-                        CGEventType::KeyDown if ui::frontmost(self.app) => {
-                            key(&mut state, event, now)
-                        }
-                        CGEventType::LeftMouseUp => state.focus(),
-                        _ => state.reset(),
-                    }
+    fn advance(&self, field: &Input) -> Result<()> {
+        let session = &field.session;
+        let forwarded = &field.forwarded;
+        let now = Instant::now();
+        if !session.borrow_mut().take_read(now) {
+            return Ok(());
+        }
+        let Some(motion) = Motion::read() else {
+            session.borrow_mut().reset();
+            return Ok(());
+        };
+        let keys = count(CGEventType::KeyDown);
+        let mut hidden = None;
+        let snap = Caret::read(self.app, &mut hidden);
+        if snap.is_none() {
+            let recovery = session.borrow_mut().recover(now, hidden.is_some());
+            if recovery != session::Recovery::Stop {
+                if recovery == session::Recovery::Activate
+                    && let Some(process) = hidden
+                {
+                    probe("requesting editor");
+                    self.runtime.spawn_blocking(move || Caret::expose(process));
                 }
-                CallbackResult::Keep
-            },
-            || -> Result<()> {
-                while autoreleasepool(|_| ui::frontmost(self.app)) {
-                    autoreleasepool(|_| -> Result<()> {
-                        ui::tick(0.03);
-                        let now = Instant::now();
-                        if !session.borrow_mut().take_read(now) {
-                            return Ok(());
-                        }
-                        let Some(motion) = Motion::read() else {
-                            session.borrow_mut().reset();
-                            return Ok(());
-                        };
-                        let keys = count(CGEventType::KeyDown);
-                        let mut hidden = None;
-                        let snap = Caret::read(self.app, &mut hidden);
-                        if snap.is_none() {
-                            let recovery = session.borrow_mut().recover(now, hidden.is_some());
-                            if recovery != session::Recovery::Stop {
-                                if recovery == session::Recovery::Activate
-                                    && let Some(process) = hidden
-                                {
-                                    probe("requesting editor");
-                                    self.runtime.spawn_blocking(move || Caret::expose(process));
-                                }
-                                return Ok(());
-                            }
-                            probe("no eligible editor");
-                        }
-                        let input = session.borrow_mut().observe(now, snap.clone());
-                        if let (Some(snap), Some(input)) = (snap, input)
-                            && Motion::read() == Some(motion)
-                            && count(CGEventType::KeyDown) == keys
-                        {
-                            forwarded.set(false);
-                            self.offer(&snap, input, motion, &forwarded, || {
-                                session.borrow_mut().reset()
-                            })?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                Ok(())
-            },
-        )
-        .map_err(|_| "Allow Accessibility for Carry to handle Tab")?
+                return Ok(());
+            }
+            probe("no eligible editor");
+        }
+        let input = session.borrow_mut().observe(now, snap.clone());
+        if let (Some(snap), Some(input)) = (snap, input)
+            && Motion::read() == Some(motion)
+            && count(CGEventType::KeyDown) == keys
+        {
+            forwarded.set(false);
+            self.offer(&snap, input, motion, forwarded, || {
+                session.borrow_mut().reset()
+            })?;
+        }
+        Ok(())
+    }
+}
+
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn interrupt() {
+    REVISION.fetch_add(1, Ordering::Relaxed);
+}
+
+fn revision() -> u64 {
+    REVISION.load(Ordering::Relaxed)
+}
+
+struct Input {
+    app: String,
+    session: RefCell<Session<Active>>,
+    forwarded: Cell<bool>,
+}
+
+thread_local! {
+    static INPUT: RefCell<Weak<Input>> = const { RefCell::new(Weak::new()) };
+}
+
+pub(super) fn observe(kind: CGEventType, event: &CGEvent) {
+    use CGEventType::*;
+    if !matches!(
+        kind,
+        KeyDown | LeftMouseDown | LeftMouseUp | RightMouseDown | OtherMouseDown | ScrollWheel
+    ) {
+        return;
+    }
+    let Some(input) = INPUT.with_borrow(Weak::upgrade) else {
+        return;
+    };
+    input.forwarded.set(true);
+    if let Ok(mut state) = input.session.try_borrow_mut() {
+        match kind {
+            KeyDown if ui::frontmost(&input.app) => key(&mut state, event, Instant::now()),
+            LeftMouseUp => state.focus(),
+            _ => state.reset(),
+        }
     }
 }
 
@@ -329,73 +345,133 @@ fn supports(app: &str) -> bool {
         || (session::target(app) && !app.eq_ignore_ascii_case("com.microsoft.Excel"))
 }
 
-fn follow(
-    scope: &str,
+pub(super) struct Driver {
     client: Arc<OpenAI>,
-    model: &str,
-    runtime: &tokio::runtime::Runtime,
-    mtm: MainThreadMarker,
-) -> Result<()> {
-    let mut sheets = sheet::Memory::default();
-    let feedback = RefCell::new(Feedback::default());
-    loop {
-        let front = autoreleasepool(|_| {
-            ui::tick(0.08);
-            NSWorkspace::sharedWorkspace()
-                .frontmostApplication()
-                .and_then(|app| app.bundleIdentifier())
-                .map(|id| id.to_string())
-        });
-        let Some(app) = front.filter(|a| (scope.is_empty() || scope == a) && supports(a)) else {
-            continue;
+    model: String,
+    runtime: tokio::runtime::Runtime,
+    field: Option<Rc<Input>>,
+    sheets: sheet::Memory,
+    feedback: RefCell<Feedback>,
+}
+
+impl Driver {
+    pub(super) fn open(app: &str) -> Result<Self> {
+        if !app.is_empty() && !supports(app) {
+            return Err("Supply an allowed application bundle ID for --activity".into());
+        }
+        if !unsafe { accessibility_sys::AXIsProcessTrusted() } {
+            return Err(
+                "Allow Accessibility for Carry to read the focused field and handle Tab".into(),
+            );
+        }
+
+        let (client, model) = openai()?;
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let scope = if app.is_empty() {
+            "the active app"
+        } else {
+            app
         };
-        let watch = Watch {
-            app: &app,
-            client: client.clone(),
-            feedback: &feedback,
+        println!(
+            "Luna completion enabled for {scope}. Tab applies a visible suggestion. Escape dismisses it."
+        );
+        let client = Arc::new(client);
+        if model == "gpt-6-luna" && std::env::var_os("OPENAI_BASE_URL").is_none() {
+            let pool = client.clone();
+            runtime.spawn(async move {
+                let _ = pool.verify().await;
+            });
+        }
+        Ok(Self {
+            client,
             model,
             runtime,
+            field: None,
+            sheets: sheet::Memory::default(),
+            feedback: RefCell::default(),
+        })
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.field = None;
+        self.sheets.reset();
+    }
+
+    pub(super) fn stop(self) {
+        self.runtime.shutdown_background();
+    }
+
+    pub(super) fn advance(&mut self, scope: &str, mtm: MainThreadMarker) -> Result<()> {
+        let front = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .filter(|app| app.processIdentifier() != std::process::id() as i32)
+            .and_then(|app| app.bundleIdentifier())
+            .map(|id| id.to_string());
+        let Some(app) = front.filter(|a| (scope.is_empty() || scope == a) && supports(a)) else {
+            self.reset();
+            return Ok(());
+        };
+        let watch = Watch {
+            revision: revision(),
+            app: &app,
+            client: self.client.clone(),
+            feedback: &self.feedback,
+            model: &self.model,
+            runtime: &self.runtime,
             mtm,
         };
         if NUMBERS_APPS.contains(&app.as_str()) {
-            sheets.watch(&watch)?;
-        } else {
-            watch.watch()?;
+            self.field = None;
+            return self.sheets.advance(&watch);
         }
+        self.sheets.reset();
+        if self.field.as_ref().is_some_and(|field| field.app != app) {
+            self.field = None;
+        }
+        let field = self.field.get_or_insert_with(|| {
+            let input = Rc::new(Input {
+                app: app.clone(),
+                session: RefCell::new(Session::new()),
+                forwarded: Cell::new(false),
+            });
+            INPUT.set(Rc::downgrade(&input));
+            input
+        });
+        watch.advance(field)
     }
 }
 
 pub(super) fn run(app: &str) -> Result<()> {
-    if !app.is_empty() && !supports(app) {
-        return Err("Supply an allowed application bundle ID for --activity".into());
-    }
-    if !unsafe { accessibility_sys::AXIsProcessTrusted() } {
-        return Err(
-            "Allow Accessibility for Carry to read the focused field and handle Tab".into(),
-        );
-    }
     let mtm = MainThreadMarker::new().ok_or("Completion needs the main thread")?;
-    let (client, model) = openai()?;
-    let runtime = Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()?;
-    let scope = if app.is_empty() {
-        "the active app"
-    } else {
-        app
-    };
-    println!(
-        "Luna completion enabled for {scope}. Tab applies a visible suggestion. Escape dismisses it."
+    let mut driver = Driver::open(app)?;
+    let result = CGEventTap::with_enabled(
+        CGEventTapLocation::Session,
+        CGEventTapPlacement::TailAppendEventTap,
+        CGEventTapOptions::ListenOnly,
+        vec![
+            CGEventType::KeyDown,
+            CGEventType::LeftMouseDown,
+            CGEventType::LeftMouseUp,
+            CGEventType::RightMouseDown,
+            CGEventType::OtherMouseDown,
+            CGEventType::ScrollWheel,
+        ],
+        |_, kind, event| {
+            observe(kind, event);
+            CallbackResult::Keep
+        },
+        || -> Result<()> {
+            loop {
+                autoreleasepool(|_| {
+                    ui::tick(0.03);
+                    driver.advance(app, mtm)
+                })?;
+            }
+        },
     );
-    let client = Arc::new(client);
-    if model == "gpt-6-luna" && std::env::var_os("OPENAI_BASE_URL").is_none() {
-        let pool = client.clone();
-        runtime.spawn(async move {
-            let _ = pool.verify().await;
-        });
-    }
-    let result = follow(app, client, &model, &runtime, mtm);
-    runtime.shutdown_background();
-    result
+    driver.stop();
+    result.map_err(|_| "Allow Accessibility for Carry to handle Tab")?
 }

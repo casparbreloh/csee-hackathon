@@ -102,7 +102,7 @@ enum Mode {
     Offer(Proposal),
     Operator { path: String, real_mouse: bool },
     Shell(Vec<String>),
-    Live(String),
+    Live { config: String, activity: bool },
     Background(String),
     Hear(String),
     NotchPreview(String),
@@ -120,7 +120,7 @@ fn proposal(path: &str) -> Result<Proposal> {
 }
 
 const USAGE: &str = "Usage: carry-desktop [OPTION]
-  --shell --live <config.json>       Watch for workflows and enabled learning
+  --shell --live <config.json> [--activity]  Watch workflows with chat and optional autocomplete
   --shell <scenario.json | folder>... Watch for scenarios
   --numbers | --both                 Run a local purchase demo
   --finder                           Run the Finder demo with a model
@@ -165,7 +165,11 @@ pub(super) async fn run() -> Result<()> {
             path: path.into(),
             real_mouse: true,
         },
-        ["--shell", "--live", config] => Mode::Live(config.into()),
+        ["--shell", "--live", config] | ["--shell", "--live", config, "--activity"] => Mode::Live {
+            config: config.into(),
+            activity: args.len() == 4,
+        },
+        ["--shell", "--live", ..] => return Err(USAGE.into()),
         ["--background-job", dir] => return background::guest(dir).await,
         ["--background", task, "--dry-run"] => return background::dry_run(task),
         ["--background-apply", dir] => return background::confirm_in_terminal(dir),
@@ -203,7 +207,7 @@ pub(super) async fn run() -> Result<()> {
             operator::run(&path, real_mouse, client, model, mtm).await
         }
         Mode::Shell(paths) => shell::scenarios(&paths, mtm).await,
-        Mode::Live(config) => shell::live(&config, mtm).await,
+        Mode::Live { config, activity } => shell::live(&config, activity, mtm).await,
         Mode::Background(task) => background::offer_once(&task, mtm),
         Mode::Hear(path) => talk::hear(path.as_ref()),
         Mode::NotchPreview(dir) => island::preview(dir.as_ref(), mtm),

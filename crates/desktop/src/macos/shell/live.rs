@@ -898,6 +898,10 @@ impl Watch for Live {
         }
     }
 
+    fn occupied(&self) -> bool {
+        self.asking || self.prepared || self.question.is_some() || self.operating.is_some()
+    }
+
     fn asking(&self) -> bool {
         self.asking
     }

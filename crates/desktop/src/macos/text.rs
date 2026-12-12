@@ -1,7 +1,8 @@
 mod ax;
 pub(super) mod caret;
 
-pub(super) type Caret = caret::Snapshot<ax::Active>;
+pub(super) use ax::Active;
+pub(super) type Caret = caret::Snapshot<Active>;
 
 use super::{Result, ui::Area};
 use agent_desktop_core::{
