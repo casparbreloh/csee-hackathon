@@ -32,6 +32,24 @@ fn success_is_claimed_only_when_every_change_verified() {
 }
 
 #[test]
+fn missing_results_cannot_verify_any_part_of_the_offer() {
+    for results in [&[VERIFIED][..], &[]] {
+        let report = receipt(&changes(), results);
+        assert!(!report.verified);
+        assert_eq!(report.title, "Results don't match. Check all changes.");
+        assert!(report.lines.is_empty());
+    }
+}
+
+#[test]
+fn extra_results_cannot_be_attributed_to_offered_changes() {
+    let report = receipt(&changes()[..1], &[VERIFIED, UNVERIFIED]);
+    assert!(!report.verified);
+    assert_eq!(report.title, "Results don't match. Check all changes.");
+    assert!(report.lines.is_empty());
+}
+
+#[test]
 fn a_stale_offer_says_nothing_was_done() {
     for applied in [[Applied::Skipped, CHANGED], [CHANGED, Applied::Skipped]] {
         assert_eq!(

@@ -32,6 +32,13 @@ fn apps<'a, E>(
 }
 
 pub fn receipt<E: Display>(changes: &[Change], applied: &[Applied<E>]) -> Receipt {
+    if changes.len() != applied.len() {
+        return Receipt {
+            title: "Results don't match. Check all changes.".into(),
+            lines: Vec::new(),
+            verified: false,
+        };
+    }
     let results: Vec<_> = changes.iter().zip(applied).collect();
     let verified = !results.is_empty()
         && results
