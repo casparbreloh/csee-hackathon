@@ -12,7 +12,12 @@ For multiple desks, the first move or read that fails to verify stops later move
 
 ## Match categorical facts
 
-`match_example` returns a zero-based example index or `None`. A match grants no authority to act. Supply only trusted categorical labels and values. The matcher sends the fact maps verbatim, so keep IDs, paths, app data and executable values out of them.
+`Matcher::select` returns a zero-based example index or `None`. A match grants no authority to act. The caller chooses how to interpret the facts.
+
+- Use `Matcher::Identity` for canonical labels, codes and units. It compares values locally, preserving case and accepting canonically equivalent Unicode spellings.
+- Use `Matcher::Description` for descriptive facts. It checks meaning with one model request, even for an exact match. Another example may mean the same thing, or the description may be tentative. A conflicting selection yields no match.
+
+Description matching sends the fact maps verbatim. Keep IDs, paths, private data and executable values out of them.
 
 The replay reads one JSON object and prints a one-based `selection` or zero. This exact match prints `{"selection":2}` offline.
 
@@ -20,7 +25,7 @@ The replay reads one JSON object and prints a one-based `selection` or zero. Thi
 echo '{"current":{"drink":"tea"},"examples":[{"facts":{"drink":"coffee"}},{"facts":{"drink":"tea"}}]}' | cargo run --locked -p carry-agent --example replay_match
 ```
 
-Empty evidence, blank fields or irregular spacing, invisible characters, inconsistent keys and duplicate examples yield zero locally. Duplicate JSON keys in a fact map are rejected. When valid facts have no exact match, replay stops unless you opt in with `-- --live`. That mode loads credentials at startup and makes at most one model request. Zero and out-of-range positions mean abstention. Malformed or incomplete replies fail the replay.
+Empty evidence, blank fields or irregular spacing, invisible characters, inconsistent keys and duplicate examples yield zero locally. Duplicate JSON keys in a fact map are rejected. Replay defaults to identity matching. Opt in to description matching with `-- --live`. This loads credentials at startup and sends only valid facts. Zero and out-of-range positions mean abstention. Malformed or incomplete replies fail the replay.
 
 ## Run the evaluation
 

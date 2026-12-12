@@ -14,7 +14,7 @@ pub use trace::Trace;
 use trace::Usage;
 
 pub use decision::{Context, DecisionError, Demonstration};
-pub use matching::{ExampleFacts, Facts, MatchContext, match_example};
+pub use matching::{ExampleFacts, Facts, MatchContext, Matcher};
 pub use rig_core::providers::openai::OpenAI;
 use serde::{Deserialize, Serialize};
 
