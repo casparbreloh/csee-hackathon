@@ -35,6 +35,7 @@ impl Background {
     pub fn line(&self) -> String {
         match self {
             Self::Running { step: 0, .. } => "Background · starting".into(),
+            Self::Running { step, of: 0 } => format!("Background · step {step}"),
             Self::Running { step, of } => format!("Background · step {step}/{of}"),
             Self::Ready { changes: 1, .. } => "1 change ready · ⇥ tab".into(),
             Self::Ready { changes, .. } => format!("{changes} changes ready · ⇥ tab"),

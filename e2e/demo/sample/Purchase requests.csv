@@ -1,0 +1,49 @@
+ID,Supplier,Amount,Category,Size,Queue,Owner,Folder
+P-248,Umber Studio,8070,,,,,
+P-247,Juniper Desks,17940,,,,,
+P-246,Amberline Tape,37880,,,,,
+P-245,Quarry Lockers,680,,,,,
+P-244,Dune Lighting,44140,,,,,
+P-243,Elm Street Print,2440,,,,,
+P-242,Jasper Scanners,650,,,,,
+P-241,Granite Cables,2600,,,,,
+P-240,Yarrow Cloud,6090,Software,Standard,IT review,Lena,IT review
+P-239,Moonrise Projectors,6370,New vendor,Standard,Vendor review,Sam,Vendor review
+P-238,Sorrel Water,690,Supplies,Small,Done,—,Archive
+P-237,Hollow Oak Furniture,2280,New vendor,Standard,Vendor review,Sam,Vendor review
+P-236,Northstar Print,830,New vendor,Small,Vendor review,Sam,Vendor review
+P-235,Cobalt Desks,1240,Renewal,Standard,Purchasing,Rio,Purchasing
+P-234,Fernhill Tools,22710,Equipment,Large,Approval,Mira,Approval
+P-233,Copperleaf Licences,72610,Supplies,Large,Approval,Mira,Approval
+P-232,Birchwood Shelving,3660,Software,Standard,IT review,Lena,IT review
+P-231,Thistle Routers,2620,Renewal,Standard,Purchasing,Rio,Purchasing
+P-230,Harbor Ink,820,Software,Small,IT review,Lena,IT review
+P-229,Foxglove Catering,65720,Equipment,Large,Approval,Mira,Approval
+P-228,Ridgeway Audio,220,Renewal,Small,Purchasing,Rio,Purchasing
+P-227,Kelpie Couriers,670,Renewal,Small,Purchasing,Rio,Purchasing
+P-226,Beacon Labs,9740,New vendor,Standard,Vendor review,Sam,Vendor review
+P-225,Saltmarsh Coffee,7590,New vendor,Standard,Vendor review,Sam,Vendor review
+P-224,Nettle Uniforms,4930,Software,Standard,IT review,Lena,IT review
+P-223,Emberly Batteries,50680,Supplies,Large,Approval,Mira,Approval
+P-222,Wren Storage,410,New vendor,Small,Vendor review,Sam,Vendor review
+P-221,Vela Networks,62230,Equipment,Large,Approval,Mira,Approval
+P-220,Zephyr Monitors,41130,Supplies,Large,Approval,Mira,Approval
+P-219,Upland Keys,790,Software,Small,IT review,Lena,IT review
+P-218,Maple Freight,6480,Renewal,Standard,Purchasing,Rio,Purchasing
+P-217,Tidewater Chairs,300,Renewal,Small,Purchasing,Rio,Purchasing
+P-216,Willow Badges,50840,Equipment,Large,Approval,Mira,Approval
+P-215,Atlas Paper,900,Supplies,Small,Done,—,Archive
+P-214,Iris Analytics,120,Software,Small,IT review,Lena,IT review
+P-213,Driftwood Signs,360,New vendor,Small,Vendor review,Sam,Vendor review
+P-212,Rowan Whiteboards,6920,Renewal,Standard,Purchasing,Rio,Purchasing
+P-211,Pebble Headsets,770,Renewal,Small,Purchasing,Rio,Purchasing
+P-210,Larch Plants,300,Supplies,Small,Done,—,Archive
+P-209,Gullwing Bikes,7940,Software,Standard,IT review,Lena,IT review
+P-208,Quill Stationers,46020,Supplies,Large,Approval,Mira,Approval
+P-207,Lumen Software,820,Supplies,Small,Done,—,Archive
+P-206,Verbena Mats,430,Supplies,Small,Done,—,Archive
+P-205,Kestrel Lamps,900,Supplies,Small,Done,—,Archive
+P-204,Pine Ridge Office,690,New vendor,Small,Vendor review,Sam,Vendor review
+P-203,Orchid Cleaning,200,Supplies,Small,Done,—,Archive
+P-202,Indigo Labels,880,Software,Small,IT review,Lena,IT review
+P-201,Oakmoss Printing,830,Supplies,Small,Done,—,Archive

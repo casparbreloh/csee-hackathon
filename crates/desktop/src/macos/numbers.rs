@@ -1,4 +1,7 @@
-use super::{Demo, Result, Surface, ui::Area};
+use super::{
+    Demo, LocatedCell, Result, Surface,
+    ui::{AfterTab, Area},
+};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
@@ -284,6 +287,27 @@ impl Numbers {
         parsed(&run("grid", &self.id, table, &[])?, "grid:")
     }
 
+    pub(super) fn recount_grid(document: &str, table: &str, row_key: &str) -> Result<Grid> {
+        let reply = run(
+            "recount",
+            document,
+            table,
+            &[("expectedRowKey", quoted(row_key))],
+        )?;
+        let (id, grid) = parsed(&reply, "recount:")?;
+        if id != document {
+            return Err("The recount document changed".into());
+        }
+        Ok(grid)
+    }
+
+    pub(super) fn in_document(document: &str) -> Self {
+        Self {
+            id: document.to_owned(),
+            read: None,
+        }
+    }
+
     fn focus(&self, table: &str) -> Result<Option<(String, Grid)>> {
         Ok(parsed(&run("focus", &self.id, table, &[])?, "focus:").ok())
     }
@@ -360,7 +384,7 @@ pub(super) fn decide(grid: &[Vec<String>]) -> Option<(Decision, Trace)> {
 impl Demo<Grid> for Numbers {
     const APP: &'static str = "com.apple.Numbers";
 
-    fn cell(&self, evidence: &Grid) -> Result<Option<(Area, &'static str)>> {
+    fn cell(&self, evidence: &Grid) -> Result<Option<LocatedCell>> {
         let sample = sample::p104();
         match self.focus(&sample.table)? {
             Some((_, grid)) if grid == *evidence => self.target(sample),
@@ -454,13 +478,10 @@ impl Numbers {
                 LocateError::Read(error) => error,
                 LocateError::Changed => "The Numbers table changed".into(),
             })?;
-        Ok(placed
-            .into_iter()
-            .map(|rect| rect.map(Area::from))
-            .collect())
+        Ok(placed)
     }
 
-    pub(super) fn probe(&self) -> Result<Option<(Area, &'static str)>> {
+    pub(super) fn probe(&self) -> Result<Option<LocatedCell>> {
         let sample = sample::p104();
         match self.focus(&sample.table)? {
             Some((_, grid)) if grid == sample.with("") => self.target(sample),
@@ -476,7 +497,7 @@ impl Numbers {
         self.change(&request, value)
     }
 
-    fn target(&self, sample: &Sample) -> Result<Option<(Area, &'static str)>> {
+    fn target(&self, sample: &Sample) -> Result<Option<LocatedCell>> {
         let filter = WindowFilter {
             app: Some(Self::APP.into()),
             focused_only: true,
@@ -505,7 +526,11 @@ impl Numbers {
                 width: column.width,
                 height: row.height,
             };
-            return Ok(Some((cell, "accessibility")));
+            return Ok(Some(LocatedCell {
+                area: cell,
+                method: "accessibility",
+                after_tab: AfterTab::Follow,
+            }));
         }
         let value = sample.destinations.first().map_or("", String::as_str);
         let change = self.proposed(sample, value);
@@ -518,7 +543,11 @@ impl Numbers {
             .into_iter()
             .next()
             .flatten()
-            .map(|cell| (cell, "table layout")))
+            .map(|area| LocatedCell {
+                area,
+                method: "table layout",
+                after_tab: AfterTab::Stay,
+            }))
     }
 }
 
@@ -576,21 +605,4 @@ impl Adapter for Numbers {
             .holds(change)
             .map_err(|e| e.to_string().into())
     }
-}
-
-const FRONT_TABLE: &str = r#"tell application id "com.apple.Numbers"
-    if (count of documents) is 0 then return ""
-    tell active sheet of front document
-        if (count of tables) is 0 then return ""
-        return name of table 1
-    end tell
-end tell"#;
-
-pub(super) fn front_table() -> Result<Option<(String, Snapshot)>> {
-    let table = apple_script(FRONT_TABLE).map_err(|reason| format!("Numbers table: {reason}"))?;
-    if table.is_empty() {
-        return Ok(None);
-    }
-    let snapshot = Numbers::front().survey(&table)?;
-    Ok(Some((table, snapshot)))
 }

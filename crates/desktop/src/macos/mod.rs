@@ -1,6 +1,5 @@
 mod background;
 mod demonstrations;
-mod draw;
 mod finder;
 mod island;
 mod keyframes;
@@ -15,13 +14,12 @@ mod ui;
 use self::{
     finder::Finder,
     numbers::Numbers,
-    ui::{Area, Offer, Pick, Stop},
+    ui::{Area, Offer, Pick},
 };
 use carry_agent::{
     Adapter, Change, Context, Decision, DecisionError, Demonstration, OfferExit, Proposal, Receipt,
     Request, Step, Trace, openai, receipt,
 };
-use carry_desktop::marker::{Spot, place};
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
@@ -40,10 +38,16 @@ trait Surface: Adapter<Error = Box<dyn Error>> {
     fn ready(&self) -> Result<bool>;
 }
 
+struct LocatedCell {
+    area: Area,
+    method: &'static str,
+    after_tab: ui::AfterTab,
+}
+
 trait Demo<E = Context>: Surface {
     const APP: &'static str;
 
-    fn cell(&self, _: &E) -> Result<Option<(Area, &'static str)>> {
+    fn cell(&self, _: &E) -> Result<Option<LocatedCell>> {
         Ok(None)
     }
 
@@ -100,6 +104,7 @@ enum Mode {
     Live(String),
     Background(String),
     Hear(String),
+    NotchPreview(String),
     Record(u64),
     Demonstrations { log: bool },
 }
@@ -120,6 +125,7 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
   --finder                           Run the Finder demo with a model
   --probe-d6 | --text-probe          Check marker placement
   --hear <audio>                     Transcribe a recording with the talk engine
+  --notch-preview <dir>              Render every island state with and without a notch to PNG
   --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>
   --operator <scenario.json> [--real-mouse]  Operate an app without an adapter
   --background <task.json> [--dry-run] Run a task in the warm VM, then offer the result
@@ -127,7 +133,8 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
   --background-discard <job dir>     Delete a job and its output
   --background-job <job dir>         Run a job inside the VM (used by --background)
   --record-demonstrations <seconds>  Record your own steps with keyframes, locally
-  --demonstrations [--log]           Print recorded cases as step plans or an event log";
+  --demonstrations [--log]           Print recorded cases as step plans or an event log
+  --ask <request> <folder>           Run \"do: <goal>\" on copies of a folder in the VM and print the diff";
 
 pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -158,7 +165,9 @@ pub(super) async fn run() -> Result<()> {
         ["--background-apply", dir] => return background::confirm_in_terminal(dir),
         ["--background-discard", dir] => return background::discard(dir),
         ["--background", task] => Mode::Background(task.into()),
+        ["--ask", text, folder] => return background::ask(text, folder),
         ["--hear", path] => Mode::Hear(path.into()),
+        ["--notch-preview", dir] => Mode::NotchPreview(dir.into()),
         ["--record-demonstrations", seconds] => Mode::Record(seconds.parse().map_err(|_| USAGE)?),
         ["--demonstrations"] => Mode::Demonstrations { log: false },
         ["--demonstrations", "--log"] => Mode::Demonstrations { log: true },
@@ -189,6 +198,7 @@ pub(super) async fn run() -> Result<()> {
         Mode::Live(config) => shell::live(&config, mtm).await,
         Mode::Background(task) => background::offer_once(&task, mtm),
         Mode::Hear(path) => talk::hear(path.as_ref()),
+        Mode::NotchPreview(dir) => island::preview(dir.as_ref(), mtm),
         Mode::Record(seconds) => demonstrations::record(seconds),
         Mode::Demonstrations { log } => demonstrations::show(log),
         Mode::Numbers | Mode::Both => {
@@ -217,7 +227,9 @@ fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
     let numbers = Numbers::open()?;
     println!("Click the new Numbers sample to focus it");
     let start = Instant::now();
-    let (cell, method) = loop {
+    let LocatedCell {
+        area: cell, method, ..
+    } = loop {
         if let Some(found) = numbers.probe()? {
             break found;
         }
@@ -317,12 +329,18 @@ fn present<E: Eq, D: Demo<E>>(
         return Ok(());
     };
     println!("{title} ({})", plan.reason);
-    let mut shown = match (cell, carry_desktop::preview::ghost_cell(&plan)) {
-        (Some((cell, method)), Some(target)) => {
-            println!("Showing {} in D6 (placed via {method})", target.value);
-            ghosted(&cell, target.value.clone(), mtm)
+    let (mut shown, after_tab) = match (cell, carry_desktop::preview::ghost_cell(&plan)) {
+        (Some(cell), Some(target)) => {
+            println!(
+                "Showing {} in D6 (placed via {})",
+                target.value, cell.method
+            );
+            (
+                ghosted(&cell.area, target.value.clone(), mtm),
+                cell.after_tab,
+            )
         }
-        _ => ui::anchored_at(anchor.x, anchor.y, mtm),
+        _ => (ui::anchored_at(anchor.x, anchor.y, mtm), ui::AfterTab::Stay),
     };
     let exit = match shown.hold(D::APP, false, mtm)? {
         Pick::Primary => match refresh() {
@@ -345,7 +363,9 @@ fn present<E: Eq, D: Demo<E>>(
     };
     if let Some((exit, result)) = exit {
         match exit {
-            OfferExit::ContextChanged | OfferExit::RefreshError => shown.settle(false, mtm),
+            OfferExit::ContextChanged | OfferExit::RefreshError => {
+                shown.settle(false, ui::AfterTab::Stay, mtm)
+            }
             _ => shown.close(),
         }
         approval.end(exit);
@@ -367,12 +387,12 @@ fn present<E: Eq, D: Demo<E>>(
     }
     let result = receipt(&plan.changes, &applied);
     println!("{}", result.title);
-    shown.settle(result.verified, mtm);
+    shown.settle(result.verified, after_tab, mtm);
     Ok(())
 }
 
 fn ghosted(cell: &Area, value: String, mtm: MainThreadMarker) -> Offer {
-    let ghost = ui::cell(
+    let Some(ghost) = ui::cell(
         cell,
         &carry_agent::Cell {
             column: String::new(),
@@ -381,8 +401,8 @@ fn ghosted(cell: &Area, value: String, mtm: MainThreadMarker) -> Offer {
             guessed: false,
         },
         mtm,
-    );
-    let at = place(Spot::Cell, cell.rect(), ghost.end, ui::screen(mtm));
-    Offer::new(vec![ghost], vec![Stop { at, ghost: Some(0) }], mtm)
-        .unwrap_or_else(|| ui::anchored(mtm))
+    ) else {
+        return ui::anchored(mtm);
+    };
+    Offer::new(vec![ghost], 0, mtm).unwrap_or_else(|| ui::anchored(mtm))
 }

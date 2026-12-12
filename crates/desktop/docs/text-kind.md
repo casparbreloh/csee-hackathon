@@ -20,7 +20,7 @@ Carry fills one or more labelled text fields in place. Before the user accepts, 
 - **`current`** checks that every field still holds its `before` value.
 - **`apply`** reads again and returns `false` without writing if any field changed since `current`. Otherwise it writes the fields in the order the change lists them.
 - **`holds`** takes a fresh read and checks that every field equals its value. `\r\n` and `\r` count as `\n`, in `before` too. Nothing else is normalized.
-- **`locate`** returns one `Option<Area>` per field, in field order, so one field that cannot be placed does not hide the others. A label that matches two fields is not placed.
+- **`locate`** returns one `Option<Area>` per field, in field order, so Carry can withhold the offer if a field is missing or ambiguous.
 
 ## Accessibility API used for set-value
 
@@ -37,15 +37,15 @@ This uses agent-desktop at the rev pinned in `crates/desktop/Cargo.toml`, throug
 Loads `expected` from a scenario file (the same format as `crates/agent/tests/fixtures/*.json`). It must be a `Proposal::Offer` with typed `changes`.
 
 1. Picks an adapter for each change by target kind and `app`. Text changes get `Text<Accessibility>` scoped to that app; cells in `Numbers` get the Numbers table adapter on the front document. A change with no adapter fails before anything is shown.
-2. Waits up to 30 s for the app of the first in-place change to be frontmost and placeable, then shows grey ghost text in each placed field and the [marker](marker.md) on the first one. With several fields, Tab moves the marker to the next field and the last Tab writes.
-3. Tab runs `Approval::accept_changes` from `Trace::scenario` (recheck all, apply and read back in order, then reread every earlier change that was written, also after a later failure) and shows the receipt from `carry_agent::receipt()`. It prints `<app>: <summary> · <Applied>` per change and the receipt title.
+2. Waits up to 30 s for the app of the first in-place change to be frontmost and placeable, then shows grey ghost text in every field and the [marker](marker.md) on the first one. One plain Tab accepts the whole form.
+3. Tab runs `Approval::accept_primary` from `Trace::scenario` (recheck all, apply and read back in order, then reread every earlier change that was written, also after a later failure) and shows the receipt from `carry_agent::receipt()`. It prints `<app>: <summary> · <Applied>` per change and the receipt title.
 4. Esc dismisses: it prints `Dismissed`, records the dismissal and writes nothing. Expiry prints `Timed out`. A click, another key or switching apps prints `Interrupted` and leaves acceptance unscored. None of them write.
 
 Fixture: [`textedit-reminder.json`](../../agent/tests/fixtures/textedit-reminder.json), an INV-2041 reminder into an empty TextEdit document.
 
 ## Ghost text
 
-`ui::text(&Area, &Field, mtm)` opens one transparent, click-through, non-activating panel per field with grey text (`#9AA0B2`). A wrapping label handles multi-line text. Font size is `0.55 × height`, clamped to 11–16 pt, for fields shorter than 36 pt, and 13 pt for text areas. The marker sits after the value of a single-line field and at the bottom of a text box.
+`ui::text(&Area, &Field, mtm)` opens one transparent, click-through, non-activating panel per field with grey text (`#9AA0B2`). A wrapping label handles multi-line text. Font size is `0.55 × height`, clamped to 11–16 pt, for fields shorter than 36 pt, and 13 pt for text areas. The marker sits after the value of a single-line field or after the last visible line of a text box.
 
 ## Known limits
 
@@ -59,6 +59,10 @@ Fixture: [`textedit-reminder.json`](../../agent/tests/fixtures/textedit-reminder
 ```sh
 e2e/text.sh tab   # Tab fills the TextEdit document and reads it back
 e2e/text.sh esc   # Esc leaves it empty
+e2e/form.sh tab   # One Tab fills Find and Replace
+e2e/form.sh esc   # Esc leaves both fields untouched
+e2e/form.sh shift-tab   # Shift-Tab passes through without approving
+e2e/form.sh stale   # An edit to Replace blocks both writes
 ```
 
 By hand: open an empty TextEdit document, run `carry-desktop --offer crates/agent/tests/fixtures/textedit-reminder.json`, focus TextEdit, then press Tab or Esc. `--text-probe` still shows fictional ghost text over up to three empty fields of the focused window for 10 s and never writes.

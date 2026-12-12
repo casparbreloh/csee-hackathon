@@ -92,6 +92,11 @@ impl Desk {
 }
 
 impl ObservationOps for Desk {
+    fn app_is_frontmost(&self, pid: u32, _: Deadline) -> Option<bool> {
+        assert_eq!(pid, 2_000_001);
+        Some(!self.0.lock().unwrap().background)
+    }
+
     fn list_windows(
         &self,
         filter: &WindowFilter,
@@ -188,9 +193,10 @@ impl ObservationOps for Desk {
 impl InputOps for Desk {}
 impl SystemOps for Desk {
     fn focused_window(&self, deadline: Deadline) -> Result<Option<WindowInfo>, AdapterError> {
-        if self.0.lock().unwrap().background {
-            return Ok(None);
-        }
+        assert!(
+            !self.0.lock().unwrap().background,
+            "inspected an unrelated application's windows"
+        );
         Ok(self
             .list_windows(
                 &WindowFilter {
@@ -304,7 +310,11 @@ async fn only_headless_set_value_is_sent_and_both_writes_read_back_on_the_origin
     .into_iter()
     .enumerate()
     {
-        desk.0.lock().unwrap().fields[i + 2].states = Known(vec!["focused".into()]);
+        {
+            let mut view = desk.0.lock().unwrap();
+            view.fields[2].states = Known(vec![]);
+            view.fields[i + 2].states = Known(vec!["focused".into()]);
+        }
         let mut agent = Agent::default();
         assert!(
             offer(&mut agent, &mut native, change.clone())
@@ -407,7 +417,11 @@ async fn demonstrations_require_field_focus_and_exclude_our_own_actions() {
     }
     native.read().unwrap();
     assert!(native.demonstrated("Lane"));
-    desk.0.lock().unwrap().fields[3].states = Known(vec!["focused".into()]);
+    {
+        let mut view = desk.0.lock().unwrap();
+        view.fields[2].states = Known(vec![]);
+        view.fields[3].states = Known(vec!["focused".into()]);
+    }
     let mut agent = Agent::default();
     let change = Change {
         field: "Body".into(),
@@ -624,5 +638,16 @@ async fn landing_on_the_empty_field_after_the_window_opens_wakes_the_learner() {
     let Some(Decision::Offer(review)) = agent.observe(&mut native).await.unwrap() else {
         panic!("missed focus")
     };
+    let accepted = review.changes().to_owned();
     assert!(review.show().accept().verified());
+    assert_eq!(native.focused(), Some("Lane"));
+    assert!(!native.can_present(&accepted));
+    assert!(!native.demonstrated("Lane"));
+    desk.0.lock().unwrap().fields[3].states = Known(vec!["focused".into()]);
+    native.read().unwrap();
+    assert_eq!(native.focused(), None);
+    desk.0.lock().unwrap().fields[3].states = Known(vec![]);
+    desk.0.lock().unwrap().fields[2].states = Known(vec![]);
+    native.read().unwrap();
+    assert_eq!(native.focused(), None);
 }

@@ -14,23 +14,27 @@ Placement is pure geometry in [`src/marker.rs`](../src/marker.rs), covered by [`
 | Spot | Marker |
 | --- | --- |
 | Cell | Just after the ghost value, centred vertically in the cell. In a short row the marker shrinks so it never covers a neighbouring row. A row of several cells gets one marker, at the last cell. |
-| Text box (36 pt or taller) | At the bottom of the box, under the caret, which sits where the ghost text starts |
+| Text box (36 pt or taller) | Immediately after the last visible line, including soft wraps and explicit line breaks |
 | Form field (shorter than 36 pt) | After the field's ghost value, with the tip at 70% of the field's height, so the pill hangs below the field |
 | File | After the `→ destination` text on the file's row |
 
-If nothing can be located, a bare marker appears near the top centre of the screen, so Tab is never captured without a visible sign.
+Carry measures each line with the system font it draws. A value that exceeds the available rows ends with a measured ellipsis. The marker stays on the display containing the text. Near a right edge the pill moves below or above the kite, keeping the last word visible. A point between displays cannot receive a handoff.
+
+Carry only offers a form or row when it can draw a ghost for each edit. Memory prompts, background results and the demo can use a fallback marker without a pointer handoff.
 
 ## Keys
 
-- **Tab** accepts. With several form fields, Tab accepts the current field, turns its ghost dark and moves the marker to the next field (`Marker at stop 2 of 2` in the log). The last Tab writes every field through the shared executor at once, with the usual precheck and read-back. Esc part-way through writes nothing.
-- **Esc** dismisses. Typing, clicking or switching apps ignores the suggestion.
-- **⌘↵** accepts every row of a multi-row table offer. It has no hint on screen.
+- **Tab** accepts the preview with one plain press. The pointer sits at the end of the bottommost suggestion. On the same row it follows the rightmost edit. Carry rechecks every field before writing and reads back the result. In a live request, one tap also accepts an explicitly requested group of rows.
+- **Esc** dismisses without writing. Typing, clicking, changing apps or losing the visible marker interrupts the offer. Modified and repeated Tab events never approve it.
+- **⌘↵** accepts every row of a multi-row scenario when all rows are visible. Plain Tab keeps the primary row and its linked changes.
 
 ## Talk
 
 While a talk key is held, the pill shows `● listening` in the cursor colour. The transcript then appears briefly as grey text in the pill. See [Talk to Carry](talk.md).
 
 ## After Tab
+
+Once Carry verifies a foreground change accepted with **Tab**, macOS moves the pointer to the visible kite tip without clicking. A different pointer position, a held mouse button, a different foreground app or a missing marker or display cancels the handoff. Esc, ⌘↵, failed checks, fallback markers, background jobs and memory prompts leave the pointer alone. The operator keeps its own cursor behavior.
 
 - **Verified:** the `⇥ tab` in the pill becomes `✓` in the cursor colour. The ghost fades at once, because the real value is now in place, and the marker fades 0.6 s later.
 - **Not verified or stale:** the cursor and the pill's `×` turn amber (`#E08A00`). Ghost and marker stay for 1.2 s, then fade. Nothing is written when the context changed.
@@ -39,6 +43,6 @@ The full receipt (`carry_agent::receipt()`) goes only to the terminal and to **R
 
 ## Code
 
-- [`src/macos/ui/marker.rs`](../src/macos/ui/marker.rs) draws the marker and runs an `Offer`: hold keys, step through the stops, settle.
+- [`src/macos/ui/marker.rs`](../src/macos/ui/marker.rs) draws the marker, waits for one response and settles the offer.
 - [`src/macos/ui/ghost.rs`](../src/macos/ui/ghost.rs) draws the ghost values.
-- `offer::shown` in [`src/macos/offer.rs`](../src/macos/offer.rs) turns a located change into ghosts and marker stops. `--offer`, `--suggest`, `--both`, the menu-bar shell and the live loop all use it.
+- `offer::shown` in [`src/macos/offer.rs`](../src/macos/offer.rs) prepares a complete set of ghosts and selects one marker for `--offer`, `--suggest` and the live loop.

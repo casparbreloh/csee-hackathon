@@ -6,13 +6,31 @@ use carry_agent::{
 };
 use std::collections::VecDeque;
 
-pub const GAP: f64 = 6.;
-pub const RADIUS: f64 = 14.;
-pub const BACKGROUND: u32 = 0x111317;
-pub const SECONDARY: u32 = 0x9aa0b2;
-pub const DONE_MS: u64 = 2_400;
+pub const DONE_MS: u64 = 1_000;
 pub const SAID_MS: u64 = 4_000;
 pub const CHOICES: usize = 9;
+
+pub struct QuestionKeys {
+    owner: Option<i32>,
+    choices: usize,
+}
+
+impl QuestionKeys {
+    pub fn new(owner: Option<i32>, choices: usize) -> Self {
+        Self { owner, choices }
+    }
+
+    pub fn press(&mut self, current: Option<i32>, key: Option<char>, plain: bool) -> Option<char> {
+        let owner = self.owner.take()?;
+        let key = key?;
+        let offered = key == '\u{1b}'
+            || key
+                .to_digit(10)
+                .is_some_and(|digit| (1..=self.choices.min(CHOICES)).contains(&(digit as usize)));
+        (plain && current == Some(owner) && offered).then_some(key)
+    }
+}
+
 pub const FORGET_ALL: &str = "Forget all";
 const FORGET: &str = "✕ ";
 const RECALLS: [&str; 6] = [
@@ -32,28 +50,6 @@ pub struct Display {
     pub top_inset: f64,
     pub menu_bar: f64,
     pub notch: Option<(f64, f64)>,
-}
-
-pub fn place(display: &Display, width: f64, height: f64) -> Rect {
-    let frame = display.frame;
-    let (centre, width, top) = match display.notch {
-        Some((left, right)) if display.top_inset > 0. && right > left => (
-            (left + right) / 2.,
-            width.max(right - left),
-            display.top_inset,
-        ),
-        _ => (frame.x + frame.width / 2., width, display.menu_bar),
-    };
-    let width = width.min(frame.width);
-    let x = (centre - width / 2.)
-        .max(frame.x)
-        .min(frame.x + frame.width - width);
-    Rect {
-        x,
-        y: frame.y + top + GAP,
-        width,
-        height,
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +235,56 @@ pub enum View {
         line: String,
         verified: bool,
     },
+    Working {
+        step: usize,
+        action: String,
+    },
+    Waiting {
+        question: String,
+    },
+}
+
+pub fn working_line(step: usize, action: &str) -> String {
+    match step {
+        0 => action.trim().to_owned(),
+        step => format!("Step {step} · {}", action.trim()),
+    }
+}
+
+pub fn waiting_line(question: &str) -> String {
+    format!("Waiting for you: {}", question.trim())
+}
+
+pub const APPROVE: &str = "Approve";
+pub const STOP: &str = "Stop";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobAnswer {
+    Approve,
+    Stop,
+}
+
+pub fn job_options(view: &View) -> Vec<String> {
+    match view {
+        View::Waiting { .. } => vec![APPROVE.into(), STOP.into()],
+        View::Working { .. } => vec![STOP.into()],
+        _ => Vec::new(),
+    }
+}
+
+pub fn job_choice(view: &View, choice: usize) -> Option<JobAnswer> {
+    match job_options(view).get(choice).map(String::as_str) {
+        Some(APPROVE) => Some(JobAnswer::Approve),
+        Some(STOP) => Some(JobAnswer::Stop),
+        _ => None,
+    }
+}
+
+pub fn listened(view: &View, chatting: bool) -> usize {
+    match view {
+        View::Question { options, .. } if !chatting => options.len(),
+        _ => 0,
+    }
 }
 
 #[derive(Debug)]
@@ -246,11 +292,12 @@ pub struct Island {
     view: View,
     chat: bool,
     active: bool,
-    drawing: bool,
     since_ms: u64,
     history: History,
     key: &'static str,
     hears: bool,
+    hovered: bool,
+    progress: Option<(usize, usize)>,
 }
 
 impl Island {
@@ -259,11 +306,12 @@ impl Island {
             view: View::Compact,
             chat: false,
             active,
-            drawing: false,
             since_ms: 0,
             history: History::default(),
             key: "right ⌥",
             hears: true,
+            hovered: false,
+            progress: None,
         }
     }
 
@@ -309,30 +357,32 @@ impl Island {
         self.chat
     }
 
-    pub fn drawing(&self) -> bool {
-        self.drawing
-    }
-
     pub fn expanded(&self) -> bool {
         self.chat || self.view != View::Compact
     }
 
-    pub fn caption(&self) -> &'static str {
-        if self.drawing {
-            "Carry · drawing"
-        } else if self.active {
-            "Carry · watching"
-        } else {
-            "Carry · paused"
-        }
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    pub fn hover(&mut self, over: bool) {
+        self.hovered = over;
+    }
+
+    pub fn hovering(&self) -> bool {
+        self.hovered && !self.chat && self.view == View::Compact
+    }
+
+    pub fn background(&mut self, progress: Option<(usize, usize)>) {
+        self.progress = progress;
+    }
+
+    pub fn progress(&self) -> Option<(usize, usize)> {
+        self.progress
     }
 
     pub fn activate(&mut self, active: bool) {
         self.active = active;
-    }
-
-    pub fn draw(&mut self, drawing: bool) {
-        self.drawing = drawing;
     }
 
     pub fn tap(&mut self) {
@@ -438,6 +488,28 @@ impl Island {
             verified,
         };
         self.since_ms = now_ms;
+    }
+
+    pub fn working(&mut self, step: usize, action: &str) {
+        self.chat = false;
+        self.view = View::Working {
+            step,
+            action: action.trim().to_owned(),
+        };
+    }
+
+    pub fn waiting(&mut self, question: &str) {
+        let turn = Turn::Question {
+            question: waiting_line(question),
+            options: Vec::new(),
+        };
+        if self.history.last() != Some(&turn) {
+            self.history.push(turn);
+        }
+        self.chat = false;
+        self.view = View::Waiting {
+            question: question.trim().to_owned(),
+        };
     }
 
     pub fn dismissed(&mut self) {

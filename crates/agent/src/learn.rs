@@ -202,6 +202,50 @@ impl From<Example> for Demonstration {
     }
 }
 
+impl Delta {
+    fn describe(&self, name: &str) -> String {
+        match self.before.as_deref().filter(|before| !blank(before)) {
+            Some(before) => format!("{name} {before} → {}", self.after),
+            None => format!("{name} → {}", self.after),
+        }
+    }
+}
+
+impl Net {
+    fn describe(&self) -> String {
+        match self {
+            Net::Cells { table, cells } => format!(
+                "{table}: {}",
+                cells
+                    .iter()
+                    .map(|(column, delta)| delta.describe(column))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Net::Text { fields } => format!(
+                "form: {}",
+                fields
+                    .values()
+                    .map(|(label, delta)| delta.describe(label))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Net::File { name, from, to } => format!("file {name}: {from} → {to}"),
+        }
+    }
+}
+
+impl Example {
+    fn describe(&self) -> String {
+        format!(
+            "{} · {} · {}",
+            self.app,
+            self.item.as_str(),
+            self.net.describe()
+        )
+    }
+}
+
 impl Pattern {
     pub(crate) fn title(&self) -> &'static str {
         match self.shape {
@@ -482,6 +526,39 @@ impl History {
         patterns
     }
 
+    pub(crate) fn recent(&self, most: usize) -> Vec<String> {
+        let examples = self.examples();
+        let skip = examples.len().saturating_sub(most);
+        examples.iter().skip(skip).map(Example::describe).collect()
+    }
+
+    pub(crate) fn routines(&self) -> Vec<String> {
+        let mut groups: BTreeMap<Pattern, Vec<Example>> = BTreeMap::new();
+        for example in self.examples() {
+            let pattern = Pattern {
+                app: example.app.clone(),
+                shape: example.net.shape(),
+            };
+            groups.entry(pattern).or_default().push(example);
+        }
+        groups
+            .into_iter()
+            .map(|(pattern, examples)| {
+                let state = if examples.len() >= MIN_EXAMPLES {
+                    "learned routine"
+                } else {
+                    "only one example so far"
+                };
+                format!(
+                    "{state} · {} · {} · {}",
+                    pattern.app,
+                    pattern.title(),
+                    describe(&examples)
+                )
+            })
+            .collect()
+    }
+
     pub fn learned(&self, landing: &Landing) -> Option<Learned> {
         let mut groups: Vec<(Shape, Vec<Example>)> = Vec::new();
         for example in self.examples() {
@@ -555,7 +632,33 @@ fn choose(candidates: Vec<(Value, String)>, latest: &str) -> Choice {
     }
 }
 
+fn describe(examples: &[Example]) -> String {
+    examples
+        .iter()
+        .rev()
+        .take(MAX_EXAMPLES)
+        .rev()
+        .map(|example| format!("{} ({})", example.item.as_str(), example.net.describe()))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 impl Learned {
+    pub(crate) fn items(&self) -> Vec<&str> {
+        self.examples
+            .iter()
+            .map(|example| example.item.as_str())
+            .collect()
+    }
+
+    pub(crate) fn describe(&self) -> String {
+        format!(
+            "learned routine from {} examples: {}",
+            self.examples.len(),
+            describe(&self.examples)
+        )
+    }
+
     pub(crate) fn observation_ids(&self) -> impl Iterator<Item = Option<&str>> {
         self.examples
             .iter()

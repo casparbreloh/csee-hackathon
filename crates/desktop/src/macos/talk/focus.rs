@@ -1,8 +1,8 @@
 use super::super::{Result, numbers::apple_script, text::Accessibility};
-use carry_agent::{request::Focus, text::Form};
+use carry_agent::request::Focus;
 use carry_desktop::{
     speech::{hints as short, table_hints},
-    talk::{files, selection},
+    talk::{files, form::FocusedField, selection},
 };
 use objc2_app_kit::NSWorkspace;
 use std::{env, fs, path::PathBuf};
@@ -107,42 +107,59 @@ fn numbers() -> Result<Option<Focus>> {
     }))
 }
 
-pub(in crate::macos) fn hints() -> Result<Vec<String>> {
-    let Some(app) = front_app() else {
-        return Ok(Vec::new());
-    };
-    if app == "Numbers" {
-        return Ok(grid()?
-            .map(|(_, range, grid)| table_hints(&grid, &range))
-            .unwrap_or_default());
+pub(super) fn transcript_field() -> Option<FocusedField> {
+    let app = front_app()?;
+    if matches!(app.as_str(), "Numbers" | "Finder") {
+        return None;
     }
-    let slots = Form::slots(&mut Accessibility::of(Some(&app))?)?;
-    Ok(short(
-        slots
-            .iter()
-            .filter(|slot| !slot.secure)
-            .flat_map(|slot| [&slot.label, &slot.value]),
-    ))
+    Accessibility::of(Some(&app))
+        .ok()?
+        .read()
+        .ok()?
+        .focused
+        .clone()
 }
 
-pub(in crate::macos) fn focus() -> Result<Option<Focus>> {
+pub(super) fn hints() -> Result<(Vec<String>, Option<FocusedField>)> {
+    let Some(app) = front_app() else {
+        return Ok(Default::default());
+    };
+    if app == "Numbers" {
+        let words = grid()?
+            .map(|(_, range, grid)| table_hints(&grid, &range))
+            .unwrap_or_default();
+        return Ok((words, None));
+    }
+    let mut surface = Accessibility::of(Some(&app))?;
+    let form = surface.read()?;
+    let words = short(
+        form.fields
+            .iter()
+            .map(|entry| &entry.slot)
+            .filter(|slot| !slot.secure)
+            .flat_map(|slot| [&slot.label, &slot.value]),
+    );
+    let target = if app == "Finder" {
+        None
+    } else {
+        form.focused.clone()
+    };
+    Ok((words, target))
+}
+
+pub(in crate::macos) fn focus(field: Option<&FocusedField>) -> Result<Option<Focus>> {
     let Some(app) = front_app() else {
         return Ok(None);
     };
+    if field.is_some_and(|field| !field.in_app(&app)) {
+        return Ok(None);
+    }
     if app == "Numbers" {
         return numbers();
     }
     if app == "Finder" {
         return finder();
     }
-    let labels = Form::slots(&mut Accessibility::of(Some(&app))?)?
-        .into_iter()
-        .filter(|slot| !slot.secure)
-        .map(|slot| slot.label)
-        .collect::<Vec<_>>();
-    Ok((!labels.is_empty()).then_some(Focus::Form {
-        app,
-        labels,
-        field: None,
-    }))
+    let mut surface = Accessibility::of(Some(&app))?;
+    Ok(surface.read()?.focus(&app, field))
 }

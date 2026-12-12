@@ -128,6 +128,10 @@ export CARRY_FILE_ROOT=$DEMO
 app_start --shell --live "$CONFIG"
 wait_for '^Talk: tap ' 15
 check "talk is ready" $? "$(grep -E '^Talk' "$LOG" | paste -sd ';' -)" || finish
+if [ "${E2E_SPEECH:-audio}" = audio ]; then
+    grep -q '^Talk: tap .* · Apple on-device · .* · file$' "$LOG"
+    check "on-device recognition for the recording" $? || finish
+fi
 grep -q "^Talk model: $([ "$MODE" = model ] && echo "${CARRY_MODEL:-gpt}" || echo none)" "$LOG"
 check "talk uses the $MODE" $? "$(grep '^Talk model' "$LOG")"
 wait_for '^Status: watching' 10

@@ -13,6 +13,7 @@ fn ambient_observation_requires_an_explicit_scope_and_rejects_replayed_keys() {
     for args in [
         vec![],
         vec!["--browser", "default"],
+        vec!["--browser", "default", "--langfuse"],
         vec!["--browser", "work", "--app", "Studio"],
         vec!["--browser", "work", "--script", "tab"],
         vec!["--app", "Studio"],
@@ -26,6 +27,7 @@ fn ambient_observation_requires_an_explicit_scope_and_rejects_replayed_keys() {
             .output()
             .unwrap();
         assert_eq!(result.status.code(), Some(2));
+        assert!(result.stderr.starts_with(b"carry --browser"));
         assert!(result.stdout.is_empty());
         let files = temp
             .path()

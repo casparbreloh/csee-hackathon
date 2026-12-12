@@ -4,8 +4,9 @@ Hold a key, speak, and let go. Carry answers the way it always does: grey ghosts
 
 | Key | Intent | Example |
 | --- | --- | --- |
-| Hold **right ⌥** anywhere | **Do**: an explicit request about what is selected or drawn | Three Queue cells selected in Numbers: "Set these to Vendor review" |
+| Hold **right ⌥** anywhere | **Do** uses the current selection or focused field | Select three Queue cells in Numbers and say “Set these to Vendor review” |
 | Hold **Tab** while a suggestion shows | **Correct** the visible suggestion | "No, Purchasing" |
+| Hold **right ⌥** or type in the island | **Operate**: a task for the operator, run on copies in the VM | "Carry, do rename the three scans in Inbox to their invoice numbers" |
 
 ## Keys
 
@@ -20,15 +21,11 @@ For Do, the [island](island.md) shows the waveform while the key is held, then t
 
 ## Speech
 
-`carry_desktop::talk::Speech` is the engine seam (`start`, `finish`, `cancel`). The microphone records once; one or two local engines then read that recording.
+Carry transcribes speech on the Mac with Apple's `SFSpeechRecognizer`. The microphone records to a temporary WAV file while the key is held. When you release the key, Carry requests on-device recognition and removes the recording after the attempt. Cancelling also deletes the recording.
 
-- **Engine setting.** Set `SpeechEngine` in the user defaults of `carry-desktop` to `auto` (default), `hex` or `apple`. `auto` and `hex` use [Hex](https://github.com/anomalyco/hex) when it is installed and Apple on-device otherwise; `apple` never looks for Hex. Startup prints the engine (`Talk: … · Hex, Apple on-device fallback · en-US · microphone`), and so does the Permissions window (`Speech engine · …`).
-- **Hex.** Carry looks for `/Applications/Hex.app/Contents/MacOS/hex`, then `~/Applications/Hex.app/…`, then `hex` on `PATH`. A candidate counts only if `hex --version` answers `hex …`, because pwntools also installs a `hex`. On release Carry runs `hex transcribe --json <recording>` and reads `{"status": "transcript", "text": …}`. This works whether or not the Hex app is running; a cold start can take about 10 s. Hex reads its own model and language settings.
-- **Fallback.** If Hex does not start, exits non-zero (4 is `no-speech`), takes longer than `HEX_WAIT` (15 s; it gets SIGINT so its embedded service stops too) or answers no text, Apple on-device transcribes the same recording. The log says which (`Talk: heard by Hex` or `Talk: Hex took too long · Apple on-device answers`), never the transcript. The logic lives in `carry_desktop::speech` and is covered by `tests/speech.rs` with a fake `hex`.
-- **Hints.** On key down Carry reads the focus for hints: column names, the values of the focused column (or of every column but the key column when whole rows are selected) and the selected row keys in Numbers; field labels and non-secret values elsewhere. They are trimmed, deduplicated case-insensitively, at most 40 characters, contain a letter and are capped at 100. Apple gets them as `contextualStrings`. Hex's CLI takes no vocabulary per call, and Carry never edits Hex's own Vocabulary setting. Spoken values still snap to existing spellings afterwards (see [the agent README](../../agent/README.md#explicit-requests)).
-- **Stays local.** Both engines run on the Mac. The temporary WAV is deleted after use, whichever engine answered.
-- **Apple on-device.** `SFSpeechRecognizer` with `requiresOnDeviceRecognition`. The microphone records to a temporary WAV file with `AVAudioRecorder` while the key is held. On release, `SFSpeechURLRecognitionRequest` transcribes it, and the file is deleted. The locale is `en-US`; set `CARRY_SPEECH_LOCALE=de-DE` for German. The grammar understands both.
-- **Audio file seam.** `CARRY_SPEECH_FILE=<audio>` skips the microphone and sends that file to the same engines, for the VM and for tests. `carry-desktop --hear <audio>` transcribes one file with the same engines and exits. Generate fictional speech with `say -o speech.aiff "Set these to Vendor review"`.
+- **Language.** The default is `en-US`. Set `CARRY_SPEECH_LOCALE=de-DE` for German. If the language is unavailable on the device, Carry reports that and stops. Audio stays on the Mac.
+- **Hints.** On key down Carry reads the focus for hints: column names, the values of the focused column (or of every column but the key column when whole rows are selected) and the selected row keys in Numbers; field labels and non-secret values elsewhere. They are trimmed, deduplicated case-insensitively, at most 40 characters, contain a letter and are capped at 100. Apple gets them as `contextualStrings`. Spoken values still snap to existing spellings afterwards (see [the agent README](../../agent/README.md#explicit-requests)).
+- **Recorded speech.** Use `CARRY_SPEECH_FILE=<audio>` to exercise the shortcut with a recording, or `carry-desktop --hear <audio>` to transcribe a file once. Both use the same Apple recognizer. Generate a fictional sample with `say -o speech.aiff "Set these to Vendor review"`.
 - **Transcript seam.** `CARRY_SPEECH_TRANSCRIPT=<text file>` skips recognition entirely. Use it only where Speech Recognition can't be granted, and say so in the results.
 
 ## Permissions

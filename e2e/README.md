@@ -23,6 +23,18 @@ Every runner must hold the one lock in the **main checkout**, `<repo>/target/vm.
 
 ## Run
 
+### Computer use in the VM
+
+`e2e/computer-use.sh form|send [y|n]|scans` builds a fictional workspace under `target/e2e/computer-use/<scenario>-<time>/Paperwork` and runs `carry-desktop --ask "do: …" <workspace>`. The job runs in `carry-play` under the shared lock. The script answers gate questions with the second argument, then applies with `--background-apply` when the result verified, and writes `ask.log`, `apply.log`, `result.json`, `progress.ndjson`, `readback.txt` and the guest's final screenshot as `screen.jpg`. Operator v2 shoots only the front window. A full-screen shot (1280 px wide) is cropped to drop the desktop widgets on the left.
+
+- `form`: the fictional [`mailform.swift`](mailform.swift), bundled as `Requests Form.app`, shows `requests-form/R-301.json` with Supplier, Category and Owner fields and Save and Send buttons; the status line reads `Saved` or `Sent` after a press. The goal fills the fields from the note `R-301.rtf` (28 pt, because 12 pt text is unreadable in the 1280 px screenshot) and saves.
+- `send`: the same goal, then Send. The gate asks `Send?` (the fictional app is not a mail app). `y` continues and sends; `n` stops, nothing more is performed and nothing is offered.
+- `scans`: three fictional invoice PDFs from [`scan.swift`](scan.swift) in `Inbox`, renamed and moved to `Invoices`.
+
+The harness requires `jq`. It checks each PDF against its original bytes, including the existing invoice. For Send, it checks the gate decision and reads the form back after approval or compares the whole workspace after refusal. Missing results and failed jobs exit nonzero. Run `bash e2e/computer-use-offline.sh` to test these checks with a fictional CLI and no VM.
+
+Set `CARRY_OPERATOR_STEPS`, `CARRY_OPERATOR_SECONDS` and `CARRY_OPERATOR_SETTLE` on the host. They are forwarded to the guest along with the key, over ssh stdin.
+
 ```sh
 e2e/p104.sh tab   # accept: D6 and Finder both change
 e2e/p104.sh esc   # dismiss: nothing changes
@@ -139,8 +151,19 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Own write | Selecting an example row commits the cell Carry wrote. The log reports it as Carry's own write, not an example. No offer follows, and the history stays at 2. |
 | Esc | Selecting T-205 offers it. Esc writes nothing. |
 | Disagreement | `Refund` on X-11 and `Exchange` on X-12, then X-13: Carry stays quiet and writes nothing. |
-| Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. Tab through both writes them, and System Events reads them back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
+| Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. One plain Tab fills both fields. System Events reads each value back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
 | Finder | Scan-01 and Scan-02 moved from Inbox to Filed with ⌘C and ⌥⌘V. Selecting Scan-03 offers the move. Tab moves it, and the read-back shows Scan-04 still in Inbox. Carry's own move is not an example, with no new offer. Only the three accepted offers wrote. |
+
+## What `demo` proves
+
+`e2e/demo.sh` runs the [demo kit](demo/README.md): 48 fictional purchase requests with one shared prefix and five branches, in Numbers and Finder. The harness types Category and Size with real key events, selects rows with AppleScript and types the request ID in Finder to select the file.
+
+| Step | Proves |
+| --- | --- |
+| prefix | For each open request, Category and Size are typed into its row. No trigger and no offer follow. |
+| branches A to E | After the row and then the file are selected, the offer in Numbers writes that branch's Queue, Owner and Folder and moves the file to its folder. It changes nothing by itself. Tab verifies both changes, and Numbers and the folder read them back. |
+| Esc | P-248 (branch B) is offered, and Esc writes nothing |
+| conflicts | Software + Large and New vendor + Large get no offer, and nothing is written. Carry doesn't ask in the island yet. |
 
 ## What `memory` proves
 
@@ -207,16 +230,15 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 
 ## What `island` proves
 
-`e2e/island.sh` starts the live shell with `purchase.json` and drives the [Carry island](../crates/desktop/docs/island.md) with real key and mouse events: `input hold ropt 0.06` taps right ⌥, `input type` and `return` chat, and with `E2E_DRAW=1` `input drag X,Y …` draws. Speech goes through `CARRY_SPEECH_TRANSCRIPT`. The data is the fictional purchase table P-100 to P-110. Island screenshots are cropped to the island's logged frame.
+`e2e/island.sh` starts the live shell with `purchase.json` and drives the [Carry island](../crates/desktop/docs/island.md) with real key and mouse events. `input hold ropt 0.06` taps right ⌥. `input type` and `return` send the chat request. Speech goes through `CARRY_SPEECH_TRANSCRIPT`. The data is the fictional purchase table P-100 to P-110. Island screenshots are cropped to the island's logged frame.
 
 | Step | Proves |
 | --- | --- |
-| placement | The compact island reads `Carry · watching`, centred top under the menu bar (no notch in the VM) |
+| placement | The idle notch shows only the watching dot and hangs from the top centre at menu-bar height (no notch in the VM) |
 | (a) Carry active | Off: `Carry · paused`, and a Finder → Numbers handoff gives no trigger and no offer. A tap still opens the chat without taking the front app. On: the handoff offers again, on the marker only. Esc writes nothing. |
 | (b) chat | P-104 to P-106's Queue selected, "set these to Vendor review": the island answers `Set 3 rows to Vendor review`, three ghosts appear, Numbers stays in front and nothing is written. Tab verifies all three, the island shows done and collapses, and the read-back matches. |
 | (c) question | Supplier to Queue selected for two rows, "set these to Hold": the island asks `Which column gets Hold?`. Key 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |
-| (d) draw hidden | By default the menu has no **Draw mode** and the island never says `Carry · drawing`. With `E2E_DRAW=1` the script sets the `CarryDraw` default and runs the drawing case instead: draw mode maps the table, a dragged ring around P-108 to P-110's Queue marks three cells, "set these to Vendor review" shows three ghosts, and Esc writes nothing. |
-| (e) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows the `not understood` miss. Esc in the chat sends nothing. Only the accepted chat wrote. |
+| (d) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows the `not understood` miss. Esc in the chat sends nothing. Only the accepted chat wrote. |
 
 ## What `chat` proves
 

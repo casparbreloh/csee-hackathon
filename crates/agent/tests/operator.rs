@@ -1,13 +1,13 @@
 use carry_agent::{
     Adapter, Applied, Change, Outcome, Target,
     operator::{
-        Act, Actuator, Batch, Bounds, Brief, Demonstration, Expect, Failure, Handled, Hands, Key,
-        Limits, Mark, ModelPilot, Observation, Operator, Pilot, Pixel, Planned, Report, Screen,
-        Stop, Task, Turn,
+        Act, Actuator, Batch, Bounds, Brief, Demonstration, Edited, Expect, Failure, Handled,
+        Hands, Key, Limits, Mark, ModelPilot, Observation, Operator, Pilot, Pixel, Plan, Planned,
+        Relocate, Replay, Report, Screen, Stop, Task, Turn,
     },
 };
 use rig_core::providers::openai::OpenAIConfig;
-use rig_http::test_utils::RecordingHttpClient;
+use rig_http::test_utils::{MockHttpResponse, PacedStreamingClient, SequencedHttpClient};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -26,6 +26,8 @@ struct Form {
     stuck: Vec<u32>,
     written: Vec<Change>,
     reads: usize,
+    admitted: Vec<String>,
+    refuse: Option<Act>,
 }
 
 type World = Rc<RefCell<Form>>;
@@ -88,6 +90,19 @@ impl Hands for Desk {
         }))
     }
 
+    fn admit(&mut self, act: &Act, _: &Observation, change: Option<&Change>) -> Result<(), String> {
+        let mut form = self.0.borrow_mut();
+        let seen = match change {
+            Some(change) => format!("{act} · {}", change.summary),
+            None => act.to_string(),
+        };
+        form.admitted.push(seen);
+        if form.refuse.as_ref() == Some(act) {
+            return Err("the user stopped the run at the safety gate".into());
+        }
+        Ok(())
+    }
+
     fn check(&mut self, expect: &Expect, _: &Observation) -> Result<Option<String>, Failure> {
         let form = self.0.borrow();
         Ok(match expect {
@@ -132,6 +147,8 @@ impl Script {
 }
 
 impl Pilot for Script {
+    type Plan = Batch;
+
     async fn plan(&mut self, brief: &Brief<'_>) -> Result<Batch, Failure> {
         self.calls.set(self.calls.get() + 1);
         self.mismatches
@@ -247,6 +264,7 @@ struct Run {
     world: World,
     writes: bool,
     limits: Limits,
+    demonstration: Option<Demonstration>,
 }
 
 impl Run {
@@ -255,6 +273,7 @@ impl Run {
             world: World::default(),
             writes: false,
             limits: Limits::default(),
+            demonstration: None,
         }
     }
 
@@ -294,8 +313,8 @@ async fn a_met_expectation_inside_a_batch_skips_the_slow_adapter_read_back_until
     assert!(report.verified());
     assert_eq!(
         run.world.borrow().reads,
-        3,
-        "precheck, after the last action, final verification"
+        2,
+        "precheck, then one read after the last action that the final verification reuses"
     );
 }
 
@@ -341,6 +360,8 @@ struct Replanner {
 }
 
 impl Pilot for Replanner {
+    type Plan = Batch;
+
     async fn plan(&mut self, brief: &Brief<'_>) -> Result<Batch, Failure> {
         if brief.mismatch.is_some() {
             (self.on_replan)();
@@ -365,7 +386,7 @@ impl Run {
             desk: Desk(self.world.clone()),
             limits: self.limits,
             writable: vec![self.writes],
-            demonstration: None,
+            demonstration: self.demonstration.clone(),
         };
         let mut shown = Vec::new();
         let report = operator
@@ -450,8 +471,8 @@ async fn a_verified_write_is_not_read_back_again_before_the_final_verification()
     assert!(report.verified());
     assert_eq!(
         run.world.borrow().reads,
-        3,
-        "precheck, the executor's own read-back, final verification"
+        2,
+        "precheck, then the executor's own read-back, which the final verification reuses"
     );
 }
 
@@ -635,7 +656,11 @@ async fn a_change_that_already_holds_is_never_operated_or_claimed() {
     let calls = pilot.calls.clone();
     let (report, _) = run.go(pilot, &never).await;
     assert_eq!(report.stop, Stop::AlreadyDone);
-    assert_eq!(calls.get(), 0);
+    assert_eq!(calls.get(), 1, "asked while the precheck ran");
+    assert_eq!(report.calls, 0);
+    assert!(report.turns.is_empty());
+    assert!(run.world.borrow().performed.is_empty());
+    assert!(report.applied.is_empty());
 }
 
 #[test]
@@ -652,6 +677,7 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
             {"act": {"key": "return"}, "expect": null},
             {"act": {"click": {"x": 4, "y": 5}}, "expect": null},
             {"act": {"write": 0}, "expect": null},
+            {"act": {"file": {"from": "Inbox/Scan-01.pdf", "to": "Invoices/INV-4101.pdf"}}, "expect": null},
             {"act": {"done": true}, "expect": null}
         ],
         "reason": "fill the form"
@@ -682,6 +708,12 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
                 click: Pixel { x: 4, y: 5 }
             },
             &Act::Write { write: 0 },
+            &Act::File {
+                file: Relocate {
+                    from: "Inbox/Scan-01.pdf".into(),
+                    to: "Invoices/INV-4101.pdf".into()
+                }
+            },
             &Act::Done { done: true },
         ]
     );
@@ -704,6 +736,9 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
         json!({"key": "escape"}),
         json!({"set": 7}),
         json!({"drag": 7}),
+        json!({"file": {"from": "Inbox/Scan-01.pdf"}}),
+        json!({"file": "Inbox/Scan-01.pdf"}),
+        json!({"file": {"from": "a", "to": "b", "overwrite": true}}),
     ] {
         assert!(
             serde_json::from_value::<Act>(invalid.clone()).is_err(),
@@ -712,13 +747,56 @@ fn the_model_answers_element_addressed_actions_and_invalid_shapes_are_rejected()
     }
 }
 
-fn reply(batch: Value) -> String {
-    json!({
-        "id": "resp_test", "model": "gpt-5.4", "status": "completed",
-        "output": [{"type":"message", "id":"msg_test", "role":"assistant", "status":"completed",
-            "content":[{"type":"output_text","text":batch.to_string(),"annotations":[]}]}]
-    })
-    .to_string()
+fn streamed(text: &str, finished: bool) -> String {
+    let message = json!({"type": "message", "id": "msg_test", "role": "assistant", "status": "completed",
+        "content": [{"type": "output_text", "annotations": [], "logprobs": [], "text": text}]});
+    let response = |status: &str, output: Value| {
+        json!({"id": "resp_test", "object": "response", "created_at": 0, "status": status,
+            "model": "gpt-5.4", "output": output, "tools": []})
+    };
+    let mut events = vec![
+        json!({"type": "response.created", "sequence_number": 0, "response": response("in_progress", json!([]))}),
+        json!({"type": "response.output_item.added", "output_index": 0, "sequence_number": 1,
+            "item": {"type": "message", "id": "msg_test", "role": "assistant", "status": "in_progress", "content": []}}),
+    ];
+    let middle = (0..=text.len() / 2)
+        .rev()
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or_default();
+    for piece in [&text[..middle], &text[middle..]] {
+        events.push(
+            json!({"type": "response.output_text.delta", "item_id": "msg_test", "output_index": 0,
+            "content_index": 0, "sequence_number": events.len(), "delta": piece}),
+        );
+    }
+    if finished {
+        events.push(
+            json!({"type": "response.output_item.done", "output_index": 0,
+            "sequence_number": events.len(), "item": message.clone()}),
+        );
+        events.push(
+            json!({"type": "response.completed", "sequence_number": events.len(),
+            "response": response("completed", json!([message]))}),
+        );
+    }
+    events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect()
+}
+
+fn replies(batches: impl IntoIterator<Item = Value>) -> SequencedHttpClient {
+    SequencedHttpClient::new(batches.into_iter().map(|batch| {
+        MockHttpResponse::success_typed(streamed(&batch.to_string(), true), "text/event-stream")
+    }))
+}
+
+async fn drain(plan: &mut impl Plan) -> Vec<Planned> {
+    let mut steps = Vec::new();
+    while let Some(step) = plan.next().await.unwrap() {
+        steps.push(step);
+    }
+    steps
 }
 
 fn answer() -> Value {
@@ -728,33 +806,49 @@ fn answer() -> Value {
     })
 }
 
+fn brief<'a>(
+    task: &'a Task,
+    frame: &'a Observation,
+    mismatch: Option<&'a str>,
+    writable: &'a [bool],
+) -> Brief<'a> {
+    Brief {
+        task,
+        turns: &[],
+        frame,
+        mismatch,
+        demonstration: None,
+        writable,
+    }
+}
+
 #[tokio::test]
 async fn the_model_pilot_sends_the_marked_window_and_elements_but_never_a_secure_value() {
-    let http = RecordingHttpClient::new(reply(answer()));
+    let http = replies([answer()]);
     let client = OpenAIConfig::new("test").connect(http.clone());
     let mut pilot = ModelPilot::new(client, "gpt-5.4", Some("low".into()));
     let observed = frame(&Form::default());
     let task = task();
-    let batch = pilot
-        .plan(&Brief {
-            task: &task,
-            turns: &[],
-            frame: &observed,
-            mismatch: None,
-            demonstration: None,
-            writable: &[true],
-        })
+    let mut plan = pilot
+        .plan(&brief(&task, &observed, None, &[true]))
         .await
         .unwrap();
-    assert_eq!(batch.steps, [set(1, "Sam Rivera")]);
+    assert_eq!(drain(&mut plan).await, [set(1, "Sam Rivera")]);
+    assert_eq!(plan.reason(), "fill Owner");
     let sent: Value = serde_json::from_slice(&http.requests()[0].body).unwrap();
     let body = sent.to_string();
+    assert_eq!(sent["stream"], true);
+    assert!(
+        body.find("Request R-502 window, set Owner").unwrap() < body.find("AXTextField").unwrap(),
+        "the task comes before the window's elements"
+    );
     assert!(body.contains("data:image/png;base64,iVBORw0KGgpmaWN0aW9uYWw="));
     assert!(
         body.contains(r#"[1] AXTextField \\\"Owner\\\" = \\\"\\\""#),
         "{body}"
     );
     assert!(body.contains("Request R-502"));
+    assert!(!body.contains("Finder list view"));
     assert!(body.contains("Passphrase"));
     assert!(!body.contains(SECRET));
     assert_eq!(sent["reasoning"]["effort"], "low");
@@ -771,23 +865,59 @@ async fn the_model_pilot_sends_the_marked_window_and_elements_but_never_a_secure
 }
 
 #[tokio::test]
+async fn renames_and_moves_go_through_the_file_action_not_finder_keys() {
+    let http = replies([json!({
+        "steps": [{"act": {"file": {"from": "Inbox/Scan-01.pdf", "to": "Invoices/INV-4101.pdf"}}, "expect": null}],
+        "reason": "file the scan",
+    })]);
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let mut pilot = ModelPilot::new(client, "gpt-5.4", None);
+    let observed = Observation {
+        app: "Finder".into(),
+        title: "Paperwork".into(),
+        marks: vec![mark(1, "AXRow", "Inbox", None)],
+        ..frame(&Form::default())
+    };
+    let task = Task {
+        goal: "Rename the scan in Inbox to its invoice number and move it to Invoices".into(),
+        changes: vec![],
+    };
+    let mut plan = pilot
+        .plan(&brief(&task, &observed, None, &[]))
+        .await
+        .unwrap();
+    assert_eq!(
+        drain(&mut plan).await[0].act,
+        Act::File {
+            file: Relocate {
+                from: "Inbox/Scan-01.pdf".into(),
+                to: "Invoices/INV-4101.pdf".into()
+            }
+        }
+    );
+    let body = String::from_utf8_lossy(&http.requests()[0].body).into_owned();
+    assert!(body.contains("renames or moves one file inside the folder of copies"));
+    assert!(body.contains("instead of Finder keys or dragging"));
+    assert!(!body.contains("Finder list view"));
+}
+
+#[tokio::test]
 async fn a_replan_names_the_mismatch_and_raises_the_reasoning_effort() {
-    let http = RecordingHttpClient::new(reply(answer()));
+    let http = replies([answer()]);
     let client = OpenAIConfig::new("test").connect(http.clone());
     let mut pilot = ModelPilot::new(client, "gpt-5.4", Some("low".into()));
     let observed = frame(&Form::default());
     let task = task();
-    pilot
-        .plan(&Brief {
-            task: &task,
-            turns: &[],
-            frame: &observed,
-            mismatch: Some("[1] reads “”, expected “Sam Rivera”"),
-            demonstration: None,
-            writable: &[false],
-        })
+    let mut plan = pilot
+        .plan(&brief(
+            &task,
+            &observed,
+            Some("[1] reads “”, expected “Sam Rivera”"),
+            &[false],
+        ))
         .await
         .unwrap();
+    drain(&mut plan).await;
     let sent: Value = serde_json::from_slice(&http.requests()[0].body).unwrap();
     assert_eq!(sent["reasoning"]["effort"], "medium");
     assert!(sent.to_string().contains("expected “Sam Rivera”"));
@@ -795,7 +925,7 @@ async fn a_replan_names_the_mismatch_and_raises_the_reasoning_effort() {
 
 #[tokio::test]
 async fn a_demonstration_goes_into_the_prompt_as_steps_and_keyframes_before_the_screenshot() {
-    let http = RecordingHttpClient::new(reply(answer()));
+    let http = replies([answer()]);
     let client = OpenAIConfig::new("test").connect(http.clone());
     let mut pilot = ModelPilot::new(client, "gpt-5.4", Some("low".into()));
     let observed = frame(&Form::default());
@@ -806,22 +936,271 @@ async fn a_demonstration_goes_into_the_prompt_as_steps_and_keyframes_before_the_
             "set Owner to \"Alex Kim\"".into(),
         ],
         keyframes: vec![b"\xff\xd8\xff\xe0keyframe-one".to_vec()],
+        ..Demonstration::default()
     };
-    pilot
+    let mut plan = pilot
         .plan(&Brief {
-            task: &task,
-            turns: &[],
-            frame: &observed,
-            mismatch: None,
             demonstration: Some(&demonstration),
-            writable: &[false],
+            ..brief(&task, &observed, None, &[false])
         })
         .await
         .unwrap();
+    drain(&mut plan).await;
     let body = String::from_utf8_lossy(&http.requests()[0].body).into_owned();
     assert!(body.contains("set Owner to \\\\\\\"Alex Kim\\\\\\\"") || body.contains("Alex Kim"));
     assert_eq!(body.matches("input_image").count(), 2);
     let keyframe = body.find("data:image/jpeg;base64,").unwrap();
     let screenshot = body.find("data:image/png;base64,").unwrap();
     assert!(keyframe < screenshot);
+}
+
+#[tokio::test]
+async fn the_gate_sees_every_action_including_writes_and_open_before_it_runs() {
+    let mut run = Run::new();
+    run.writes = true;
+    let pilot = Script::new([vec![
+        step(
+            Act::Open {
+                open: "Requests".into(),
+            },
+            None,
+        ),
+        step(
+            Act::Click {
+                click: Pixel { x: 5, y: 5 },
+            },
+            None,
+        ),
+        step(Act::Write { write: 0 }, None),
+    ]]);
+    let (report, _) = run.go(pilot, &never).await;
+    assert!(report.verified());
+    assert_eq!(
+        run.world.borrow().admitted,
+        [
+            "Open Requests",
+            "Click at 5, 5",
+            "Write change 0 · Fill R-502"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_action_the_gate_stops_never_reaches_the_hands_or_the_adapter() {
+    let mut run = Run::new();
+    run.writes = true;
+    run.world.borrow_mut().refuse = Some(Act::Write { write: 0 });
+    let pilot = Script::new([vec![step(Act::Write { write: 0 }, None)]]);
+    let (report, shown) = run.go(pilot, &|| false).await;
+    assert_eq!(
+        shown[0],
+        "Write change 0 · refused: the user stopped the run at the safety gate"
+    );
+    assert!(run.world.borrow().written.is_empty());
+    assert!(!report.verified());
+    let run = Run::new();
+    run.world.borrow_mut().refuse = Some(Act::Press { press: 3 });
+    let (_, shown) = run
+        .go(
+            Script::new([vec![step(Act::Press { press: 3 }, None)]]),
+            &never,
+        )
+        .await;
+    assert!(shown[0].contains("refused"), "{shown:?}");
+    assert!(run.world.borrow().performed.is_empty());
+}
+
+async fn check_replan_budget(requested: usize, expected: usize) {
+    let mut run = Run::new();
+    run.limits.replans = requested;
+    run.world.borrow_mut().stuck = vec![1];
+    let stuck = || vec![set(1, "Sam Rivera")];
+    let clean = || vec![step(Act::Press { press: 3 }, None)];
+    let pilot = Script::new([
+        stuck(),
+        clean(),
+        stuck(),
+        clean(),
+        stuck(),
+        clean(),
+        stuck(),
+        clean(),
+        stuck(),
+        clean(),
+    ]);
+    let calls = pilot.calls.clone();
+    let (report, _) = run.go(pilot, &never).await;
+    assert_eq!(report.stop, Stop::Replans(expected));
+    assert_eq!(calls.get(), 2 * expected + 1, "no call past the limit");
+    assert_eq!(
+        report.stop.to_string(),
+        format!("Stopped after {expected} replans. Nothing claimed.")
+    );
+    assert!(report.applied.is_empty());
+}
+
+#[tokio::test]
+async fn a_run_stops_after_four_replans_even_when_clean_batches_reset_the_mismatch() {
+    check_replan_budget(Limits::default().replans, 4).await;
+}
+
+#[tokio::test]
+async fn a_larger_budget_cannot_authorize_a_fifth_replan() {
+    check_replan_budget(5, 4).await;
+}
+
+#[tokio::test]
+async fn a_lower_replan_budget_is_respected() {
+    check_replan_budget(2, 2).await;
+}
+
+#[tokio::test]
+async fn a_streamed_step_runs_as_soon_as_it_parses_while_the_rest_of_the_reply_is_still_coming() {
+    let text = r#"{"steps":[{"act":{"write":0},"expect":null},{"act":{"press":3},"exp"#;
+    let http = PacedStreamingClient {
+        chunks: vec![streamed(text, false).leak()],
+        gap: Duration::from_millis(1),
+    };
+    let client = OpenAIConfig::new("test").connect(http);
+    let world = World::default();
+    let task = task();
+    let mut adapter = Fields {
+        world: world.clone(),
+        writes: true,
+    };
+    let mut operator = Operator {
+        pilot: ModelPilot::new(client, "gpt-5.4", Some("low".into())),
+        desk: Desk(world.clone()),
+        limits: Limits::default(),
+        writable: vec![true],
+        demonstration: None,
+    };
+    let report = tokio::time::timeout(
+        Duration::from_secs(10),
+        operator.run(
+            &task,
+            &mut [(
+                &task.changes[0],
+                &mut adapter as &mut dyn Adapter<Error = String>,
+            )],
+            &never,
+            &mut |_| {},
+        ),
+    )
+    .await
+    .expect("the run must not wait for the rest of the reply");
+    assert!(report.verified());
+    assert_eq!(report.turns.len(), 1);
+    assert_eq!(report.turns[0].by, Some(Actuator::Adapter));
+    assert!(world.borrow().performed.is_empty());
+    let timings = operator.pilot.timings();
+    assert_eq!(timings.len(), 1);
+    assert!(!timings[0].finished, "the reply never finished");
+    assert!(timings[0].first_step.is_some());
+}
+
+#[tokio::test]
+async fn a_hands_action_makes_every_earlier_read_stale_so_the_final_verification_reads_again() {
+    let run = Run::new();
+    let (report, _) = run
+        .go(
+            Script::new([vec![set(1, "Sam Rivera")], vec![set(2, "Vendor review")]]),
+            &never,
+        )
+        .await;
+    assert!(report.verified());
+    assert_eq!(
+        run.world.borrow().reads,
+        3,
+        "precheck, after the Owner batch, after the Queue batch; the final verification reuses the last read"
+    );
+}
+
+fn shown(edits: &[(&str, &str)]) -> Demonstration {
+    Demonstration {
+        steps: vec!["Requests · Request R-501 · Owner = \"Alex Kim\"".into()],
+        edits: edits
+            .iter()
+            .map(|(role, label)| Edited {
+                app: "Requests".into(),
+                window: None,
+                role: Some((*role).into()),
+                label: Some((*label).into()),
+            })
+            .collect(),
+        ..Demonstration::default()
+    }
+}
+
+#[tokio::test]
+async fn a_matching_demonstration_is_replayed_by_label_and_role_with_the_task_values_and_no_model_call()
+ {
+    let mut run = Run::new();
+    run.demonstration = Some(shown(&[("AXTextField", "Owner"), ("AXTextField", "Queue")]));
+    let script = Script::new([fill()]);
+    let calls = script.calls.clone();
+    let (report, shown) = run.go_with(Replay::new(script, None), &never).await;
+    assert!(report.verified());
+    assert_eq!(calls.get(), 0);
+    assert_eq!(
+        shown,
+        [
+            "Set [1] to “Sam Rivera” · ax",
+            "Set [2] to “Vendor review” · ax"
+        ]
+    );
+    assert_eq!(report.turns[0].reason, "Replaying the demonstration");
+}
+
+#[tokio::test]
+async fn a_replayed_step_that_mismatches_hands_the_rest_of_the_run_to_the_model() {
+    let mut run = Run::new();
+    run.demonstration = Some(shown(&[("AXTextField", "Owner"), ("AXTextField", "Queue")]));
+    run.world.borrow_mut().stuck = vec![1];
+    let world = run.world.clone();
+    let script = Script::new([fill()]);
+    let calls = script.calls.clone();
+    let mismatches = script.mismatches.clone();
+    let pilot = Replay::new(
+        Replanner {
+            inner: script,
+            on_replan: Box::new(move || world.borrow_mut().stuck.clear()),
+        },
+        None,
+    );
+    let (report, _) = run.go_with(pilot, &never).await;
+    assert!(report.verified());
+    assert_eq!(calls.get(), 1);
+    assert!(
+        mismatches.borrow()[0]
+            .as_deref()
+            .is_some_and(|why| why.contains("[1]"))
+    );
+    assert_eq!(report.turns[0].reason, "Replaying the demonstration");
+    assert_eq!(report.turns.last().unwrap().reason, "scripted");
+}
+
+#[tokio::test]
+async fn a_demonstration_whose_element_role_differs_is_not_replayed() {
+    let mut run = Run::new();
+    run.demonstration = Some(shown(&[("AXTextArea", "Owner")]));
+    let script = Script::new([fill()]);
+    let calls = script.calls.clone();
+    let (report, _) = run.go_with(Replay::new(script, None), &never).await;
+    assert!(report.verified());
+    assert_eq!(calls.get(), 1);
+    assert!(report.turns.iter().all(|turn| turn.reason == "scripted"));
+}
+
+#[tokio::test]
+async fn replay_never_acts_while_the_bound_window_is_not_in_front_or_listed() {
+    let mut run = Run::new();
+    run.demonstration = Some(shown(&[("AXTextField", "Owner"), ("AXTextField", "Queue")]));
+    let script = Script::new([fill()]);
+    let calls = script.calls.clone();
+    let (report, _) = run
+        .go_with(Replay::new(script, Some("Request R-999".into())), &never)
+        .await;
+    assert_eq!(calls.get(), 1);
+    assert!(report.turns.iter().all(|turn| turn.reason == "scripted"));
 }

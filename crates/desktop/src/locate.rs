@@ -1,7 +1,4 @@
-use crate::{
-    draw::{Element, Spot},
-    marker::Rect,
-};
+use crate::marker::Rect;
 use carry_agent::{Change, Target, table::place};
 use std::collections::HashMap;
 
@@ -149,34 +146,6 @@ fn area(snapshot: &Snapshot, (left, top): (f64, f64), row: usize, column: usize)
         width: ZOOM * widths.get(column)?,
         height: ZOOM * heights.get(row)?,
     })
-}
-
-pub fn layout(snapshot: &Snapshot) -> Vec<Spot> {
-    let (Some(origin), Some(header)) = (snapshot.origin, snapshot.grid.first()) else {
-        return Vec::new();
-    };
-    let mut spots = Vec::new();
-    for (row, cells) in snapshot.grid.iter().enumerate().skip(1) {
-        let Some(key) = cells
-            .first()
-            .map(|key| key.trim())
-            .filter(|key| !key.is_empty())
-        else {
-            continue;
-        };
-        for (column, name) in header.iter().enumerate() {
-            if let Some(rect) = area(snapshot, origin, row, column) {
-                spots.push(Spot {
-                    element: Element::Cell {
-                        row: key.to_owned(),
-                        column: name.trim().to_owned(),
-                    },
-                    rect,
-                });
-            }
-        }
-    }
-    spots
 }
 
 fn cells(snapshot: &Snapshot, origin: Option<(f64, f64)>, change: &Change) -> Vec<Option<Rect>> {

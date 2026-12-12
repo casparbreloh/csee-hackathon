@@ -2,7 +2,7 @@ use super::{GUEST_ROOT, SHARE, invalid};
 use serde::Deserialize;
 use std::{
     fs::{self, File},
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -30,6 +30,7 @@ const SSH: [&str; 12] = [
 
 pub trait Run {
     fn output(&mut self, program: &str, args: &[String]) -> io::Result<Output>;
+    fn feed(&mut self, program: &str, args: &[String], input: &[u8]) -> io::Result<Output>;
     fn detach(&mut self, program: &str, args: &[String], log: &Path) -> io::Result<()>;
 }
 
@@ -41,6 +42,19 @@ impl Run for System {
             .args(args)
             .stdin(Stdio::null())
             .output()
+    }
+
+    fn feed(&mut self, program: &str, args: &[String], input: &[u8]) -> io::Result<Output> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input)?;
+        }
+        child.wait_with_output()
     }
 
     fn detach(&mut self, program: &str, args: &[String], log: &Path) -> io::Result<()> {
@@ -211,6 +225,50 @@ impl<R: Run> Vm<R> {
     pub fn shared(&mut self, ip: &str) -> io::Result<bool> {
         let check = format!("test -d {}", quoted(&format!("{GUEST_ROOT}/jobs")));
         Ok(self.ssh(ip, &check)?.status.success())
+    }
+
+    pub fn guest_with(
+        &mut self,
+        ip: &str,
+        args: &[&str],
+        env: &[(&str, String)],
+    ) -> io::Result<Output> {
+        let env = env
+            .iter()
+            .filter(|(name, value)| {
+                !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+                    && !value.contains('\n')
+            })
+            .collect::<Vec<_>>();
+        let reads = (0..env.len())
+            .map(|at| format!("read -r v{at};"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let sets = env
+            .iter()
+            .enumerate()
+            .map(|(at, (name, _))| format!("[ -n \"$v{at}\" ] && set -- \"$@\" {name}=\"$v{at}\";"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let command = args
+            .iter()
+            .map(|arg| quoted(arg))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let script = format!(
+            "{reads} set --; {sets} exec sudo -n launchctl asuser {uid} sudo -n -u {user} env HOME=/Users/{user} \"$@\" {command}",
+            uid = self.uid,
+            user = self.user,
+        );
+        let input = env
+            .iter()
+            .map(|(_, value)| format!("{value}\n"))
+            .collect::<String>();
+        let mut ssh = SSH.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        ssh.push(format!("{}@{ip}", self.user));
+        ssh.push(script);
+        self.run.feed("ssh", &ssh, input.as_bytes())
     }
 
     pub fn as_user(&self, args: &[&str]) -> String {

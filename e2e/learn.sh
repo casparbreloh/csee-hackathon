@@ -139,17 +139,6 @@ move_by_hand() {
 
 in_folder() { [ -f "$DEMO/$1/$2" ]; }
 
-tab_until() {
-    local pattern=$1 want=$2 stops
-    for _ in 1 2 3 4; do
-        stops=$(count_of '^Marker at stop ')
-        press tab
-        wait_count "$pattern" "$want" 2 && return 0
-        [ "$(count_of '^Marker at stop ')" -gt "$stops" ] || break
-    done
-    wait_count "$pattern" "$want" 20
-}
-
 e2e_start "learn-$MODE"
 numbers_close_all
 pkill -x "$FORMS" 2>/dev/null
@@ -246,7 +235,8 @@ shot numbers-offer
 check "the offer changes nothing by itself" $?
 numbers "$(sheet Workshop Repairs) to set selection range to range \"D4\"" > /dev/null
 nap 0.8
-tab_until '^Numbers: ' 1
+press tab
+wait_count '^Numbers: ' 1 20
 check "Tab: Numbers verified" $? "$(grep -E '^(Numbers|Something|Couldn)' "$LOG" | tail -2)"
 nap 0.5
 shot numbers-receipt
@@ -304,8 +294,9 @@ nap 1
 shot form-offer
 [ -z "$(form_field R-503 1)" ] && [ -z "$(form_field R-503 2)" ]
 check "the form offer changes nothing by itself" $?
-tab_until "^$FORMS: " 1
-check "Tab through both fields fills the form" $? "$(grep -E "^($FORMS|Something|Couldn)" "$LOG" | tail -2)"
+press tab
+wait_count "^$FORMS: " 1 20
+check "One Tab fills both fields" $? "$(grep -E "^($FORMS|Something|Couldn)" "$LOG" | tail -2)"
 nap 0.5
 [ "$(form_field R-503 1)" = "Mira Okafor" ] && [ "$(form_field R-503 2)" = "Vendor review" ]
 check "read back: R-503 Owner and Queue" $? "$(form_field R-503 1); $(form_field R-503 2)"
@@ -336,7 +327,8 @@ nap 1
 shot finder-offer
 in_folder Inbox Scan-03.pdf
 check "the file offer moves nothing by itself" $?
-tab_until '^Finder: ' 1
+press tab
+wait_count '^Finder: ' 1 20
 check "Tab: Finder verified" $? "$(grep -E '^(Finder|Something|Couldn)' "$LOG" | tail -2)"
 nap 0.5
 in_folder Filed Scan-03.pdf && ! in_folder Inbox Scan-03.pdf && in_folder Inbox Scan-04.pdf

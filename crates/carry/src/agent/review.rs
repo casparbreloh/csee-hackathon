@@ -115,7 +115,7 @@ impl<S: Surface> Review<S> {
         }
         let shown = self.show();
         match key {
-            Key::Tab(count) if count == shown.0.changes.len() => shown.accept().into_trace(),
+            Key::Tab => shown.accept().into_trace(),
             Key::Escape => shown.dismiss(),
             Key::Expired => {
                 let mut trace = shown.0.trace;
@@ -261,7 +261,7 @@ impl<S: Surface> Shown<S> {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Key {
-    Tab(usize),
+    Tab,
     Escape,
     Moved,
     Expired,

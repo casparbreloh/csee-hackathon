@@ -1,7 +1,9 @@
 pub mod json;
 mod responses;
 
-pub use responses::{Output, Response, Screenshot, respond, respond_seeing};
+pub use responses::{
+    Chunk, Output, Response, Screenshot, Streaming, respond, respond_seeing, stream_seeing, warm,
+};
 pub use rig_core::providers::openai::OpenAI;
 use rig_core::providers::openai::OpenAIConfig;
 use std::{env, error::Error, path::Path, process::Command};
@@ -23,6 +25,36 @@ pub fn openai() -> Result<(OpenAI, String), Box<dyn Error>> {
         .filter(|value| !value.is_empty())
         .unwrap_or("gpt-6-luna");
     Ok((client, name.into()))
+}
+
+pub fn forwarded() -> Vec<(&'static str, String)> {
+    let project = env::current_exe()
+        .ok()
+        .and_then(|exe| project_settings(exe.parent()?).ok())
+        .or_else(|| project_settings(&env::current_dir().ok()?).ok())
+        .unwrap_or_default();
+    [
+        ("OPENAI_API_KEY", project.api_key),
+        ("OPENAI_BASE_URL", project.base_url),
+        ("CARRY_MODEL", project.model),
+    ]
+    .into_iter()
+    .filter_map(|(name, fallback)| {
+        let value = env::var(name).ok().filter(|value| !value.trim().is_empty());
+        Some((name, value.or(fallback)?))
+    })
+    .chain(
+        [
+            "CARRY_OPERATOR_MODEL",
+            "CARRY_OPERATOR_EFFORT",
+            "CARRY_OPERATOR_STEPS",
+            "CARRY_OPERATOR_SECONDS",
+            "CARRY_OPERATOR_SETTLE",
+        ]
+        .into_iter()
+        .filter_map(|name| Some((name, env::var(name).ok()?))),
+    )
+    .collect()
 }
 
 pub fn project_openai_config(

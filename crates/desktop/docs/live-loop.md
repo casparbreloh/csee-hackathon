@@ -1,6 +1,6 @@
 # Live loop
 
-`carry-desktop --shell --live <config.json>` runs the general loop in the menu-bar shell: capture → workflow trigger → routine → offer → Tab. Nothing in it is specific to one workflow, item or app pair.
+`carry-desktop --shell --live <config.json>` runs the general loop in the menu-bar shell: capture → workflow trigger → routine → offer → Tab. Purchase handoffs use routine templates; opt-in Inventory Recount uses a deterministic Agent policy.
 
 ```sh
 cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/purchase.json
@@ -33,6 +33,12 @@ Add `"learn": true` to also learn from repeated edits, next to the workflows. Wi
 ```sh
 CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
 ```
+
+### Inventory Recount
+
+- Use [inventory-recount.json](../live/inventory-recount.json) for the [INV-02 session](../../../e2e/scenarios/inventory-recount.md). No model, examples, or routine template are needed.
+- Agent stays quiet if the committed recount matches expected stock, the evidence is unreadable or has changed, or the review fields are already populated.
+- The existing Numbers offer writes and verifies only Review and Discrepancy on the matched row. Desktop rechecks the selected row and committed values before Tab, and the adapter stays pinned to that Numbers document. Esc never writes.
 
 ### Live Trace Inspector
 
@@ -67,14 +73,14 @@ observe(trigger) → due(desk, now) → decide(ready, model).await → settle(de
     → locate → present(staged, desk, sync) → accept(offered, desk, sync, adapters) | end(exit)
 ```
 
-- **Facts stay local.** `observe` checks that every text fact in the trigger names the candidate's item, then keeps only ids for a local link. Category, history and destinations come from `Desk` reads (`table`, `fields`, `folder`), never from capture. The routine's facts are history columns.
+- **Facts stay local.** For a routine template, `observe` checks that every text fact in the trigger names the candidate's item, then keeps only ids for a local link. Category, history and destinations come from `Desk` reads (`table`, `fields`, `folder`), never from capture. The routine's facts are history columns.
 - **Same target, no forced focus.** A candidate is offered only while its anchor app is frontmost and the anchor reads back the item, and only until the candidate's `expires_at_ms`. The match can finish in another app: a Numbers → Finder match is offered when Numbers is in front again. The menu shows `Offer waits for Numbers` meanwhile.
 - **Prepared ahead.** When a trigger arrives while the anchor app is elsewhere, the first `due` still reads the history and builds the routine, and `decide` binds it, the model included. `settle` then keeps the prepared decision in the coordinator and shows nothing. Later `due` calls only check the front app, so waiting reads nothing. Once the anchor app is in front, the next `due` hands back the prepared decision, `decide` returns it at once, and `settle` does the mandatory fresh read before anything is shown. Each candidate gets one background attempt. A template with a `text` slot never reads ahead, because its fields need the app in front. A new item, a pause or the deadline drops the prepared decision. `prepared()` reports one.
 - **Item switches.** A trigger for another item supersedes the pending one. `settle` drops a late decision for the old item. A duplicate for the same item and session keeps the active offer through Tab. Ending or dropping the offer releases that item for a later revision.
 - **Once per revision.** The coordinator remembers an offer or a wait by item, session and row revision. Dismissing an offer and repeating the same handoff stays quiet.
 - **Fresh reads.** The host's `sync` callback feeds queued triggers to the coordinator and returns the current time in milliseconds. `settle` calls it before and after the fresh read. A changed or unreadable snapshot supersedes the decision. A later trigger can retry the same revision.
 - **Presentation.** Numbers uses the fresh snapshot from `settle` for placement. If a fallback survey fails or reveals a different document or grid, the shell drops the staged offer. After locating the target and before drawing, `present` checks the foreground app, drains triggers through `sync` and checks the generation and deadline. Only then does the coordinator remember the offer and link its evidence.
-- **While visible.** The marker checks `Coordinator::retirement` on each tick and before consuming a key. Expiry or a superseding trigger closes the marker, leaves acceptance unscored and passes late Tab through to the app. Each marker stop also has a 15-second limit.
+- **While visible.** The marker checks `Coordinator::retirement` on each tick and before consuming a key. Expiry or a superseding trigger closes the marker, leaves acceptance unscored and passes late Tab through to the app. The marker waits up to 15 seconds for a response.
 - **Tab.** `accept` checks focus, generation and expiry before and after rereading the routine. A stale offer returns `Changed` and an unreadable target returns `Unread` before adapter construction. The executor checks again after preflight and through `Adapter::apply_if`. Adapters that reread state must invoke the guard after that read, immediately before each write. Wrappers must forward it. A switch stops remaining writes and preserves the receipt for changes already made. Native reads and writes are separate operations.
 - **One model owner.** `decide` tries `Matcher::Identity` first. It calls the host's description matcher only when the template sets `model` and no exact match exists. A selected preview that no longer matches the fresh read is superseded and cannot trigger inference. The shell passes no model, so live runs make no model calls.
 - **Telemetry.** The [shared Carry trace](../../trace/README.md) connects matches, decisions, presentation and executor results. Agent `Trace` exports kinds, counts and scores only. `Coordinator::evidence(trace_id)` returns the workflow, session, cursor and evidence ids, in process.
