@@ -966,3 +966,33 @@ fn a_live_config_pairs_each_workflow_with_the_routine_it_starts() {
     let error = LiveConfig::load(&mismatched).err().unwrap();
     assert!(error.to_string().contains("mail-to-numbers"), "{error}");
 }
+
+#[tokio::test]
+async fn losing_the_window_before_presentation_does_not_send_an_exact_match_to_the_model() {
+    let source = NUMBERS_FINDER_ROUTINE.replacen("\"slots\"", "\"model\": true, \"slots\"", 1);
+    let mut coordinator =
+        Coordinator::new(vec![RoutineTemplate::from_json(source.as_bytes()).unwrap()]);
+    let http = RecordingHttpClient::new(completion(json!({"selection": 1})).to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let model = Matcher::Description {
+        client: &client,
+        model: "test-model",
+        identity: &[],
+    };
+    let mut office = office();
+    office.front("Numbers");
+    let trigger = numbers_then_finder("P-303").triggers(&ALL).remove(0);
+    coordinator.observe(trigger.clone());
+    let ready = coordinator.due(&mut office, 1700).unwrap();
+    office.0.borrow_mut().unreadable = true;
+    let decided = Coordinator::decide(ready, &mut office, Some(model)).await;
+    assert!(coordinator.settle(decided, &mut office, 1800).is_none());
+    assert!(
+        http.requests().is_empty(),
+        "a stale exact result is never a semantic miss"
+    );
+    assert_eq!(office.0.borrow().reads, 2);
+    office.0.borrow_mut().unreadable = false;
+    coordinator.observe(trigger);
+    assert!(offered(&mut coordinator, &mut office, 2000).await.is_some());
+}

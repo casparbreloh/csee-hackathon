@@ -229,7 +229,7 @@ impl RoutineTemplate {
         self.slots.first().map_or("", SlotTemplate::app)
     }
 
-    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Vec<u8>, u64)> {
+    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Routine, u64)> {
         let History {
             app,
             table,
@@ -266,10 +266,8 @@ impl RoutineTemplate {
         let (Some(row), None) = (current.next(), current.next()) else {
             return None;
         };
-        let lookup = |row: &[String]| {
-            let header = header.to_vec();
-            let row = row.to_vec();
-            move |name: &str| position(&header, name).map_or_else(String::new, |at| text(&row, at))
+        let lookup = |row: &[String], name: &str| {
+            position(header, name).map_or_else(String::new, |at| text(row, at))
         };
         let examples = rows
             .iter()
@@ -286,7 +284,7 @@ impl RoutineTemplate {
                     "item": key,
                     "facts": map(other, &facts),
                     "values": map(other, &values),
-                    "changes": self.slots.iter().map(|slot| slot.example(table, &key, lookup(other))).collect::<Vec<_>>(),
+                    "changes": self.slots.iter().map(|slot| slot.example(table, &key, |name| lookup(other, name))).collect::<Vec<_>>(),
                 })
             })
             .collect::<Vec<_>>();
@@ -299,7 +297,7 @@ impl RoutineTemplate {
                     "item": item,
                     "handle": format!("slot-{index}"),
                     "app": slot.app(),
-                    "target": slot.current(table, item, lookup(row), desk)?,
+                    "target": slot.current(table, item, |name| lookup(row, name), desk)?,
                 }))
             })
             .collect::<Option<Vec<_>>>()?;
@@ -310,13 +308,11 @@ impl RoutineTemplate {
                 "facts": map(row, &facts), "values": map(row, &values), "slots": slots,
             },
         });
-        let bytes = serde_json::to_vec(&routine).ok()?;
-        Routine::from_json(&bytes).ok()?;
-        Some((bytes, revision(row)))
+        Some((serde_json::from_value(routine).ok()?, revision(row)))
     }
 
     fn fresh<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<Routine> {
-        Routine::from_json(&self.build(item, session, desk)?.0).ok()
+        Some(self.build(item, session, desk)?.0)
     }
 }
 
@@ -359,7 +355,7 @@ struct Context {
 pub struct Ready {
     context: Context,
     key: Key,
-    routine: Vec<u8>,
+    routine: Routine,
 }
 
 pub struct Decided {
@@ -550,31 +546,14 @@ impl Coordinator {
             context.identity.item.as_str(),
             context.identity.session.as_str(),
         );
-        let attempts = [Some(Matcher::Identity), model.filter(|_| template.model)];
-        let mut outcome = (None, None);
-        for matcher in attempts.into_iter().flatten() {
-            let Ok(parsed) = Routine::from_json(&routine) else {
-                break;
-            };
-            let (result, trace) =
-                Trace::offer_routine(matcher, parsed, || template.fresh(item, session, desk)).await;
-            match result {
-                Ok(Some(offer)) => {
-                    outcome = (Some(offer), Some(trace));
-                    break;
-                }
-                Ok(None) => outcome = (None, Some(trace)),
-                Err(_) => {
-                    outcome = (None, None);
-                    break;
-                }
-            }
-        }
+        let fallback = model.filter(|m| template.model && matches!(m, Matcher::Description { .. }));
+        let (result, trace) =
+            Trace::live_offer(routine, fallback, || template.fresh(item, session, desk)).await;
         Decided {
             context,
             key,
-            offer: outcome.0,
-            trace: outcome.1,
+            trace: result.is_ok().then_some(trace),
+            offer: result.ok().flatten(),
         }
     }
 
@@ -606,7 +585,7 @@ impl Coordinator {
         }
         let trace = trace?;
         let Some(offer) = offer else {
-            if context.generation == self.generation {
+            if context.generation == self.generation && !trace.superseded() {
                 self.remember(key);
             }
             return None;

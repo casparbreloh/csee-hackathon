@@ -179,8 +179,21 @@ impl Trace {
         matcher: Matcher<'_>,
         routine: &'a Routine,
     ) -> (Result<Option<Preview<'a>>, DecisionError>, Self) {
+        Self::choose(matcher, None, routine).await
+    }
+
+    async fn choose<'a>(
+        matcher: Matcher<'_>,
+        fallback: Option<Matcher<'_>>,
+        routine: &'a Routine,
+    ) -> (Result<Option<Preview<'a>>, DecisionError>, Self) {
         let mut measurement = Measurement::start(routine.example_count());
-        let result = routine.decide(matcher, &mut measurement.usage).await;
+        let mut result = routine.decide(matcher, &mut measurement.usage).await;
+        if matches!(result, Ok(None))
+            && let Some(other) = fallback
+        {
+            result = routine.decide(other, &mut measurement.usage).await;
+        }
         let (kind, kinds) = match &result {
             Ok(Some(preview)) => ("offer", preview.kinds()),
             Ok(None) => ("wait", Vec::new()),
@@ -194,28 +207,47 @@ impl Trace {
         routine: Routine,
         fresh: impl FnOnce() -> Option<Routine>,
     ) -> (Result<Option<RoutineOffer>, DecisionError>, Self) {
-        let (result, mut trace) = Self::decide_routine(matcher, &routine).await;
-        let bound = match result {
-            Ok(Some(preview)) => fresh().and_then(|current| {
-                let changes = preview.changes_at(&current)?.to_vec();
-                Some((
-                    current,
-                    changes,
-                    preview.runs(),
-                    preview.source_id().to_owned(),
-                ))
-            }),
-            Ok(None) => None,
+        Self::bind(Self::decide_routine(matcher, &routine).await, fresh)
+    }
+
+    pub(crate) async fn live_offer(
+        routine: Routine,
+        fallback: Option<Matcher<'_>>,
+        fresh: impl FnOnce() -> Option<Routine>,
+    ) -> (Result<Option<RoutineOffer>, DecisionError>, Self) {
+        Self::bind(
+            Self::choose(Matcher::Identity, fallback, &routine).await,
+            fresh,
+        )
+    }
+
+    fn bind(
+        (result, mut trace): (Result<Option<Preview<'_>>, DecisionError>, Self),
+        fresh: impl FnOnce() -> Option<Routine>,
+    ) -> (Result<Option<RoutineOffer>, DecisionError>, Self) {
+        let preview = match result {
+            Ok(Some(preview)) => preview,
+            Ok(None) => return (Ok(None), trace),
             Err(error) => return (Err(error), trace),
         };
-        let offer = bound.map(|(routine, changes, runs, source_id)| RoutineOffer {
-            feedback: trace.resolution(),
-            routine,
-            changes,
-            runs,
-            source_id,
+        let offer = fresh().and_then(|routine| {
+            let changes = preview.changes_at(&routine)?.to_vec();
+            Some(RoutineOffer {
+                feedback: trace.resolution(),
+                routine,
+                changes,
+                runs: preview.runs(),
+                source_id: preview.source_id().to_owned(),
+            })
         });
+        if offer.is_none() {
+            trace.decision = "superseded";
+        }
         (Ok(offer), trace)
+    }
+
+    pub(crate) fn superseded(&self) -> bool {
+        self.decision == "superseded"
     }
 
     pub async fn decide(

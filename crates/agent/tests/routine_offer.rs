@@ -526,3 +526,19 @@ async fn feedback_is_scored_without_exporting_items_values_or_sessions() {
     );
     assert!(!body.contains("move-and-verify"));
 }
+
+#[tokio::test]
+async fn an_unpresented_preview_is_neither_an_offer_nor_a_dismissal() {
+    for current in [
+        None,
+        Some(routine(&CELLS.replace("Returns desk", "Front desk"))),
+    ] {
+        let (result, trace) =
+            Trace::offer_routine(Matcher::Identity, routine(CELLS), || current).await;
+        assert!(result.unwrap().is_none());
+        let (scores, body) = exported(&trace).await;
+        assert!(scores.is_empty());
+        assert!(body.contains("superseded"));
+        assert!(!body.contains("Returns desk"));
+    }
+}
