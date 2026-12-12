@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "branch", rename_all = "snake_case")]
+#[serde(tag = "branch", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Route { item: String, destination: String },
     FollowUp { item: String, date: String },
@@ -26,15 +26,66 @@ impl Action {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Change {
-    pub app: String,
-    pub summary: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<String>,
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cell {
+    pub column: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub guessed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    pub label: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub guessed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Target {
+    Cells {
+        table: String,
+        row: String,
+        values: Vec<Cell>,
+    },
+    Text {
+        fields: Vec<Field>,
+    },
+    File {
+        name: String,
+        from: String,
+        to: String,
+    },
+}
+
+impl Target {
+    pub fn in_place(&self) -> bool {
+        matches!(self, Target::Cells { .. } | Target::Text { .. })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub app: String,
+    pub summary: String,
+    pub target: Target,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Plan {
     pub action: Action,
     pub reason: String,
@@ -46,6 +97,7 @@ pub struct Plan {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Question {
     pub question: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -53,9 +105,9 @@ pub struct Question {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Proposal {
-    Wait,
+    Wait {},
     Ask(Question),
     Offer(Plan),
 }
@@ -65,7 +117,7 @@ impl Plan {
         let ghost = self
             .changes
             .iter()
-            .position(|change| change.value.is_some())?;
+            .position(|change| change.target.in_place())?;
         let also = self
             .changes
             .iter()

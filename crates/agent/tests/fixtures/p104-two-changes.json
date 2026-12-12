@@ -12,11 +12,22 @@
       {
         "app": "Numbers",
         "summary": "Set P-104's queue to Vendor review",
-        "value": "Vendor review"
+        "target": {
+          "kind": "cells",
+          "table": "Purchase requests",
+          "row": "P-104",
+          "values": [{"column": "Queue", "value": "Vendor review", "before": ""}]
+        }
       },
       {
         "app": "Finder",
-        "summary": "Move P-104.txt to Vendor review"
+        "summary": "Move P-104.txt to Vendor review",
+        "target": {
+          "kind": "file",
+          "name": "P-104.txt",
+          "from": "Intake",
+          "to": "Vendor review"
+        }
       }
     ]
   }

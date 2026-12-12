@@ -27,7 +27,6 @@ trait Target: PurchaseDesk<Error = Box<dyn Error>> {
     fn change(&self, request: &Request, destination: &str) -> Change;
     fn follow_on(&self, destination: &str) -> String;
     fn ready(&self) -> Result<bool>;
-    fn also(&self, destination: &str) -> String;
 }
 
 trait Demo<E = Context>: Target {
@@ -155,11 +154,7 @@ fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
         "D6 via {method}: x {:.0}, y {:.0}, {:.0} × {:.0}",
         cell.x, cell.y, cell.width, cell.height
     );
-    let chip = [
-        "Tab accept · Esc dismiss".to_owned(),
-        "+ also moves P-104.txt to Vendor review in Finder".to_owned(),
-        "like 2 past runs".to_owned(),
-    ];
+    let chip = ["Preview · D6".to_owned()];
     suggestion::linger(suggestion::ghost(&cell, "Vendor review", &chip, mtm), 10.);
     Ok(())
 }
@@ -252,20 +247,18 @@ fn present<E: Eq, D: Demo<E>>(
             format!("{title} and {next}")
         });
     println!("{} ({})", card.title, plan.reason);
-    let pick = match cell.zip(plan.changes[0].value.as_deref()) {
-        Some(((cell, method), value)) => {
-            println!("Showing {value} in D6 (placed via {method})");
-            let mut chip = vec!["Tab accept · Esc dismiss".to_owned()];
-            chip.extend(more.iter().map(|target| target.also(destination)));
-            match plan.runs {
-                0 => {}
-                1 => chip.push("like 1 past run".into()),
-                n => chip.push(format!("like {n} past runs")),
-            }
-            anchor = NSPoint::new(cell.x + cell.width / 2., cell.y + cell.height + 6.);
-            suggestion::hold(D::APP, suggestion::ghost(&cell, value, &chip, mtm), false)?
-        }
-        None => suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?,
+    let pick = if let Some((cell, method)) = cell
+        && let Some((target, chip)) = suggestion::ghost_cell(&plan, "Tab accept · Esc dismiss")
+    {
+        println!("Showing {} in D6 (placed via {method})", target.value);
+        anchor = NSPoint::new(cell.x + cell.width / 2., cell.y + cell.height + 6.);
+        suggestion::hold(
+            D::APP,
+            suggestion::ghost(&cell, &target.value, &chip, mtm),
+            false,
+        )?
+    } else {
+        suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?
     };
     let exit = match pick {
         Pick::Primary if refresh()?.is_some() => None,

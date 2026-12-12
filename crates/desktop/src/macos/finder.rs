@@ -107,20 +107,20 @@ fn selected_file(node: &AccessibilityNode, parent_selected: bool) -> bool {
 }
 
 impl Target for Finder {
-    fn change(&self, _: &Request, destination: &str) -> Change {
+    fn change(&self, request: &Request, destination: &str) -> Change {
         Change {
             app: "Finder".into(),
             summary: format!("Move {FILE} to {destination}"),
-            value: None,
+            target: carry_agent::Target::File {
+                name: FILE.into(),
+                from: request.queue.clone(),
+                to: destination.into(),
+            },
         }
     }
 
     fn follow_on(&self, _: &str) -> String {
         "move its file there in Finder".into()
-    }
-
-    fn also(&self, destination: &str) -> String {
-        format!("+ also moves {FILE} to {destination} in Finder")
     }
 
     fn ready(&self) -> Result<bool> {
