@@ -86,6 +86,7 @@ fn laptop() -> Display {
         top_inset: 38.,
         menu_bar: 38.,
         notch: Some((662., 850.)),
+        scale: 2.,
     }
 }
 
@@ -100,6 +101,7 @@ fn external() -> Display {
         top_inset: 0.,
         menu_bar: 25.,
         notch: None,
+        scale: 2.,
     }
 }
 
@@ -202,7 +204,9 @@ fn png(view: &NSView, path: &Path) -> Result<(), Box<dyn Error>> {
 
 pub(crate) fn preview(dir: &Path, mtm: MainThreadMarker) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(dir)?;
-    for (screen, display) in [("notch", laptop()), ("flat", external())] {
+    let host = super::display(mtm);
+    let notched = if host.notch.is_some() { host } else { laptop() };
+    for (screen, display) in [("notch", notched), ("flat", external())] {
         let cutout = Cutout::of(&display);
         let left = cutout.centre() - STAGE.0 / 2.;
         let camera = NSRect::new(
@@ -229,7 +233,7 @@ pub(crate) fn preview(dir: &Path, mtm: MainThreadMarker) -> Result<(), Box<dyn E
             );
             if island.chatting() {
                 let input = field(mtm);
-                input.setFrame(field_frame(&scene));
+                input.setFrame(field_frame(&scene, super::line(&input)));
                 view.addSubview(&input);
             }
             view.show(scene);

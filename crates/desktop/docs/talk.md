@@ -38,7 +38,7 @@ On release Carry reads the focus: names only. For Numbers this means the table, 
 
 "remember: <when> go to <then>" and "never suggest <value>" become rules in [memory](../../agent/README.md#memory) after Tab confirms them in the [island](island.md#remember-and-forget). A correction that Tab verifies can become a rule too. The desktop then calls `Coordinator::request(Request { transcript, focus, session_id, at_ms })`. See [the agent README](../../agent/README.md#explicit-requests) for the model call, the grammar and binding.
 
-Set `CARRY_TALK_MODEL=1` to let the configured model (`CARRY_MODEL`, default `gpt-6-luna`) interpret free speech. Otherwise the offline grammar runs.
+The configured model (`CARRY_MODEL`, default `gpt-6-luna`) interprets free speech whenever a key is configured (`OPENAI_API_KEY` or the main checkout’s `.env`). Set `CARRY_TALK_MODEL=0` to run only the offline grammar. Clear commands (set, no, remember, never, stop, cancel, `Carry, do …`, greetings and help) go through the grammar or the intent call; any other text gets a one-to-three-sentence answer from the single context call (`request::explain`). Without a model, such text misses as before.
 
 ## Timing
 

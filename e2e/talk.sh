@@ -3,7 +3,7 @@ set -u
 
 MODE=${1:-grammar}
 case $MODE in
-    grammar) unset CARRY_TALK_MODEL ;;
+    grammar) export CARRY_TALK_MODEL=0 ;;
     model) export CARRY_TALK_MODEL=1 ;;
     *) echo "usage: e2e/talk.sh [grammar|model]" >&2; exit 2 ;;
 esac
