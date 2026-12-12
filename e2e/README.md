@@ -110,13 +110,15 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 e2e/invoice-exception.sh tab
 e2e/invoice-exception.sh esc
 e2e/invoice-exception.sh stale
-e2e/invoice-exception.sh tab --auto-key
+e2e/invoice-exception.sh corrected
+e2e/invoice-exception.sh corrected --auto-key
 ```
 
 - Run from a terminal in a logged-in macOS desktop session, on your Mac or in a VM. **The script closes all open Numbers documents without saving.** Grant the terminal Accessibility and allow the Numbers, Finder and System Events automation prompts. Use an up-to-date `carry-desktop` build.
 - Follow the terminal prompts to copy from local `.eml` files in Mail and paste into Numbers. The script drives the Finder handoff and checks the offer and the independent sheet/file state. In `tab` and `esc`, keep Numbers in front and press the indicated key. `stale` changes the quantity and sends Tab itself; `--auto-key` also sends the final key for `tab` and `esc`, not the earlier Mail/Numbers gestures.
-- No messages are sent, no screen is recorded, and no model key is needed. The script writes the results, log and disposable fixtures under `target/e2e/INV-01-*/`. Existing Langfuse settings can export the interaction, but the script does not check hosted ingestion.
-- This check covers the first offer in [INV-01](scenarios/invoice-exception.md). The corrected receipt, wrong-paste provenance and fully unattended input are not scripted.
+- `corrected` accepts the first offer, then reveals a corrected slip. Follow the prompts to paste the quantity and receipt revision, then accept the second offer separately. The harness relaunches Carry with the correction routine but keeps the same workbook and files. Readback checks both handoffs and leaves `PO-042` untouched. `--auto-key` sends both Tab presses in this mode.
+- No messages are sent, no screen is recorded, and no model key is needed. `target/e2e/INV-01-*/` contains results, the first `carry.log`, `correction.log` in corrected mode, and disposable fixtures. Existing Langfuse settings can export the interaction, but the script does not check hosted ingestion.
+- See [INV-01](scenarios/invoice-exception.md) for the full journey. Clean-first receipts, wrong-paste provenance, automatic switching to the correction routine, and unattended input are not covered.
 
 ## Add a scenario
 

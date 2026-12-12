@@ -1,6 +1,6 @@
 # INV-01: Invoice exception and corrected receipt
 
-**Status:** [Native check for the first handoff](../README.md#run-inv-01-on-a-mac-or-vm); the full session below remains a manual scenario.
+**Status:** [Native checks for the first and corrected handoffs](../README.md#run-inv-01-on-a-mac-or-vm); some variants remain manual.
 
 - **Setup:** In Mail, stage an invoice and receiving slip for `PO-041`, a correction to reveal later, and a distractor invoice for `PO-042`. In Numbers, both orders have empty Received and Review fields; `PO-041` ordered 10 units. Finder holds `PO-041.txt` and `PO-042.txt` in `Intake`, with empty `Receiving review` and `Ready for review` folders.
 
@@ -20,4 +20,4 @@
 - **INV-01b — Wrong row:** With the `PO-041` slip as the source, paste 8 into `PO-042`. Do not offer a write for either order. Undo, then paste and confirm on `PO-041` before expecting the offer.
 - **INV-01c — Stale after offer:** After the first offer appears, change Received before accepting. A subsequent Tab must not apply either proposed change and must preserve the operator's edit.
 
-**Coverage boundary:** The native check starts with an operator-led Mail/Numbers prefix and checks the first handoff, dismissal, or stale quantity. Its pilot routine uses confirmed Numbers values; it does not interpret receipts, bind clipboard provenance, or follow the corrected receipt.
+**Coverage boundary:** The native harness uses operator-confirmed Numbers values and scripted Finder selections. `corrected` keeps the same workbook and files and relaunches Carry with a second routine before the correction. It does not interpret receipts, bind clipboard provenance, or prove Carry switches routines on its own.

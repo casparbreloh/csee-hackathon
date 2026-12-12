@@ -423,6 +423,109 @@ fn numbers_then_finder(item: &str) -> Stream {
         .select(1_600, "Finder", &format!("{item}.txt"))
 }
 
+struct InvoiceDesk {
+    office: Shared,
+    coordinator: Coordinator,
+}
+
+impl InvoiceDesk {
+    fn new() -> Self {
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e/fixtures/invoice");
+        let (_, coordinator) = LiveConfig::load(&fixture.join("corrected-live.json"))
+            .unwrap()
+            .into_parts();
+        let csv = std::fs::read_to_string(fixture.join("Carry Invoice Orders.csv")).unwrap();
+        let office = office();
+        {
+            let mut desk = office.0.borrow_mut();
+            desk.tables.insert(
+                "Invoice orders".into(),
+                csv.lines()
+                    .map(|line| line.split(',').map(str::to_owned).collect())
+                    .collect(),
+            );
+            desk.folders
+                .insert("Intake".into(), vec!["PO-042.txt".into()]);
+            desk.folders
+                .insert("Receiving review".into(), vec!["PO-041.txt".into()]);
+            desk.folders.insert("Ready for review".into(), Vec::new());
+        }
+        let desk = Self {
+            office,
+            coordinator,
+        };
+        desk.update("8", "Yes");
+        desk.office
+            .0
+            .borrow_mut()
+            .tables
+            .get_mut("Invoice orders")
+            .unwrap()[3][4] = "Receiving review".into();
+        desk
+    }
+
+    fn update(&self, received: &str, checked: &str) {
+        let mut desk = self.office.0.borrow_mut();
+        let row = &mut desk.tables.get_mut("Invoice orders").unwrap()[3];
+        row[2] = received.into();
+        row[3] = checked.into();
+    }
+
+    async fn offer_on_return(&mut self, time: u64) -> Option<Offered> {
+        let trigger = Stream::new()
+            .select(time, "Numbers", "PO-041")
+            .select(time + 200, "Finder", "PO-041.txt")
+            .triggers(&[NUMBERS_FINDER])
+            .remove(0);
+        assert!(self.coordinator.observe(trigger));
+        self.office.front("Finder");
+        assert!(
+            offered(&mut self.coordinator, &mut self.office, time + 300)
+                .await
+                .is_none()
+        );
+        self.office.front("Numbers");
+        offered(&mut self.coordinator, &mut self.office, time + 400).await
+    }
+
+    fn should_be_filed(&self, review: &str, received: &str, checked: &str) {
+        let desk = self.office.0.borrow();
+        let rows = &desk.tables["Invoice orders"];
+        assert_eq!(rows[3], ["PO-041", "10", received, checked, review]);
+        assert_eq!(rows[4], ["PO-042", "6", "", "", ""]);
+        assert_eq!(desk.folders["Intake"], ["PO-042.txt"]);
+        assert_eq!(desk.folders[review], ["PO-041.txt"]);
+        let other = if review == "Receiving review" {
+            "Ready for review"
+        } else {
+            "Receiving review"
+        };
+        assert!(desk.folders[other].is_empty());
+    }
+}
+
+#[tokio::test]
+async fn corrected_invoice_requires_the_checked_revision_and_separate_acceptance() {
+    let mut desk = InvoiceDesk::new();
+    desk.update("10", "Yes");
+
+    assert!(desk.offer_on_return(1_000).await.is_none());
+    desk.should_be_filed("Receiving review", "10", "Yes");
+
+    desk.update("10", "v2");
+    let correction = desk
+        .offer_on_return(2_000)
+        .await
+        .expect("offer corrected receipt");
+    desk.should_be_filed("Receiving review", "10", "v2");
+
+    let (result, _) = tab(&mut desk.coordinator, correction, &mut desk.office);
+    assert!(verified(&result.unwrap().applied));
+    desk.should_be_filed("Ready for review", "10", "v2");
+    assert!(desk.offer_on_return(3_000).await.is_none());
+}
+
 #[tokio::test]
 async fn invoice_handoff_rechecks_received_quantity_before_either_write() {
     let fixture =

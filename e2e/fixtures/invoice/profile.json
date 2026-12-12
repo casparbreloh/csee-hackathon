@@ -19,7 +19,7 @@
   },
   "finder": {
     "bundle_ids": ["com.apple.finder"],
-    "window_titles": ["Intake"],
+    "window_titles": ["Intake", "Receiving review"],
     "focus_role": "AXOutline",
     "selected_rows_attribute": "AXSelectedRows",
     "selected_cells_attribute": "AXSelectedCells",
