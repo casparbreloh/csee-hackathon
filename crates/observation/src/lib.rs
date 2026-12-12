@@ -1,5 +1,6 @@
 pub mod app_profiles;
 pub mod capture;
+pub mod changes;
 pub mod decision_step;
 pub mod event_workflow;
 pub mod inspector;
