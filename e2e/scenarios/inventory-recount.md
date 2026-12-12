@@ -2,7 +2,7 @@
 
 **Status:** [Executable offline replay](../../crates/agent/tests/inventory_recount.rs); native verification is a manual check.
 
-- **Setup:** On a dedicated Mac or VM, open the fictional [inventory CSV](../fixtures/inventory-recount/Inventory%20recount.csv) in Numbers Creator Studio. Rename the table to `Stock count`; keep `Item key` first and the first row as the header. Format the SKU column as Text and re-enter `0417` in both rows if the import dropped the leading zero. In Mail, use fictional drafts for the initial A-03 count (9), A-04 count (6), and independent A-03 recount (9, SHORT). Put [0417-A-03.txt](../fixtures/inventory-recount/0417-A-03.txt) in a scratch Finder folder.
+- **Setup:** From the repo root on a dedicated Mac or VM with Numbers Creator Studio, run `bash e2e/inventory-recount-setup.sh`. It creates a new `Inventory recount.numbers` document from the [fictional fixtures](../fixtures/inventory-recount/), opens the scratch folder and all three local messages. It leaves existing documents alone and sends nothing. Allow Terminal to control Numbers if macOS asks. Run it again for a clean workbook before the Esc trial.
 - **Run:** Build the Inspector assets with `npm ci --prefix crates/observation/inspector` and `npm run build --prefix crates/observation/inspector`; then start Carry with the [Live Trace Inspector](../../crates/desktop/docs/live-loop.md#live-trace-inspector). Open the printed Inspector URL and select **Carry Trace**. No model key is needed for this flow.
 
 ```sh

@@ -1,0 +1,11 @@
+From: Inventory Demo <inventory@example.invalid>
+To: Carry Demo <demo@example.invalid>
+Subject: Independent recount - 0417 / A-03
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+SKU: 0417
+Bin: A-03
+Recount: 9
+Reason: SHORT
+Count sheet: 0417-A-03.txt
