@@ -462,6 +462,7 @@ async fn a_follow_up_sees_the_previous_turn() {
         model: "test-model".into(),
         learning: true,
         vm: "off".into(),
+        screen: String::new(),
         active: true,
         chat: vec![
             "you: put K-212 in Purchasing".into(),

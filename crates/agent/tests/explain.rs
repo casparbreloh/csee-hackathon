@@ -605,6 +605,7 @@ async fn the_answer_sees_what_carry_is_its_status_and_the_recent_chat() {
         vm: "configured, starts on the first task".into(),
         active: true,
         chat: (1..=8).map(|turn| format!("you: turn {turn}")).collect(),
+        screen: String::new(),
     });
     let (http, client) = model();
     let matcher = Matcher::Description {

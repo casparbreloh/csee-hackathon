@@ -1,6 +1,6 @@
 use crate::{
     Adapter, Cell, Change, Executed, Field, Matcher, OfferExit, OpenAI, Step, Target,
-    decision::{complete, visible},
+    decision::{complete_seeing, visible},
     live::{Desk, position},
     memory::{Rule, When},
     routine_offer::Unavailable,
@@ -30,6 +30,7 @@ Carry offers a learned routine only after it has seen the same change on at leas
 const LONGEST: usize = 200;
 const HEARD: &str = "Yes, I hear you.";
 const HELP: &str = "Select rows and say \u{201c}set Queue to Vendor review\u{201d}, or \u{201c}no, Purchasing\u{201d} on a suggestion.";
+const SEEING: &str = "You also see a screenshot of the user's front window at the moment they asked. Use it to answer about what is on screen. Don't claim to see anything not visible. Targets still come only from the focus names.";
 const NEEDS_MODEL: &str = "I need the model for that.";
 const DONT_KNOW: &str = "I don't know.";
 const LONGEST_ANSWER: usize = 480;
@@ -1056,6 +1057,7 @@ pub(crate) async fn explain(
     question: &str,
     focus: Option<&Focus>,
     context: &str,
+    image: Option<&[u8]>,
     model: Option<Matcher<'_>>,
 ) -> (Heard, Trace) {
     let mut measurement = Measurement::start(0);
@@ -1073,6 +1075,7 @@ pub(crate) async fn explain(
         focus,
         reads: None,
         context,
+        image,
     };
     match chat.ask(client, model, &mut measurement).await {
         Some(heard) => chat.finish(heard, measurement),
@@ -1095,13 +1098,14 @@ pub(crate) fn changes(focus: &Focus, intent: &Intent) -> Option<Vec<Change>> {
 }
 
 pub async fn hear(request: &Request, reads: &Reads, model: Option<Matcher<'_>>) -> (Heard, Trace) {
-    hear_with(request, reads, "", model).await
+    hear_with(request, reads, "", None, model).await
 }
 
 pub(crate) async fn hear_with(
     request: &Request,
     reads: &Reads,
     context: &str,
+    image: Option<&[u8]>,
     model: Option<Matcher<'_>>,
 ) -> (Heard, Trace) {
     let mut measurement = Measurement::start(0);
@@ -1127,6 +1131,7 @@ pub(crate) async fn hear_with(
         focus: Some(&request.focus),
         reads: Some(reads),
         context,
+        image,
     };
     match chat.ask(client, model, &mut measurement).await {
         Some(heard) => chat.finish(heard, measurement),
@@ -1174,6 +1179,7 @@ struct Chat<'a> {
     focus: Option<&'a Focus>,
     reads: Option<&'a Reads>,
     context: &'a str,
+    image: Option<&'a [u8]>,
 }
 
 #[derive(Default)]
@@ -1196,10 +1202,26 @@ impl Chat<'_> {
             focus: self.focus.and_then(Focus::names),
             context: self.context,
         };
-        complete::<Steps>(client, model, &prompt, 0, CHAT, &mut measurement.usage)
-            .await
-            .ok()
-            .map(|steps| steps.steps)
+        let seeing;
+        let instructions = match self.image {
+            Some(_) => {
+                seeing = format!("{CHAT}\n{SEEING}");
+                seeing.as_str()
+            }
+            None => CHAT,
+        };
+        complete_seeing::<Steps>(
+            client,
+            model,
+            &prompt,
+            0,
+            instructions,
+            self.image,
+            &mut measurement.usage,
+        )
+        .await
+        .ok()
+        .map(|steps| steps.steps)
     }
 
     fn finish(&self, steps: Vec<Tool>, measurement: Measurement) -> (Heard, Trace) {

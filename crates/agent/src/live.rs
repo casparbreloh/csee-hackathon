@@ -599,13 +599,15 @@ impl Context {
     }
 }
 
+type Explaining = (String, Option<Focus>, String, Option<Vec<u8>>);
+
 enum Work {
     Build(Routine),
     Recount(Change),
-    Hear(Box<(Request, Reads, String)>),
+    Hear(Box<(Request, Reads, String, Option<Vec<u8>>)>),
     Recall(Vec<Change>, Vec<Remembered>),
     Prepared(Box<(Bound, Trace)>),
-    Explain(Box<(String, Option<Focus>, String)>),
+    Explain(Box<Explaining>),
 }
 
 fn bound(focus: &Focus, heard: Heard) -> (Option<String>, Option<Bound>, Option<String>) {
@@ -949,6 +951,8 @@ pub struct Coordinator {
     asked: Option<Asked>,
     decisions: VecDeque<(String, String)>,
     situation: Option<Situation>,
+    sight: Option<Vec<u8>>,
+    hint: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -958,6 +962,7 @@ pub struct Situation {
     pub vm: String,
     pub active: bool,
     pub chat: Vec<String>,
+    pub screen: String,
 }
 
 pub(crate) fn revision(value: &impl Hash) -> u64 {
@@ -1551,7 +1556,12 @@ impl Coordinator {
             };
             let revision = request.revision();
             (
-                Work::Hear(Box::new((request.as_ref().clone(), reads, known))),
+                Work::Hear(Box::new((
+                    request.as_ref().clone(),
+                    reads,
+                    known,
+                    self.sight.take(),
+                ))),
                 revision,
             )
         } else if let Recalled::Changes(changes, rules) = recalled {
@@ -1644,17 +1654,19 @@ impl Coordinator {
                 (Ok(Some(prepared)), trace)
             }
             Work::Hear(heard) => {
-                let (request, reads, known) = *heard;
-                let (heard, trace) = request::hear_with(&request, &reads, &known, model).await;
+                let (request, reads, known, image) = *heard;
+                let (heard, trace) =
+                    request::hear_with(&request, &reads, &known, image.as_deref(), model).await;
                 let (said, bound, asked) = bound(&request.focus, heard);
                 reply = said;
                 goal = asked;
                 (Ok(bound), trace)
             }
             Work::Explain(asked) => {
-                let (question, focus, known) = *asked;
+                let (question, focus, known, image) = *asked;
                 let (heard, trace) =
-                    request::explain(&question, focus.as_ref(), &known, model).await;
+                    request::explain(&question, focus.as_ref(), &known, image.as_deref(), model)
+                        .await;
                 reply = heard.reply;
                 if let Intent::Operate { goal: asked } = heard.intent {
                     goal = Some(asked);
@@ -1760,7 +1772,10 @@ impl Coordinator {
             goal,
         } = decided;
         if context.generation == self.generation {
-            self.replied = reply;
+            self.replied = reply.map(|text| match self.hint.take() {
+                Some(hint) => format!("{text} {hint}"),
+                None => text,
+            });
             self.operated = goal;
         }
         let now_ms = sync(self);
@@ -2041,12 +2056,22 @@ impl Coordinator {
         Ready {
             context,
             key,
-            work: Work::Explain(Box::new((asked.transcript, asked.focus, known))),
+            work: Work::Explain(Box::new((
+                asked.transcript,
+                asked.focus,
+                known,
+                self.sight.take(),
+            ))),
         }
     }
 
     pub fn situate(&mut self, situation: Situation) {
         self.situation = Some(situation);
+    }
+
+    pub fn see(&mut self, image: Option<Vec<u8>>, hint: Option<&str>) {
+        self.sight = image;
+        self.hint = hint.map(str::to_owned);
     }
 
     fn known(&self, focus: Option<&Focus>) -> String {
@@ -2061,6 +2086,9 @@ impl Coordinator {
                 "Carry is {}",
                 on(situation.active, "active", "paused")
             ));
+            if !situation.screen.is_empty() {
+                lines.push(format!("screen: {}", situation.screen));
+            }
         }
         lines.push(format!("memory rules: {}", self.memory.rules().len()));
         if let Some(situation) = &self.situation
