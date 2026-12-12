@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod decision_step;
 pub mod inspector;
 pub mod mail_numbers;
 pub mod purchase_trigger;
