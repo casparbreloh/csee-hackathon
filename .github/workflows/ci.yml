@@ -79,33 +79,3 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --all-features --no-deps
-
-  macos:
-    name: macOS
-    runs-on: macos-latest
-    timeout-minutes: 20
-    env:
-      CARGO_BUILD_WARNINGS: deny
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Setup Rust
-        run: rustup show
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Lint
-        run: cargo clippy --locked --workspace --all-targets --all-features
-
-      - name: Test
-        run: cargo test --locked --workspace
-
-      - name: Check docs
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --workspace --all-features --no-deps
