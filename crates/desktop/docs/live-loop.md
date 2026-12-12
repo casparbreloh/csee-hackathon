@@ -34,6 +34,11 @@ Add `"learn": true` to also learn from repeated edits, next to the workflows. Wi
 CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
 ```
 
+### Live Trace Inspector
+
+- Set `CARRY_TRACE_INSPECTOR_PORT` to serve both live **Events** and **Carry Trace** in one loopback Inspector. The `/api/events` and `/api/carry-trace` streams share Carry’s existing capture; no second capture starts. **Events** can include private app content, so use fictional data and do not forward the port.
+- `CARRY_TRACE_INSPECTOR_ASSETS` overrides the build checkout’s `crates/observation/inspector/dist`. Point it only at the built frontend directory, not a directory with recordings or other private files. Without built assets, the stream still works and `/` can return 404.
+
 ## Routine templates
 
 A template sits next to its workflow as `<workflow>.routine.json`. It says how to build a `Routine` from trusted app reads:
@@ -72,7 +77,7 @@ observe(trigger) → due(desk, now) → decide(ready, model).await → settle(de
 - **While visible.** The marker checks `Coordinator::retirement` on each tick and before consuming a key. Expiry or a superseding trigger closes the marker, leaves acceptance unscored and passes late Tab through to the app. Each marker stop also has a 15-second limit.
 - **Tab.** `accept` checks focus, generation and expiry before and after rereading the routine. A stale offer returns `Changed` and an unreadable target returns `Unread` before adapter construction. The executor checks again after preflight and through `Adapter::apply_if`. Adapters that reread state must invoke the guard after that read, immediately before each write. Wrappers must forward it. A switch stops remaining writes and preserves the receipt for changes already made. Native reads and writes are separate operations.
 - **One model owner.** `decide` tries `Matcher::Identity` first. It calls the host's description matcher only when the template sets `model` and no exact match exists. A selected preview that no longer matches the fresh read is superseded and cannot trigger inference. The shell passes no model, so live runs make no model calls.
-- **Telemetry.** The `Trace` exports kinds, counts and scores only. `Coordinator::evidence(trace_id)` returns the workflow, session, cursor and evidence ids, in process.
+- **Telemetry.** The [shared Carry trace](../../trace/README.md) connects matches, decisions, presentation and executor results. Agent `Trace` exports kinds, counts and scores only. `Coordinator::evidence(trace_id)` returns the workflow, session, cursor and evidence ids, in process.
 
 ## Learned routines
 

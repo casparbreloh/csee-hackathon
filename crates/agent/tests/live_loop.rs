@@ -340,17 +340,20 @@ impl Stream {
     }
 
     fn triggers(self, workflows: &[&str]) -> Vec<Trigger> {
-        let config = workflows.iter().fold(
-            WatchConfig::new(RequestProfiles::default()),
-            |config, json| config.with_workflow(Workflow::from_json(json).unwrap()),
-        );
-        let source = LiveSource::replay_signals(
-            config,
-            Cursor::new(self.lines.into_bytes()),
-            Duration::ZERO,
-        );
+        self.triggers_with(workflows, WatchConfig::new(RequestProfiles::default()))
+    }
+
+    fn triggers_with(self, workflows: &[&str], config: WatchConfig) -> Vec<Trigger> {
+        let source = self.source(workflows, config);
         source.wait(Duration::from_secs(5));
         std::iter::from_fn(|| source.try_recv()).collect()
+    }
+
+    fn source(self, workflows: &[&str], config: WatchConfig) -> LiveSource {
+        let config = workflows.iter().fold(config, |config, json| {
+            config.with_workflow(Workflow::from_json(json).unwrap())
+        });
+        LiveSource::replay_signals(config, Cursor::new(self.lines.into_bytes()), Duration::ZERO)
     }
 }
 
@@ -425,6 +428,268 @@ fn numbers_then_finder(item: &str) -> Stream {
         .select(1_000, "Numbers", item)
         .select(1_300, "Finder", "P-399.txt")
         .select(1_600, "Finder", &format!("{item}.txt"))
+}
+
+async fn traced_numbers_finder(
+    action: carry_trace::Presentation,
+    stale: bool,
+) -> (Shared, Vec<carry_trace::Event>) {
+    use carry_trace::{Collector, Event, Fact, Presentation, Reason, Source};
+
+    let collector = Collector::new(128);
+    let mut stream = collector.subscribe();
+    let mut office = office();
+    let mut coordinator = Coordinator::new(templates());
+    let config = WatchConfig::new(RequestProfiles::default()).with_trace(collector.producer());
+    let trigger = numbers_then_finder("P-302")
+        .triggers_with(&ALL, config)
+        .remove(0);
+    let mut events: Vec<_> = stream
+        .read()
+        .into_iter()
+        .filter(|event| event.attempt_id.is_some())
+        .collect();
+    assert!(
+        matches!(events.as_slice(), [Event { fact: Fact::Matched { workflow }, .. }, Event { fact: Fact::Inputs { .. }, .. }] if workflow == "numbers-to-finder")
+    );
+    assert_eq!(
+        events[0].cause.as_ref().unwrap().observation_id,
+        "pick-finder-3"
+    );
+    assert_eq!(
+        events[0].cause.as_ref().unwrap().evidence_event_ids,
+        ["pick-numbers-1", "pick-finder-3"]
+    );
+    let attempt = events[0].attempt_id;
+    assert!(attempt.is_some());
+    coordinator.observe(trigger);
+    office.front("Finder");
+    let ready = coordinator.due(&mut office, 1_700).unwrap();
+    let mut checkpoints = Vec::new();
+    let decision = Coordinator::decide_recording(ready, None, |checkpoint| {
+        checkpoints.push(serde_json::to_value(checkpoint).unwrap());
+    })
+    .await;
+    assert!(
+        coordinator
+            .settle(decision, &mut office, |_| 1_700)
+            .is_none()
+    );
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(checkpoints[0]["attempt_id"], json!(attempt));
+    assert_eq!(checkpoints[0]["matcher"], "identity");
+    assert_eq!(checkpoints[0]["outcome"]["kind"], "offer");
+    assert_eq!(
+        checkpoints[0]["outcome"]["changes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(checkpoints[0]["context"].is_object());
+    let held = stream.read();
+    for fact in [
+        Fact::Proposed {
+            source: Source::Workflow,
+        },
+        Fact::Held {
+            reason: Reason::AwaitingFocus,
+        },
+    ] {
+        assert!(held.iter().any(|event| event.fact == fact));
+    }
+    events.extend(held);
+    office.front("Numbers");
+    let offer = offered(&mut coordinator, &mut office, 2_000).await.unwrap();
+    let ready = stream.read();
+    assert!(
+        ready.iter().any(
+            |event| matches!(&event.fact, Fact::Ready { app, effects: 2 } if app == "Numbers")
+        )
+    );
+    assert!(
+        !ready
+            .iter()
+            .any(|event| matches!(event.fact, Fact::Presentation { .. }))
+    );
+    events.extend(ready);
+
+    offer.presentation(Presentation::Shown);
+    if stale {
+        office.set("P-302", "Queue", "Manually changed");
+    }
+    offer.presentation(action);
+    match action {
+        Presentation::Tab => {
+            let trace_id = offer.trace_id().to_owned();
+            let (done, _) = tab(&mut coordinator, offer, &mut office);
+            if stale {
+                assert!(matches!(done, Err(Declined::Changed)));
+            } else {
+                assert!(verified(&done.unwrap().applied));
+            }
+            events.extend(stream.read());
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event.agent_trace_id.as_deref() == Some(&trace_id))
+            );
+        }
+        Presentation::Esc => {
+            coordinator.end(offer, OfferExit::Dismissed);
+            events.extend(stream.read());
+        }
+        _ => unreachable!(),
+    }
+    assert!(events.iter().all(|event| event.attempt_id == attempt));
+    let run = collector.subscribe().read();
+    assert!(
+        !run.iter()
+            .any(|event| matches!(event.fact, Fact::Gap { .. }))
+    );
+    assert!(
+        run.windows(2)
+            .all(|pair| pair[0].sequence + 1 == pair[1].sequence)
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| match event.fact {
+                Fact::Presentation { action } => Some(action),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [Presentation::Shown, action]
+    );
+    (office, events)
+}
+
+fn attempt_lifecycle(collector: &carry_trace::Collector) -> Vec<carry_trace::Event> {
+    collector
+        .subscribe()
+        .read()
+        .into_iter()
+        .filter(|event| {
+            event.attempt_id.is_some() && !matches!(event.fact, carry_trace::Fact::Inputs { .. })
+        })
+        .collect()
+}
+
+#[test]
+fn traced_match_survives_expiry_before_agent_dequeues_it() {
+    use carry_trace::{Collector, Fact, Reason};
+
+    let collector = Collector::new(16);
+    let config = WatchConfig::new(RequestProfiles::default()).with_trace(collector.producer());
+    let triggers = numbers_then_finder("P-302")
+        .select(100_000, "Finder", "P-399.txt")
+        .triggers_with(&[NUMBERS_FINDER], config);
+    assert!(triggers.is_empty());
+
+    let events = attempt_lifecycle(&collector);
+    assert!(matches!(events[0].fact, Fact::Matched { .. }));
+    assert_eq!(
+        events[1].fact,
+        Fact::Dropped {
+            reason: Reason::Expired
+        }
+    );
+    assert_eq!(events[1].attempt_id, events[0].attempt_id);
+}
+
+#[test]
+fn traced_resume_discards_only_attempts_from_the_previous_capture_epoch() {
+    use carry_trace::{Collector, Fact, Reason};
+    use std::sync::mpsc;
+
+    let collector = Collector::new(16);
+    let (wake, queued) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let gate = Mutex::new(Some(gate));
+    let config = WatchConfig::new(RequestProfiles::default())
+        .with_trace(collector.producer())
+        .on_trigger(move || {
+            if let Some(gate) = gate.lock().unwrap().take() {
+                wake.send(()).unwrap();
+                gate.recv_timeout(Duration::from_secs(2)).unwrap();
+            }
+        });
+    let source = numbers_then_finder("P-302")
+        .select(2_000, "Numbers", "P-303")
+        .select(2_300, "Finder", "P-303.txt")
+        .source(&[NUMBERS_FINDER], config);
+    queued.recv_timeout(Duration::from_secs(2)).unwrap();
+    source.pause();
+    source.resume();
+    resume.send(()).unwrap();
+    source.wait(Duration::from_secs(2));
+
+    assert_eq!(source.try_recv().unwrap().candidate.request_id, "P-303");
+    assert!(source.try_recv().is_none());
+    let events = attempt_lifecycle(&collector);
+    assert!(matches!(events[0].fact, Fact::Matched { .. }));
+    assert!(matches!(events[1].fact, Fact::Matched { .. }));
+    assert_eq!(
+        events[2].fact,
+        Fact::Dropped {
+            reason: Reason::Interrupted
+        }
+    );
+    assert_eq!(events[2].attempt_id, events[0].attempt_id);
+    assert_ne!(events[2].attempt_id, events[1].attempt_id);
+}
+
+#[test]
+fn traced_shutdown_reports_the_worker_failure_and_abandoned_attempt() {
+    use carry_observation::live_source::SourceStatus;
+    use carry_trace::{Collector, Fact, Reason};
+
+    let collector = Collector::new(8);
+    let (wake, queued) = std::sync::mpsc::channel();
+    let config = WatchConfig::new(RequestProfiles::default())
+        .with_trace(collector.producer())
+        .on_trigger(move || {
+            wake.send(()).unwrap();
+            panic!("fictional capture worker failed");
+        });
+    let mut source = numbers_then_finder("P-302").source(&[NUMBERS_FINDER], config);
+    queued.recv_timeout(Duration::from_secs(2)).unwrap();
+    source.stop();
+
+    assert!(matches!(source.status(), SourceStatus::Failed(_)));
+    assert!(source.try_recv().is_none());
+    let events = attempt_lifecycle(&collector);
+    assert!(matches!(events[0].fact, Fact::Matched { .. }));
+    assert_eq!(
+        events[1].fact,
+        Fact::Dropped {
+            reason: Reason::Interrupted
+        }
+    );
+    assert_eq!(events[0].attempt_id, events[1].attempt_id);
+}
+
+#[tokio::test]
+async fn traced_tab_verifies_both_effects() {
+    use carry_trace::{Fact, Presentation, ResultKind, Stage};
+
+    let (office, events) = traced_numbers_finder(Presentation::Tab, false).await;
+    assert_eq!(office.cell("P-302", "Queue"), "Purchasing");
+    assert_eq!(office.files("Purchasing"), ["P-302.txt"]);
+    assert_eq!(
+        events.last().unwrap().fact,
+        Fact::ExecutionFinished { verified: true }
+    );
+    for index in 0..2 {
+        for stage in [Stage::Precheck, Stage::Write, Stage::ReadBack] {
+            assert!(events.iter().any(|event| event.fact
+                == Fact::Effect {
+                    index,
+                    stage,
+                    result: ResultKind::Passed
+                }));
+        }
+    }
 }
 
 struct InvoiceDesk {
@@ -507,6 +772,36 @@ impl InvoiceDesk {
         };
         assert!(desk.folders[other].is_empty());
     }
+}
+
+#[tokio::test]
+async fn traced_escape_never_executes() {
+    use carry_trace::{Fact, Presentation};
+
+    let (office, events) = traced_numbers_finder(Presentation::Esc, false).await;
+    assert!(office.log().is_empty());
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.fact, Fact::Effect { .. }))
+    );
+}
+
+#[tokio::test]
+async fn traced_stale_tab_rejects_before_writes() {
+    use carry_trace::{Fact, Presentation, ResultKind};
+
+    let (office, events) = traced_numbers_finder(Presentation::Tab, true).await;
+    assert!(office.log().is_empty());
+    assert!(events.iter().any(|event| event.fact
+        == Fact::Acceptance {
+            result: ResultKind::Rejected
+        }));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.fact, Fact::Effect { .. }))
+    );
 }
 
 #[tokio::test]
@@ -1189,11 +1484,20 @@ async fn work_already_done_and_unknown_items_stay_quiet() {
     office.set("P-301", "Queue", "Vendor review");
     let mut coordinator = Coordinator::new(templates());
     coordinator.observe(mail_then_numbers("P-301").triggers(&ALL).remove(0));
+    let ready = coordinator.due(&mut office, 1_500).unwrap();
+    let mut checkpoints = Vec::new();
+    let decision = Coordinator::decide_recording(ready, None, |checkpoint| {
+        checkpoints.push(serde_json::to_value(checkpoint).unwrap());
+    })
+    .await;
     assert!(
-        offered(&mut coordinator, &mut office, 1_500)
-            .await
+        coordinator
+            .settle(decision, &mut office, |_| 1_500)
             .is_none()
     );
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(checkpoints[0]["outcome"]["kind"], "wait");
+    assert_eq!(checkpoints[0]["model_called"], false);
     coordinator.observe(mail_then_numbers("P-777").triggers(&ALL).remove(0));
     assert!(
         offered(&mut coordinator, &mut office, 1_500)

@@ -5,6 +5,7 @@ mod source;
 mod status;
 mod talk;
 mod target;
+mod trace;
 mod wake;
 
 use super::{
@@ -39,6 +40,10 @@ pub(super) trait Watch {
     fn rearm(&mut self);
 
     fn pause(&mut self) {}
+
+    fn shutdown(&mut self) -> Result<()> {
+        Ok(())
+    }
 
     fn note(&self) -> Option<String> {
         None
@@ -329,7 +334,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
                     window.close();
                     bar.remove();
                     println!("Quit");
-                    return Ok(());
+                    return source.shutdown();
                 }
             }
         }

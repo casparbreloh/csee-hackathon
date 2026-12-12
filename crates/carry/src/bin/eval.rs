@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fmt, fs, io,
+    env, fmt, io,
 };
 
 const USAGE: &str = "Usage: eval [--infer LABEL] [--trace] [--langfuse] FILE.jsonl";
@@ -151,7 +151,9 @@ async fn run() -> Result<(), &'static str> {
             _ => return Err(USAGE),
         }
     }
-    let input = fs::read_to_string(file.ok_or(USAGE)?).map_err(|_| INVALID)?;
+    let input = tokio::fs::read_to_string(file.ok_or(USAGE)?)
+        .await
+        .map_err(|_| INVALID)?;
     let rows = batch(&input, label.as_deref()).ok_or(INVALID)?;
     let model = label.as_deref().map(Model::from_env).transpose()?;
     if export && env::var_os("LANGFUSE_BASE_URL").is_none() {

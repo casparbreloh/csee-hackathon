@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+carry-trace = { path = "../trace" }
 carry-agent = { path = "../agent" }
 carry-observation = { path = "../observation" }
 serde = { version = "1", features = ["derive"] }
@@ -20,6 +21,7 @@ sha2 = "0.11"
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+axum = "0.8"
 tempfile = "3"
 accessibility-sys = "0.2"
 libc = "0.2"
@@ -45,7 +47,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAShapeLayer", "CATransaction", "objc2-core-graphics", "objc2-core-foundation"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColor", "CGPath"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAffineTransform", "NSArray", "NSAppleEventDescriptor", "NSAppleScript", "NSAttributedString", "NSData", "NSDictionary", "NSDate", "NSEnumerator", "NSError", "NSLocale", "NSValue", "NSOperation", "NSSet", "NSNotification", "NSTimer", "NSObjCRuntime", "NSRange", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults"] }
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
