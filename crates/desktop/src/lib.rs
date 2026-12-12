@@ -2,4 +2,5 @@
 pub mod filing;
 pub mod native;
 pub mod preview;
+pub mod sample;
 pub mod shell;

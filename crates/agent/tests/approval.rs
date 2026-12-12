@@ -135,3 +135,57 @@ fn primary_and_all_have_distinct_ordered_changes() {
         );
     }
 }
+
+fn moved(name: &str, to: &str) -> Change {
+    Change {
+        app: "Finder".into(),
+        summary: format!("Move {name} to {to}"),
+        target: Target::File {
+            name: name.into(),
+            from: "Inbox".into(),
+            to: to.into(),
+        },
+    }
+}
+
+#[test]
+fn tab_on_an_offer_without_in_place_changes_applies_the_first_and_other_kinds() {
+    let mut changes = vec![
+        moved("Take-23.wav", "Voices"),
+        moved("Take-24.wav", "Voices"),
+    ];
+    let mut elsewhere = moved("Take-23.txt", "Notes");
+    elsewhere.app = "Archive".into();
+    changes.push(elsewhere);
+    for (indices, allowed) in [
+        (&[0, 2][..], true),
+        (&[0, 1, 2], false),
+        (&[1, 2], false),
+        (&[0], false),
+    ] {
+        let (_trace, approval) = Trace::scenario(&changes);
+        let mut desks = [
+            Recorder::default(),
+            Recorder::default(),
+            Recorder::default(),
+        ];
+        let mut steps: Vec<carry_agent::Step<'_, ()>> = indices
+            .iter()
+            .zip(&mut desks)
+            .map(|(&i, desk)| (&changes[i], desk as &mut dyn Adapter<Error = ()>))
+            .collect();
+        let results = approval.accept_primary(&mut steps);
+        let written = desks.iter().map(|d| d.0.len()).sum::<usize>();
+        assert_eq!(
+            written,
+            if allowed { indices.len() } else { 0 },
+            "{indices:?}"
+        );
+        assert_eq!(
+            results
+                .iter()
+                .all(|r| *r == Applied::Outcome(Outcome::Verified)),
+            allowed
+        );
+    }
+}

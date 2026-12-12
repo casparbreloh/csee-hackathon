@@ -9,6 +9,8 @@ carry-agent = { path = "../agent" }
 agent-desktop-core = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506223f89fa8dfbf078276f18dd143", default-features = false, features = ["accessibility", "embedded-fonts", "png", "tooling", "x11", "wayland-csd-frame"] }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 unicode-segmentation = "1.13.3"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
