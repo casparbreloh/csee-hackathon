@@ -41,13 +41,10 @@ async fn evaluate(choices: [Value; 8]) -> Run {
     run
 }
 
-async fn replay(fixtures: &[Value], choices: Vec<Value>, live: bool) -> Run {
+async fn replay(fixtures: &[Value], choices: Vec<Value>, options: &[&str]) -> Run {
     let dir = tempfile::tempdir().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"));
-    command.arg("--routine");
-    if live {
-        command.arg("--live");
-    }
+    command.arg("--routine").args(options);
     for (i, fixture) in fixtures.iter().enumerate() {
         let path = dir.path().join(format!("Private-{i}.json"));
         std::fs::write(&path, fixture.to_string()).unwrap();
@@ -72,6 +69,21 @@ async fn offline(command: &mut Command, base: &str) -> std::process::Output {
     .await
     .unwrap()
     .unwrap()
+}
+
+async fn assert_rejected(command: &mut Command, expected: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let output = tokio::select! {
+        biased;
+        _ = listener.accept() => panic!("a rejected batch contacted the provider or exporter"),
+        output = offline(command, &base) => output,
+    };
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains(expected), "{error}");
+    assert!(!error.contains("Private"));
 }
 
 async fn run(mut command: Command, count: usize, choices: Vec<Value>) -> Run {
@@ -329,7 +341,7 @@ async fn offers_require_the_ordered_apps_targets_and_any_supplied_citation() {
         cases.push(case);
     }
     cases.push(json!({"context":routine()["context"],"expected":{"kind":"wait"}}));
-    let run = replay(&cases, vec![], false).await;
+    let run = replay(&cases, vec![], &[]).await;
     assert!(!run.passed);
     assert_eq!(run.summary["passed"], 0);
     assert_eq!(run.summary["interruptions"], 1);
@@ -356,7 +368,7 @@ async fn description_sends_only_facts_and_exports_redacted_results_with_eligible
             support::completion(json!({"selection":1})),
             support::completion(Value::Null),
         ],
-        true,
+        &["--live"],
     )
     .await;
     assert!(!run.passed);
@@ -392,6 +404,116 @@ async fn description_sends_only_facts_and_exports_redacted_results_with_eligible
     ] {
         assert!(!output.contains(secret), "{secret}");
     }
+}
+
+#[tokio::test]
+async fn live_identity_keeps_keys_and_excluded_rows_local_and_restores_the_citation() {
+    let mut case: Value =
+        serde_json::from_str(include_str!("fixtures/routines/cells-offer.json")).unwrap();
+    let context = &mut case["context"];
+    context["current"]["facts"] = json!({"area":"West","code":"X9","damage":"Torn binding"});
+    context["examples"][1]["facts"] = json!({"area":"West","code":"X9","damage":"Split spine"});
+    let mut other = context["examples"][0].clone();
+    context["examples"][0]["facts"] = json!({"area":"East","code":"X9","damage":"Missing pages"});
+    other["item"] = json!("Book-17");
+    other["changes"][0]["target"]["row"] = json!("Book-17");
+    other["facts"] = json!({"area":"West","code":"X8","damage":"Ink stains"});
+    context["examples"].as_array_mut().unwrap().push(other);
+    let mut wait = json!({"context":context,"expected":{"kind":"wait"}});
+    wait["context"]["current"]["facts"]["code"] = json!("X7");
+    let mut wrong = case.clone();
+    wrong["source_id"] = json!("book-26");
+    let mut exact = case.clone();
+    let mut aliases = json!({"context":case["context"],"expected":{"kind":"wait"}});
+    for row in ["/current", "/examples/0", "/examples/1", "/examples/2"] {
+        exact["context"].pointer_mut(row).unwrap()["facts"]
+            .as_object_mut()
+            .unwrap()
+            .remove("damage");
+        let facts = &mut aliases["context"].pointer_mut(row).unwrap()["facts"];
+        facts["Å"] = json!("one");
+        facts["A\u{30a}"] = json!("two");
+    }
+    let run = replay(
+        &[case, wrong, wait, exact, aliases],
+        vec![support::completion(json!({"selection":1})); 2],
+        &["--live", "--identity", "area", "--identity", "code"],
+    )
+    .await;
+    assert!(!run.passed);
+    assert_eq!(run.summary["passed"], 4);
+    assert_eq!(run.summary["latency_samples"], 2);
+    assert_eq!(
+        run.inputs,
+        vec![
+            json!({"current":{"damage":"Torn binding"},"examples":[{"facts":{"damage":"Split spine"}}]});
+            2
+        ]
+    );
+    for (i, batch) in run.scores.iter().enumerate() {
+        assert_eq!(score(batch, "model_called"), Some(f64::from(i < 2)));
+        assert_eq!(
+            score(batch, "decision_correct_cells"),
+            Some(f64::from(i != 1))
+        );
+    }
+    assert_eq!(score(&run.scores[1], "wrong_offer"), Some(1.));
+    assert_eq!(score(&run.scores[2], "unwanted_interruption"), Some(0.));
+}
+
+#[tokio::test]
+async fn invalid_live_identity_rejects_the_whole_batch_before_scoring_silence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut case = routine();
+    let first = "Private-1.json";
+    let second = "Private-2.json";
+    std::fs::write(dir.path().join(first), case.to_string()).unwrap();
+    case = json!({"context":case["context"], "expected":{"kind":"wait"}});
+    let reject = async |args: &[&str], message: &str| {
+        assert_rejected(
+            Command::new(env!("CARGO_BIN_EXE_carry-evaluate"))
+                .current_dir(dir.path())
+                .arg("--routine")
+                .args(args),
+            message,
+        )
+        .await;
+    };
+    std::fs::write(dir.path().join(second), case.to_string()).unwrap();
+    for args in [
+        &["--identity", "Type", first][..],
+        &["--live", "--identity"],
+        &["--live", "--identity", "Type"],
+        &["--live", "--identity", "--live", first],
+        &["--live", "--identity", " ", first],
+        &["--live", first, "--identity", "Type"],
+        &["--live", "--live", first],
+    ] {
+        reject(args, "Usage").await;
+    }
+    for args in [
+        &["--live", "--identity", "Private-typo", second][..],
+        &["--live", "--identity", "Type", "--identity", "Type", second],
+    ] {
+        reject(args, "invalid identity for routine fixture 1").await;
+    }
+    let raw = case.to_string();
+    let batch = ["--live", "--identity", "Type", first, second];
+    for row in ["/context/current", "/context/examples/0"] {
+        let mut missing = case.clone();
+        missing.pointer_mut(row).unwrap()["facts"] = json!({"Private-key":"Glass"});
+        std::fs::write(dir.path().join(second), missing.to_string()).unwrap();
+        reject(&batch, "invalid identity for routine fixture 2").await;
+    }
+    let duplicate = raw.replacen(r#""Type""#, r#""Type":"Private-value","Type""#, 1);
+    std::fs::write(dir.path().join(second), duplicate).unwrap();
+    reject(&batch, "invalid routine fixture 2").await;
+    std::fs::write(dir.path().join(second), raw.replace("Type", "Private  key")).unwrap();
+    reject(
+        &["--live", "--identity", "Private  key", second],
+        "invalid identity for routine fixture 1",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -487,36 +609,17 @@ async fn invalid_expectations_reject_the_batch_before_replay() {
         .into_iter()
         .map(|fixture| fixture.to_string())
         .chain(duplicates);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let contacts = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&contacts);
-    let server = Router::new().fallback(move |uri: axum::http::Uri| async move {
-        recorded.lock().unwrap().push(uri);
-        StatusCode::OK
-    });
-    let contact = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-    for (i, fixture) in cases.enumerate() {
+    for fixture in cases {
         std::fs::write(&second, fixture).unwrap();
-        let result = offline(
+        assert_rejected(
             Command::new(env!("CARGO_BIN_EXE_carry-evaluate"))
                 .args(["--routine", "--live"])
                 .arg(&first)
                 .arg(&second),
-            &base,
+            "invalid routine fixture 2",
         )
         .await;
-        let message = String::from_utf8_lossy(&result.stderr);
-        assert!(!result.status.success(), "mutation {i}");
-        assert!(result.stdout.is_empty(), "mutation {i} replayed the batch");
-        assert!(
-            message.contains("invalid routine fixture 2"),
-            "mutation {i}"
-        );
-        assert!(!message.contains("Private"));
-        assert!(contacts.lock().unwrap().is_empty(), "exported mutation {i}");
     }
-    contact.abort();
 }
 
 #[tokio::test]
@@ -525,7 +628,7 @@ async fn citation_survives_round_tripping_the_expected_proposal() {
     let proposal: carry_agent::Proposal = serde_json::from_value(case["expected"].clone()).unwrap();
     case["expected"] = json!(proposal);
     case["source_id"] = json!("R3");
-    let run = replay(&[case], vec![], false).await;
+    let run = replay(&[case], vec![], &[]).await;
     assert!(!run.passed);
     assert_eq!(score(&run.scores[0], "decision_correct"), Some(0.));
     assert_eq!(run.rows[0]["ordinal"], 1);
@@ -535,7 +638,7 @@ async fn citation_survives_round_tripping_the_expected_proposal() {
 async fn no_slots_means_no_kind_score_even_for_a_missed_offer() {
     let mut case = routine();
     case["context"]["current"]["slots"] = json!([]);
-    let run = replay(&[case], vec![], true).await;
+    let run = replay(&[case], vec![], &["--live"]).await;
     assert!(!run.passed);
     assert!(run.inputs.is_empty());
     assert_eq!(run.rows[0]["target_kind"], Value::Null);

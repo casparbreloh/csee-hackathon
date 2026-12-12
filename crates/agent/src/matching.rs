@@ -63,7 +63,7 @@ struct Selection {
     selection: u32,
 }
 
-fn valid(text: &str) -> bool {
+pub(crate) fn valid(text: &str) -> bool {
     text.split_whitespace().eq(text.split(' ')) && visible_chars(text).eq(text.chars())
 }
 

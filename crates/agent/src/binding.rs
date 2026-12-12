@@ -1,6 +1,6 @@
 use crate::{
     Cell, Change, DecisionError, ExampleFacts, Facts, Field, MatchContext, Matcher, Target, Usage,
-    decision::{NFC, safe_text, unique, visible, visible_key},
+    decision::{NFC, canonical_keys, safe_text, unique, visible, visible_key},
     matching::{comparable, current_key, read_facts},
     plan::{edits, object, objects},
 };
@@ -347,6 +347,15 @@ pub enum RoutineKind {
 }
 
 impl Routine {
+    pub fn supports_identity(&self, keys: &[&str]) -> bool {
+        let Evidence { current, examples } = &self.0;
+        canonical_keys(keys.iter().copied(), crate::matching::valid).is_some()
+            && keys.iter().all(|&key| {
+                current.facts.contains_key(key)
+                    && examples.iter().all(|row| row.facts.contains_key(key))
+            })
+    }
+
     pub fn target_kind(&self) -> Option<RoutineKind> {
         match self.0.current.slots.as_slice() {
             [] => None,
