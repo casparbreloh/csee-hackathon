@@ -245,6 +245,12 @@ fn spans(trace: &Trace, feedback: &Feedback, case: Option<&str>, environment: &s
             "carry-routine",
             "match-example",
         ),
+        Details::Request(kinds) => (
+            json!({"demonstrations": 0}),
+            json!({"kind": trace.decision, "preview_kinds": kinds, "preview_count": kinds.len()}),
+            "carry-request",
+            "interpret-request",
+        ),
     };
     let mut output = decision.clone();
     let mut end = trace.start + trace.decision_time;

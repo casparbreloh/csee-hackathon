@@ -2,11 +2,13 @@ use super::{
     super::{
         Result, Settled,
         numbers::Numbers,
-        offer::{adapter, bundle, locate, staged},
+        offer::{adapter, bundle, locate, shown as ghosts, staged},
         text::Accessibility,
-        ui::{self, Area, Pick},
+        ui::{self, Area, Offer, Pick},
     },
-    Watch, wake,
+    Watch,
+    talk::Talking,
+    wake,
 };
 use carry_agent::{
     Adapter, Change, OfferExit, Receipt, Target,
@@ -46,6 +48,22 @@ fn read<T>(stage: &str, kind: &str, app: &str, work: impl FnOnce() -> Result<T>)
 }
 
 impl Native {
+    fn rows(&mut self, changes: &[Change]) -> Option<Vec<Vec<Option<Area>>>> {
+        self.locator
+            .locate_all(&mut self.board, changes)
+            .into_iter()
+            .map(|placed| {
+                Some(
+                    placed
+                        .ok()?
+                        .into_iter()
+                        .map(|rect| rect.map(Area::from))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
     fn locate(&mut self, change: &Change) -> Option<Vec<Option<Area>>> {
         match &change.target {
             Target::Cells { .. } if change.app.eq_ignore_ascii_case("Numbers") => {
@@ -131,6 +149,7 @@ pub(super) struct Live {
     coordinator: Coordinator,
     desk: Native,
     prepared: bool,
+    talk: Talking,
 }
 
 fn now_ms() -> u64 {
@@ -171,6 +190,7 @@ pub(super) fn open(config: &str) -> Result<Live> {
             board: Numbers::front(),
         },
         prepared: false,
+        talk: Talking::open()?,
     })
 }
 
@@ -243,6 +263,58 @@ fn declined(title: &str) -> Receipt {
     }
 }
 
+impl Live {
+    async fn settled(&mut self) -> Option<Option<Staged>> {
+        self.desk.stage = "due";
+        let began = Instant::now();
+        let ready = self.coordinator.due(&mut self.desk, now_ms())?;
+        wake::took("due", began.elapsed());
+        let began = Instant::now();
+        let model = self.talk.model().filter(|_| ready.explicit());
+        let decided = Coordinator::decide(ready, model).await;
+        wake::took("decide", began.elapsed());
+        self.drain();
+        self.desk.stage = "fresh";
+        Some(wake::timed("settle", || {
+            self.coordinator
+                .settle(decided, &mut self.desk, |coordinator| {
+                    sync(&self.source, &mut self.deferred, coordinator)
+                })
+        }))
+    }
+
+    fn placed(&mut self, candidate: &Staged) -> Option<Vec<Vec<Option<Area>>>> {
+        let changes = candidate.changes();
+        let rows = candidate.explicit()
+            && changes.len() > 1
+            && changes.iter().all(|change| {
+                matches!(change.target, Target::Cells { .. })
+                    && change.app.eq_ignore_ascii_case("Numbers")
+            });
+        if rows {
+            return wake::timed("locate rows", || self.desk.rows(changes));
+        }
+        let first = &changes[0];
+        Some(vec![wake::timed("locate", || self.desk.locate(first))?])
+    }
+}
+
+fn drawn(changes: &[Change], placed: &[Vec<Option<Area>>], mtm: MainThreadMarker) -> Offer {
+    if placed.len() == 1 {
+        return staged(&changes[0], &placed[0], mtm);
+    }
+    let mut shown = Vec::new();
+    let mut stops = Vec::new();
+    for (change, areas) in changes.iter().zip(placed) {
+        let (more, at) = ghosts(change, areas, mtm);
+        shown.extend(more);
+        if stops.is_empty() {
+            stops.extend(at);
+        }
+    }
+    Offer::new(shown, stops, mtm).unwrap_or_else(|| ui::anchored(mtm))
+}
+
 impl Watch for Live {
     type Due = Staged;
 
@@ -255,24 +327,13 @@ impl Watch for Live {
             return Err(format!("Capture stopped: {reason}").into());
         }
         self.drain();
-        self.desk.stage = "due";
-        let began = Instant::now();
-        let Some(ready) = self.coordinator.due(&mut self.desk, now_ms()) else {
+        self.talk.ask(&mut self.coordinator)?;
+        let Some(staged) = self.settled().await else {
+            self.talk.quiet();
             return Ok(None);
         };
-        wake::took("due", began.elapsed());
-        let began = Instant::now();
-        let decided = Coordinator::decide(ready, None).await;
-        wake::took("decide", began.elapsed());
-        self.drain();
-        self.desk.stage = "fresh";
-        let staged = wake::timed("settle", || {
-            self.coordinator
-                .settle(decided, &mut self.desk, |coordinator| {
-                    sync(&self.source, &mut self.deferred, coordinator)
-                })
-        });
         if staged.is_none() {
+            self.talk.quiet();
             if self.coordinator.prepared() {
                 if !self.prepared {
                     wake::mark("prepared · waits for its app");
@@ -305,40 +366,80 @@ impl Watch for Live {
         progress(&self.source.progress(), self.coordinator.waiting())
     }
 
-    async fn offer(&mut self, candidate: Staged, mtm: MainThreadMarker) -> Result<Option<Settled>> {
-        let first = &candidate.changes()[0];
-        let Some(app) = bundle(&first.app) else {
-            println!("Carry stays quiet");
-            return Ok(None);
+    async fn offer(
+        &mut self,
+        mut candidate: Staged,
+        mtm: MainThreadMarker,
+    ) -> Result<Option<Settled>> {
+        let mut released = None;
+        let (offered, shown, summary, pick) = 'offer: loop {
+            let Some(app) = bundle(&candidate.changes()[0].app) else {
+                println!("Carry stays quiet");
+                self.talk.quiet();
+                return Ok(None);
+            };
+            let Some(placed) = self.placed(&candidate) else {
+                println!("Carry stays quiet");
+                self.talk.quiet();
+                return Ok(None);
+            };
+            let Some(offered) =
+                self.coordinator
+                    .present(candidate, &mut self.desk, |coordinator| {
+                        sync(&self.source, &mut self.deferred, coordinator)
+                    })
+            else {
+                self.talk.quiet();
+                return Ok(None);
+            };
+            let first = offered.changes()[0].clone();
+            let mut shown = drawn(offered.changes(), &placed, mtm);
+            shown.talking();
+            for row in items(offered.changes(), |_| true).unwrap_or_default() {
+                println!("Offer · {row}");
+            }
+            for change in offered.changes() {
+                println!("Offer change: {}", serde_json::to_string(change)?);
+            }
+            println!("Offer shown: {} changes", offered.changes().len());
+            wake::mark("offer drawn");
+            self.talk.drawn();
+            if let Some(at) = released.take() {
+                self.talk.mark(at);
+            }
+            let summary = format!("{} · {}", first.app, first.summary);
+            loop {
+                let pick = shown.hold_while(&app, false, mtm, || {
+                    self.coordinator.retirement(&offered, |coordinator| {
+                        sync(&self.source, &mut self.deferred, coordinator)
+                    })
+                })?;
+                if pick != Pick::Talk {
+                    break 'offer (offered, shown, summary, pick);
+                }
+                let Some(at) = self
+                    .talk
+                    .correct(&mut shown, &offered, &mut self.coordinator, mtm)
+                else {
+                    shown.ready(mtm);
+                    continue;
+                };
+                let Some(Some(next)) = self.settled().await else {
+                    println!("Carry stays quiet");
+                    shown.ready(mtm);
+                    continue;
+                };
+                println!("Corrected");
+                shown.close();
+                let trace = self.coordinator.end(offered, OfferExit::Dismissed);
+                if let Err(error) = trace.export_if_configured().await {
+                    eprintln!("{error}");
+                }
+                candidate = next;
+                released = Some(at);
+                continue 'offer;
+            }
         };
-        let Some(areas) = wake::timed("locate", || self.desk.locate(first)) else {
-            println!("Carry stays quiet");
-            return Ok(None);
-        };
-        let Some(offered) = self
-            .coordinator
-            .present(candidate, &mut self.desk, |coordinator| {
-                sync(&self.source, &mut self.deferred, coordinator)
-            })
-        else {
-            return Ok(None);
-        };
-        let first = &offered.changes()[0];
-        let mut shown = staged(first, &areas, mtm);
-        for row in items(offered.changes(), |_| true).unwrap_or_default() {
-            println!("Offer · {row}");
-        }
-        for change in offered.changes() {
-            println!("Offer change: {}", serde_json::to_string(change)?);
-        }
-        println!("Offer shown: {} changes", offered.changes().len());
-        wake::mark("offer drawn");
-        let summary = format!("{} · {}", first.app, first.summary);
-        let pick = shown.hold_while(&app, false, mtm, || {
-            self.coordinator.retirement(&offered, |coordinator| {
-                sync(&self.source, &mut self.deferred, coordinator)
-            })
-        })?;
         let (settled, trace) = match pick {
             Pick::Primary => {
                 self.drain();
@@ -382,7 +483,7 @@ impl Watch for Live {
                 shown.close();
                 (None, self.coordinator.end(offered, OfferExit::TimedOut))
             }
-            Pick::Interrupted | Pick::All => {
+            Pick::Interrupted | Pick::All | Pick::Talk => {
                 println!("Interrupted");
                 shown.close();
                 (None, self.coordinator.end(offered, OfferExit::Superseded))
