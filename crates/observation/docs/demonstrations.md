@@ -91,6 +91,31 @@ carry-desktop --demonstrations          # cases, plans and keyframe paths
 carry-desktop --demonstrations --log    # the event log
 ```
 
+## Live check
+
+`e2e/demonstrations.sh` runs in a macOS VM with fictional data and real key events. It creates `~/Documents/carry-demonstrations` with four requests, starts `carry-desktop --record-demonstrations 45` with a store inside the run folder, and then does three steps by hand:
+
+1. types `Vendor review` into P-103's Queue cell in Numbers, then Return;
+2. moves `P-103.txt` from `Intake` to `Vendor review` in Finder with ⌘C and ⌥⌘V;
+3. clicks into `P-103 note.txt` in TextEdit, types a note and switches to Finder.
+
+It checks one case with three steps in order, each with a keyframe, an event log of three events without the note text, the changes read back from Numbers and the disk, and the store's permissions.
+
+**Result** (`carry-play-2`, macOS 26): 12 of 12 checks passed. The case was `P-103 · 3 steps`:
+
+```text
+1. Numbers · Purchase requests · row P-103 · set Queue = "Vendor review"
+2. Finder · move P-103.txt from Intake to Vendor review
+3. TextEdit · P-103 note · text "Please send the W-9 …"
+```
+
+The keyframes were [Numbers](demonstrations/step-1-numbers.jpg) (1280×1219, 83 KB), [Finder](demonstrations/step-2-finder.jpg) (1280×607, 48 KB) and [TextEdit](demonstrations/step-3-textedit.jpg) (1280×835, 31 KB). Each shows only its own window. The desktop and its widgets are out of frame.
+
+**Limits:**
+- The Finder frame is taken as soon as the move is reported. Finder may still be drawing the destination list, so the moved file isn't visible in it yet.
+- Capture blocks the thread that drains changes for one ScreenCaptureKit screenshot per step. Its latency wasn't measured.
+- Retrieval isn't wired to the operator yet. Operator v2 takes `operator_input()` once both land.
+
 ## Verify
 
 [Demonstration scenarios](../tests/demonstration_scenarios.rs) replay [`requests.ndjson`](../tests/fixtures/demonstrations/requests.ndjson) through `LiveSource::replay_changes` with a fake camera. They cover grouping (including an untitled note and interleaved items), order, one keyframe per step from the step's own window, denied and secure fields leaving no trace on disk, the case, step and keyframe caps, merges and reverts, the plan text, the operator input, retrieval by shape, the tie and the unknown shape, and the log round trip.

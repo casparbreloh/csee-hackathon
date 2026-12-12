@@ -1,3 +1,4 @@
+mod background;
 mod demonstrations;
 mod draw;
 mod finder;
@@ -97,6 +98,7 @@ enum Mode {
     Operator { path: String, real_mouse: bool },
     Shell(Vec<String>),
     Live(String),
+    Background(String),
     Hear(String),
     Record(u64),
     Demonstrations { log: bool },
@@ -120,6 +122,10 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
   --hear <audio>                     Transcribe a recording with the talk engine
   --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>
   --operator <scenario.json> [--real-mouse]  Operate an app without an adapter
+  --background <task.json> [--dry-run] Run a task in the warm VM, then offer the result
+  --background-apply <job dir>       Apply a verified result after a terminal confirmation
+  --background-discard <job dir>     Delete a job and its output
+  --background-job <job dir>         Run a job inside the VM (used by --background)
   --record-demonstrations <seconds>  Record your own steps with keyframes, locally
   --demonstrations [--log]           Print recorded cases as step plans or an event log";
 
@@ -147,6 +153,11 @@ pub(super) async fn run() -> Result<()> {
             real_mouse: true,
         },
         ["--shell", "--live", config] => Mode::Live(config.into()),
+        ["--background-job", dir] => return background::guest(dir).await,
+        ["--background", task, "--dry-run"] => return background::dry_run(task),
+        ["--background-apply", dir] => return background::confirm_in_terminal(dir),
+        ["--background-discard", dir] => return background::discard(dir),
+        ["--background", task] => Mode::Background(task.into()),
         ["--hear", path] => Mode::Hear(path.into()),
         ["--record-demonstrations", seconds] => Mode::Record(seconds.parse().map_err(|_| USAGE)?),
         ["--demonstrations"] => Mode::Demonstrations { log: false },
@@ -176,6 +187,7 @@ pub(super) async fn run() -> Result<()> {
         }
         Mode::Shell(paths) => shell::scenarios(&paths, mtm).await,
         Mode::Live(config) => shell::live(&config, mtm).await,
+        Mode::Background(task) => background::offer_once(&task, mtm),
         Mode::Hear(path) => talk::hear(path.as_ref()),
         Mode::Record(seconds) => demonstrations::record(seconds),
         Mode::Demonstrations { log } => demonstrations::show(log),
