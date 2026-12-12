@@ -1,0 +1,13 @@
+From: Receiving Desk <receiving@example.invalid>
+To: Carry Demo <demo@example.invalid>
+Subject: Carry Invoice PO-041 corrected receiving slip
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+Corrected cumulative quantity for PO-041:
+10
+
+Receipt revision:
+v2
+
+The final two cartons arrived. This slip replaces the earlier count.
