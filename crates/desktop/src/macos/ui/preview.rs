@@ -59,7 +59,7 @@ pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::
                     false
                 }
             };
-            shown.settle(verified, super::AfterTab::Follow, mtm);
+            shown.settle(verified, mtm);
         }
         Pick::Dismissed => {
             println!("Dismissed");

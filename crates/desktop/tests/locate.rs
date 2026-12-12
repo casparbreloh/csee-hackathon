@@ -11,6 +11,7 @@ struct Fake {
     document: String,
     grid: Vec<Vec<String>>,
     origin: (f64, f64),
+    zoom: f64,
     widths: Vec<f64>,
     heights: Vec<f64>,
     window: Option<Area>,
@@ -19,12 +20,11 @@ struct Fake {
 }
 
 impl Fake {
-    fn shot(&mut self, kind: &str, table: &str, origin: Option<(f64, f64)>) -> Snapshot {
+    fn shot(&mut self, kind: &str, table: &str) -> Snapshot {
         self.reads.push(format!("{kind} {table}"));
         Snapshot {
             document: self.document.clone(),
             grid: self.grid.clone(),
-            origin,
             widths: self.widths.clone(),
             heights: self.heights.clone(),
             window: self.window,
@@ -36,12 +36,21 @@ impl Board for Fake {
     type Error = Infallible;
 
     fn snapshot(&mut self, table: &str) -> Result<Snapshot, Infallible> {
-        Ok(self.shot("snapshot", table, None))
+        Ok(self.shot("snapshot", table))
     }
 
     fn survey(&mut self, table: &str) -> Result<Snapshot, Infallible> {
-        let origin = Some(self.origin);
-        Ok(self.shot("survey", table, origin))
+        Ok(self.shot("survey", table))
+    }
+
+    fn visible_grid(&mut self, snapshot: &Snapshot) -> Option<Area> {
+        snapshot.window?;
+        Some(Area {
+            x: self.origin.0,
+            y: self.origin.1,
+            width: self.zoom * snapshot.widths.iter().sum::<f64>(),
+            height: self.zoom * snapshot.heights.iter().sum::<f64>(),
+        })
     }
 
     fn window(&mut self) -> Result<Option<Area>, Infallible> {
@@ -70,7 +79,8 @@ fn board() -> Fake {
         .iter()
         .map(|row| row.iter().map(|cell| (*cell).to_owned()).collect())
         .collect(),
-        origin: (10., 20.),
+        origin: (52.5, 159.),
+        zoom: 1.25,
         widths: vec![100., 160., 120.],
         heights: vec![30., 20., 20.],
         window: Some(window(100., 50.)),
@@ -114,7 +124,7 @@ fn prepared() -> (Fake, Locator) {
 }
 
 #[test]
-fn a_locate_after_a_fresh_read_reuses_its_grid_and_sizes_with_the_prepared_origin() {
+fn a_locate_after_a_fresh_read_reuses_its_grid_and_checks_the_prepared_window() {
     let (mut board, mut locator) = prepared();
     board.widths[1] = 200.;
     let grid = locator.read(&mut board, TABLE).unwrap();
@@ -169,7 +179,7 @@ fn a_fallback_survey_in_another_document_rejects_even_identical_rows() {
 }
 
 #[test]
-fn a_window_moved_since_the_origin_was_read_surveys_again() {
+fn a_window_moved_since_the_previous_read_surveys_again() {
     let (mut board, mut locator) = prepared();
     board.window = Some(window(300., 120.));
     locator.read(&mut board, TABLE).unwrap();
@@ -192,7 +202,7 @@ fn a_window_moved_after_the_fresh_read_surveys_again() {
 }
 
 #[test]
-fn without_a_prepared_origin_or_a_kept_read_locate_surveys() {
+fn without_a_prepared_window_or_a_kept_read_locate_surveys() {
     let mut board = board();
     let mut locator = Locator::default();
     locator.read(&mut board, TABLE).unwrap();
@@ -215,7 +225,7 @@ fn a_fresh_read_is_used_for_one_locate_only() {
 }
 
 #[test]
-fn another_table_or_document_never_borrows_the_origin() {
+fn another_table_or_document_never_borrows_the_window() {
     let (mut board, mut locator) = prepared();
     locator.read(&mut board, "Invoices").unwrap();
     locator.locate(&mut board, &status("Invoices")).unwrap();
@@ -356,4 +366,33 @@ fn an_unavailable_companion_blocks_placement_before_the_primary_is_located() {
     );
     assert!(placed.is_none());
     assert!(desk.reads.is_empty());
+}
+
+#[test]
+fn unchanged_window_with_different_zoom_and_scrolling_uses_the_current_grid() {
+    let (mut board, mut locator) = prepared();
+    locator.read(&mut board, TABLE).unwrap();
+    board.origin = (115., 91.);
+    board.zoom = 0.8;
+    let areas = locator.locate(&mut board, &status(TABLE)).unwrap();
+    assert_eq!(
+        areas,
+        [Some(Area {
+            x: 423.,
+            y: 181.,
+            width: 96.,
+            height: 16.
+        })]
+    );
+}
+
+#[test]
+fn a_prepared_frame_can_position_a_batch_after_inference_without_another_screen_read() {
+    let mut desk = board();
+    let snapshot = desk.survey(TABLE).unwrap();
+    let frame = desk.visible_grid(&snapshot).unwrap();
+    let window = snapshot.window.unwrap();
+    let shown = snapshot.positions(frame, &[status(TABLE)]);
+    assert_eq!(shown, vec![vec![Some(status_cell(window.x, window.y))]]);
+    assert_eq!(desk.reads.len(), 1);
 }

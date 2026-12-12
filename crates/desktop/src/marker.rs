@@ -5,13 +5,15 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub type Point = (f64, f64);
 
-pub const CURSOR: f64 = 18.;
+pub const CURSOR: f64 = 24.;
+pub const TAB_LABEL: &str = "⇥ Tab";
+pub const TAB_INK: u32 = 0x5250d4;
 pub const TIP: Point = (5. / 24., 4.4 / 24.);
 pub const SINGLE_LINE: f64 = 36.;
 pub const INSET: f64 = 6.;
 const MIN_CURSOR: f64 = 11.;
-const GAP: f64 = 2.;
-const FIELD_TIP: f64 = 0.7;
+const TEXT_GAP: f64 = 6.;
+const KEY_GAP: f64 = 2.;
 pub const COLOUR_KEY: &str = "CursorColour";
 pub const STALE: u32 = 0xe08a00;
 
@@ -97,7 +99,7 @@ impl Rect {
         }
         let x = self.x + INSET;
         let display = display_at(displays, (x, self.y + INSET))?;
-        let limit = display.right() - x - GAP - CURSOR * (1. - TIP.0);
+        let limit = display.right() - x - TEXT_GAP - CURSOR * (1. - TIP.0);
         let width = (self.width - 2. * INSET).min(limit);
         let height = self.height.min(display.bottom() - self.y);
         (width > 0. && height > 0.).then_some(Self {
@@ -155,15 +157,15 @@ impl Placed {
     }
 
     pub fn pill(self, screen: Rect, width: f64, height: f64) -> Rect {
-        let right = self.x + self.size + GAP;
+        let right = self.x + self.size + KEY_GAP;
         let (x, y) = if right + width <= screen.right() {
             (right, self.y + (self.size - height) / 2.)
         } else {
-            let below = self.y + self.size + GAP;
+            let below = self.y + self.size + 6.;
             let y = if below + height <= screen.bottom() {
                 below
             } else {
-                self.y - GAP - height
+                self.y - KEY_GAP - height
             };
             ((self.x + self.size - width).max(screen.x), y)
         };
@@ -178,19 +180,21 @@ impl Placed {
 
 pub fn place(spot: Spot, line: Rect, displays: &[Rect]) -> Option<Placed> {
     let end = line.right();
-    let (size, y) = match spot {
-        Spot::Cell | Spot::File => {
-            let size = (line.height - 2.).clamp(MIN_CURSOR, CURSOR);
-            (size, line.y + (line.height - size) / 2.)
-        }
-        Spot::Field | Spot::TextBox => (CURSOR, line.y + line.height * FIELD_TIP - TIP.1 * CURSOR),
+    let size = match spot {
+        Spot::Cell | Spot::File => (line.height - 2.).clamp(MIN_CURSOR, CURSOR),
+        Spot::Field | Spot::TextBox => line.height.clamp(18., CURSOR),
     };
+    let y = line.y + (line.height - size) / 2.;
     let screen = display_at(displays, (end, y + TIP.1 * size))?;
     if screen.width < size || screen.height < size || line.height <= 0. || line.width < 0. {
         return None;
     }
+    let x = end + TEXT_GAP - TIP.0 * size;
+    if x < screen.x || x + size > screen.right() {
+        return None;
+    }
     Some(Placed {
-        x: (end + GAP - TIP.0 * size).clamp(screen.x, screen.right() - size),
+        x,
         y: y.clamp(screen.y, screen.bottom() - size),
         size,
     })
@@ -240,43 +244,6 @@ pub fn lines(text: &str, room: f64, rows: usize, measure: impl Fn(&str) -> f64) 
         }
     }
     result
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum AfterTab {
-    Follow,
-    Stay,
-}
-
-pub struct Handoff {
-    tip: Point,
-    pointer: Point,
-    display: Rect,
-}
-
-impl Handoff {
-    pub fn new(tip: Option<Point>, pointer: Option<Point>, displays: &[Rect]) -> Option<Self> {
-        let tip = tip?;
-        Some(Self {
-            tip,
-            pointer: pointer?,
-            display: display_at(displays, tip)?,
-        })
-    }
-
-    pub fn destination(
-        &self,
-        action: AfterTab,
-        verified: bool,
-        pointer: Option<Point>,
-        displays: &[Rect],
-    ) -> Option<Point> {
-        (action == AfterTab::Follow
-            && verified
-            && self.pointer == pointer?
-            && display_at(displays, self.tip) == Some(self.display))
-        .then_some(self.tip)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,4 +351,13 @@ impl<F: FnMut() -> Option<OfferExit>> Keys<F> {
         self.response = Some(pick);
         matches!(pick, Pick::Primary | Pick::All | Pick::Dismissed)
     }
+}
+
+pub fn fits_inline(text: &str, measured: f64, room: f64) -> bool {
+    !text.trim().is_empty()
+        && !text.contains(['\n', '\r'])
+        && measured.is_finite()
+        && room.is_finite()
+        && measured > 0.
+        && measured <= room
 }

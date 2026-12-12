@@ -1,4 +1,6 @@
+pub mod activity;
 mod binding;
+pub mod complete;
 mod decision;
 mod execute;
 mod langfuse;

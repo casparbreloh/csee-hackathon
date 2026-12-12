@@ -1,7 +1,5 @@
-use super::{
-    Demo, LocatedCell, Result, Surface,
-    ui::{AfterTab, Area},
-};
+mod sheet_image;
+use super::{Demo, LocatedCell, Result, Surface, ui::Area};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
@@ -11,25 +9,11 @@ use carry_agent::{
     table::{Edit, Sheet, Table},
 };
 use carry_desktop::{
-    locate::{Board, LocateError, Locator, Snapshot},
+    locate::{Board, LocateError, Locator, Snapshot, sheet_window::SheetWindow},
     marker::Rect as Bounds,
     sample::{self, Sample},
 };
-use core_foundation::{
-    base::{CFType, TCFType},
-    dictionary::{CFDictionary, CFDictionaryRef},
-    number::CFNumber,
-    string::CFString,
-};
-use core_graphics::{
-    geometry::CGRect,
-    window::{
-        copy_window_info, kCGNullWindowID, kCGWindowListExcludeDesktopElements,
-        kCGWindowListOptionOnScreenOnly,
-    },
-};
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleScript, NSDictionary, NSPoint, NSString};
 use std::{cell::RefCell, collections::HashMap, error::Error};
 
@@ -40,6 +24,7 @@ type Grid = Vec<Vec<String>>;
 pub(super) struct Numbers {
     id: String,
     read: Option<(String, Grid)>,
+    scope: Option<(String, SheetWindow)>,
 }
 
 fn quoted(text: &str) -> String {
@@ -161,41 +146,23 @@ fn sizes(text: &str, scale: f64) -> Result<Vec<f64>> {
         .collect()
 }
 
-fn number(entry: &CFDictionary<CFString, CFType>, key: &'static str) -> Option<i64> {
-    entry
-        .find(CFString::from_static_string(key))?
-        .downcast::<CFNumber>()?
-        .to_i64()
+fn front_window() -> Option<Bounds> {
+    front_sheet().map(|window| window.bounds)
 }
 
-fn front_window() -> Option<Bounds> {
-    let numbers = NSRunningApplication::runningApplicationsWithBundleIdentifier(
-        &NSString::from_str(Numbers::APP),
-    );
-    let app = numbers.firstObject()?;
-    let pid: i32 = unsafe { msg_send![&*app, processIdentifier] };
-    let pid = i64::from(pid);
-    let windows = copy_window_info(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-        kCGNullWindowID,
-    )?;
-    windows.iter().find_map(|item| {
-        let entry: CFDictionary<CFString, CFType> =
-            unsafe { CFDictionary::wrap_under_get_rule(*item as CFDictionaryRef) };
-        if number(&entry, "kCGWindowOwnerPID")? != pid || number(&entry, "kCGWindowLayer")? != 0 {
-            return None;
-        }
-        let bounds = entry
-            .find(CFString::from_static_string("kCGWindowBounds"))?
-            .downcast::<CFDictionary>()?;
-        let rect = CGRect::from_dict_representation(&bounds)?;
-        Some(Bounds {
-            x: rect.origin.x,
-            y: rect.origin.y,
-            width: rect.size.width,
-            height: rect.size.height,
-        })
-    })
+pub(super) fn focused(number: u32) -> Option<SheetWindow> {
+    SheetWindow::focused(&MacOSAdapter::new(), Numbers::APP, number)
+}
+
+fn front_sheet() -> Option<SheetWindow> {
+    let target: u32 = apple_script(
+        "tell application id \"com.apple.Numbers\" to return id of front window as text",
+    )
+    .ok()?
+    .trim()
+    .parse()
+    .ok()?;
+    focused(target)
 }
 
 fn measured(reply: &str, operation: &str) -> Result<Snapshot> {
@@ -207,16 +174,9 @@ fn measured(reply: &str, operation: &str) -> Result<Snapshot> {
     };
     let mut parts = data.split(SEPARATOR);
     let mut next = || parts.next().unwrap_or_default();
-    let (document, origin, widths, heights, window, across) =
-        (next(), next(), next(), next(), next(), next());
-    let origin = match sizes(origin, 100.)?[..] {
-        [] => None,
-        [left, top] => Some((left, top)),
-        _ => return Err("Unexpected Numbers table position".into()),
-    };
+    let (document, widths, heights, window, across) = (next(), next(), next(), next(), next());
     Ok(Snapshot {
         document: document.to_owned(),
-        origin,
         widths: sizes(widths, 100.)?,
         heights: sizes(heights, 100.)?,
         window: (window == "front").then(front_window).flatten(),
@@ -248,7 +208,11 @@ impl Numbers {
         if let Some(trigger) = sample.trigger() {
             println!("Select {trigger} in the new Numbers sheet");
         }
-        Ok(Self { id, read: None })
+        Ok(Self {
+            id,
+            read: None,
+            scope: None,
+        })
     }
 
     pub(super) fn opened(path: &std::path::Path) -> Result<Self> {
@@ -262,7 +226,11 @@ impl Numbers {
         if id.is_empty() {
             return Err(format!("Numbers did not open {}", path.display()).into());
         }
-        Ok(Self { id, read: None })
+        Ok(Self {
+            id,
+            read: None,
+            scope: None,
+        })
     }
 
     pub(super) fn save_and_close(&mut self) -> Result<()> {
@@ -280,6 +248,15 @@ impl Numbers {
         Self {
             id: String::new(),
             read: None,
+            scope: None,
+        }
+    }
+
+    pub(super) fn selected(document: &str, selection: &str, window: &SheetWindow) -> Self {
+        Self {
+            id: document.to_owned(),
+            read: None,
+            scope: Some((selection.to_owned(), window.clone())),
         }
     }
 
@@ -287,7 +264,7 @@ impl Numbers {
         parsed(&run("grid", &self.id, table, &[])?, "grid:")
     }
 
-    fn focus(&self, table: &str) -> Result<Option<(String, Grid)>> {
+    pub(super) fn focus(&self, table: &str) -> Result<Option<(String, Grid)>> {
         Ok(parsed(&run("focus", &self.id, table, &[])?, "focus:").ok())
     }
 }
@@ -321,6 +298,17 @@ impl Sheet for Numbers {
         });
         let settings = [
             ("edits", list(edits)),
+            (
+                "expectedSelection",
+                quoted(self.scope.as_ref().map_or("", |(range, _)| range.as_str())),
+            ),
+            (
+                "expectedWindow",
+                self.scope
+                    .as_ref()
+                    .map_or(0, |(_, window)| window.number)
+                    .to_string(),
+            ),
             (
                 "tableShape",
                 list([grid.len().to_string(), headers.len().to_string()]),
@@ -437,6 +425,10 @@ impl Board for Numbers {
         self.measure("survey", table)
     }
 
+    fn visible_grid(&mut self, snapshot: &Snapshot) -> Option<Bounds> {
+        sheet_image::measure(snapshot, self.scope.as_ref().map(|(_, window)| window))
+    }
+
     fn window(&mut self) -> Result<Option<Bounds>> {
         Ok(front_window())
     }
@@ -508,7 +500,6 @@ impl Numbers {
             return Ok(Some(LocatedCell {
                 area: cell,
                 method: "accessibility",
-                after_tab: AfterTab::Follow,
             }));
         }
         let value = sample.destinations.first().map_or("", String::as_str);
@@ -516,6 +507,7 @@ impl Numbers {
         let mut board = Self {
             id: self.id.clone(),
             read: None,
+            scope: None,
         };
         Ok(board
             .cells_at(&change)?
@@ -525,7 +517,6 @@ impl Numbers {
             .map(|area| LocatedCell {
                 area,
                 method: "table layout",
-                after_tab: AfterTab::Stay,
             }))
     }
 }

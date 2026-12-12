@@ -1,4 +1,5 @@
 mod background;
+mod completion;
 mod demonstrations;
 mod finder;
 mod island;
@@ -41,7 +42,6 @@ trait Surface: Adapter<Error = Box<dyn Error>> {
 struct LocatedCell {
     area: Area,
     method: &'static str,
-    after_tab: ui::AfterTab,
 }
 
 trait Demo<E = Context>: Surface {
@@ -96,6 +96,7 @@ enum Mode {
     Both,
     ProbeD6,
     TextProbe,
+    Activity(String),
     Preview(Proposal),
     Suggest(String),
     Offer(Proposal),
@@ -124,6 +125,8 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
   --numbers | --both                 Run a local purchase demo
   --finder                           Run the Finder demo with a model
   --probe-d6 | --text-probe          Check marker placement
+  --activity [bundle-id]             Suggest completions after a pause (Luna)
+  --activity --browser <session>     Suggest in a named Agent Browser session
   --hear <audio>                     Transcribe a recording with the talk engine
   --notch-preview <dir>              Render every island state with and without a notch to PNG
   --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>
@@ -147,6 +150,8 @@ pub(super) async fn run() -> Result<()> {
         ["--both"] => Mode::Both,
         ["--probe-d6"] => Mode::ProbeD6,
         ["--text-probe"] => Mode::TextProbe,
+        ["--activity"] => Mode::Activity(String::new()),
+        ["--activity", app] => Mode::Activity(app.into()),
         ["--preview", path] => Mode::Preview(proposal(path)?),
         ["--suggest", path] => Mode::Suggest(path.into()),
         ["--offer", path] => Mode::Offer(proposal(path)?),
@@ -187,6 +192,7 @@ pub(super) async fn run() -> Result<()> {
         Mode::Suggest(path) => ui::suggest(&path, mtm).await,
         Mode::ProbeD6 => probe_d6(mtm),
         Mode::TextProbe => text::probe(mtm),
+        Mode::Activity(app) => completion::run(&app),
         Mode::Offer(proposal) => offer::run(proposal, mtm).await,
         Mode::Operator { path, real_mouse } => {
             let (client, model) = openai()?;
@@ -327,18 +333,15 @@ fn present<E: Eq, D: Demo<E>>(
         return Ok(());
     };
     println!("{title} ({})", plan.reason);
-    let (mut shown, after_tab) = match (cell, carry_desktop::preview::ghost_cell(&plan)) {
+    let mut shown = match (cell, carry_desktop::preview::ghost_cell(&plan)) {
         (Some(cell), Some(target)) => {
             println!(
                 "Showing {} in D6 (placed via {})",
                 target.value, cell.method
             );
-            (
-                ghosted(&cell.area, target.value.clone(), mtm),
-                cell.after_tab,
-            )
+            ghosted(&cell.area, target.value.clone(), mtm)
         }
-        _ => (ui::anchored_at(anchor.x, anchor.y, mtm), ui::AfterTab::Stay),
+        _ => ui::anchored_at(anchor.x, anchor.y, mtm),
     };
     let exit = match shown.hold(D::APP, false, mtm)? {
         Pick::Primary => match refresh() {
@@ -361,9 +364,7 @@ fn present<E: Eq, D: Demo<E>>(
     };
     if let Some((exit, result)) = exit {
         match exit {
-            OfferExit::ContextChanged | OfferExit::RefreshError => {
-                shown.settle(false, ui::AfterTab::Stay, mtm)
-            }
+            OfferExit::ContextChanged | OfferExit::RefreshError => shown.settle(false, mtm),
             _ => shown.close(),
         }
         approval.end(exit);
@@ -385,7 +386,7 @@ fn present<E: Eq, D: Demo<E>>(
     }
     let result = receipt(&plan.changes, &applied);
     println!("{}", result.title);
-    shown.settle(result.verified, after_tab, mtm);
+    shown.settle(result.verified, mtm);
     Ok(())
 }
 

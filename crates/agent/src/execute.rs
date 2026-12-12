@@ -366,3 +366,50 @@ impl<T: PurchaseDesk + ?Sized> PurchaseDesk for &mut T {
         (**self).read_request(id)
     }
 }
+
+impl Approval<'_> {
+    pub fn accept_table<S: crate::table::Sheet>(
+        self,
+        sheet: &mut S,
+        expected: &[Vec<String>],
+        mut current: impl FnMut() -> bool,
+    ) -> bool {
+        let Some((table, edits)) = crate::table::selection(self.changes, expected) else {
+            self.end(OfferExit::ContextChanged);
+            return false;
+        };
+        let start = SystemTime::now();
+        let timer = Instant::now();
+        let mut effect = Effect::default();
+        let ready = effect
+            .precheck
+            .measure(|| sheet.grid(table).ok().as_deref() == Some(expected) && current());
+        let outcome = if !ready {
+            Outcome::ContextChanged
+        } else {
+            let written = effect.movement.measure(|| sheet.write(table, &edits));
+            let mut after = expected.to_vec();
+            for edit in edits {
+                after[edit.row][edit.column] = edit.value;
+            }
+            match written {
+                Ok(false) => Outcome::ContextChanged,
+                Ok(true)
+                    if effect
+                        .readback
+                        .measure(|| sheet.grid(table).ok() == Some(after)) =>
+                {
+                    Outcome::Verified
+                }
+                _ => Outcome::Unverified,
+            }
+        };
+        self.feedback.record(Feedback::Executed(Execution {
+            start,
+            duration: timer.elapsed(),
+            outcome: Some(outcome),
+            effects: vec![effect],
+        }));
+        outcome == Outcome::Verified
+    }
+}

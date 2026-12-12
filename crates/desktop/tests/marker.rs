@@ -1,7 +1,7 @@
 use carry_agent::{Field, OfferExit, Target};
 use carry_desktop::marker::{
-    AfterTab, COLOUR_KEY, CURSOR, Colour, Defaults, Handoff, Input, Keys, Pick, Placed, Rect, Spot,
-    TIP, active_marker, choose, colour, lines, place,
+    COLOUR_KEY, CURSOR, Colour, Defaults, Input, Keys, Pick, Placed, Rect, Spot, TIP,
+    active_marker, choose, colour, lines, place,
 };
 use std::{cell::Cell, collections::HashMap, time::Duration};
 
@@ -90,16 +90,11 @@ fn one_tab_accepts_the_whole_form_at_the_visible_marker() {
     let mut keys = Keys::new(false, || None);
     assert!(keys.intercept(Input::TabDown, Duration::ZERO));
     assert_eq!(keys.poll(Duration::ZERO), Some(Pick::Primary));
-    let origin = Some((10., 10.));
-    let handoff = Handoff::new(Some(markers[active]), origin, &[SCREEN]).unwrap();
-    assert_eq!(
-        handoff.destination(AfterTab::Follow, true, origin, &[SCREEN]),
-        Some(markers[2])
-    );
+    assert_eq!(active, 2);
 }
 
 #[test]
-fn the_pointer_follows_the_bottom_right_edit_even_when_rows_arrive_out_of_order() {
+fn the_marker_follows_the_bottom_right_edit_even_when_rows_arrive_out_of_order() {
     let positions = [
         area(300., 200., 100., 22.),
         area(200., 200., 100., 22.),
@@ -210,7 +205,7 @@ fn the_cell_marker_follows_the_value_and_stays_inside_its_row() {
     let cell = area(400., 300., 70., 40.);
     let placed = place(Spot::Cell, cell, &[SCREEN]).unwrap();
     let (x, _) = tip(placed);
-    assert!(x > 470. && x < 476., "tip at {x}");
+    assert_eq!(x, 476.);
     assert_eq!(placed.size, CURSOR);
     assert!(placed.y >= cell.y && placed.y + placed.size <= cell.y + cell.height);
     let short = area(400., 300., 70., 16.);
@@ -224,7 +219,7 @@ fn a_wrapped_text_box_follows_the_short_last_line() {
     let last = area(106., 232., 123., 16.);
     let placed = place(Spot::TextBox, last, &[SCREEN]).unwrap();
     let (x, y) = tip(placed);
-    assert_eq!(x, 231.);
+    assert_eq!(x, 235.);
     assert!(y > 232. && y < 248., "tip at {y}");
 }
 
@@ -232,19 +227,22 @@ fn a_wrapped_text_box_follows_the_short_last_line() {
 fn a_marker_by_the_right_edge_stays_wholly_on_its_own_display() {
     let left = area(-1280., -100., 1280., 800.);
     let field = area(-180., 670., 174., 24.);
-    let placed = place(Spot::Field, field, &[left]).unwrap();
+    assert!(place(Spot::Field, field, &[left]).is_none());
+    let room = field.room(&[left]).unwrap();
+    let placed = place(Spot::Field, room, &[left]).unwrap();
+    assert_eq!(placed.tip().0, room.x + room.width + 6.);
     assert!(placed.x + placed.size <= 0.);
     assert!(placed.y + placed.size <= 700.);
 }
 
 #[test]
-fn the_field_marker_hangs_under_the_active_field_after_its_value() {
+fn the_field_marker_is_centered_in_the_active_field_after_its_value() {
     let field = area(100., 200., 80., 22.);
     let placed = place(Spot::Field, field, &[SCREEN]).unwrap();
     let (x, y) = tip(placed);
-    assert!(x > 180. && x < 186., "tip at {x}");
-    assert!(y > 211. && y < 222., "tip at {y}");
-    assert!(placed.y + placed.size > 222.);
+    assert_eq!(x, 186.);
+    assert!(y > 200. && y < 222.);
+    assert_eq!(placed.y + placed.size / 2., 211.);
 }
 
 #[test]
@@ -318,7 +316,7 @@ fn displays_above_the_main_screen_and_gaps_use_quartz_points() {
     let screens = [SCREEN, upper];
     let row = area(400., -150., 96., 22.);
     let at = place(Spot::Cell, row, &screens).unwrap();
-    assert_eq!(at.tip().0, 498.);
+    assert_eq!(at.tip().0, 502.);
     assert!(at.tip().1 < -128.);
     for x in [20., f64::NAN, f64::INFINITY] {
         assert!(place(Spot::Field, area(x, -150., 100., 22.), &screens).is_none());
@@ -331,56 +329,16 @@ fn a_pill_can_move_around_the_tip_without_covering_the_last_word() {
     let pill = at.pill(SCREEN, 48., 17.);
     assert!(pill.x + pill.width <= SCREEN.width);
     assert!(pill.y + pill.height <= at.y);
-    assert_eq!(at.tip().0, 1416.);
+    assert_eq!(at.tip().0, 1420.);
 }
 
 #[test]
-fn only_a_verified_foreground_tab_can_hand_off_the_drawn_tip() {
-    let at = place(Spot::Cell, area(420., 300., 67., 14.), &[SCREEN]).unwrap();
-    let origin = Some((13., 23.));
-    let handoff = Handoff::new(Some(at.tip()), origin, &[SCREEN]).unwrap();
-    assert_eq!(
-        handoff.destination(AfterTab::Follow, true, origin, &[SCREEN]),
-        Some(tip(at))
-    );
-    assert_eq!(
-        handoff.destination(AfterTab::Stay, true, origin, &[SCREEN]),
-        None
-    );
-    assert_eq!(
-        handoff.destination(AfterTab::Follow, false, origin, &[SCREEN]),
-        None
-    );
-    assert_eq!(
-        handoff.destination(AfterTab::Follow, true, Some((14., 23.)), &[SCREEN]),
-        None
-    );
-    assert_eq!(
-        handoff.destination(AfterTab::Follow, true, origin, &[]),
-        None
-    );
-    assert!(Handoff::new(Some((30., -30.)), origin, &[SCREEN]).is_none());
-}
-
-#[test]
-fn fallback_and_unavailable_pointer_samples_cannot_arm_a_handoff() {
-    let point = (14., 22.);
-    assert!(Handoff::new(None, Some(point), &[SCREEN]).is_none());
-    assert!(Handoff::new(Some(point), None, &[SCREEN]).is_none());
-    let handoff = Handoff::new(Some(point), Some(point), &[SCREEN]).unwrap();
-    assert_eq!(
-        handoff.destination(AfterTab::Follow, true, None, &[SCREEN]),
-        None
-    );
-    assert_eq!(
-        handoff.destination(
-            AfterTab::Follow,
-            true,
-            Some(point),
-            &[area(0., 0., 700., 600.)]
-        ),
-        None
-    );
+fn the_rounded_tab_pill_fits_on_the_same_screen_even_over_a_display_gap() {
+    let second = area(-880., -250., 880., 600.);
+    let at = place(Spot::Cell, area(-60., -150., 34., 28.), &[SCREEN, second]).unwrap();
+    let pill = at.pill(second, 38., 18.);
+    assert!(pill.x + pill.width <= 0.);
+    assert!(pill.y > -122.);
 }
 
 #[test]
@@ -415,4 +373,68 @@ fn malformed_frames_cannot_become_display_sized_ghosts() {
         assert!(area(30., 50., size, 22.).room(&[SCREEN]).is_none());
         assert!(area(30., 50., 180., size).room(&[SCREEN]).is_none());
     }
+}
+
+#[test]
+fn the_tab_pill_follows_the_carry_pointer_and_centers_on_the_line() {
+    for spot in [Spot::Cell, Spot::Field, Spot::File, Spot::TextBox] {
+        let line = area(240., 90., 85., 26.);
+        let at = place(spot, line, &[SCREEN]).unwrap();
+        let badge = at.pill(SCREEN, 36., 18.);
+        assert_eq!(at.tip().0 - (line.x + line.width), 6.);
+        assert_eq!(badge.x, at.x + at.size + 2.);
+        assert_eq!(badge.y + badge.height / 2., 103.);
+    }
+}
+
+#[test]
+fn the_tab_hint_is_large_on_spacious_rows_and_stays_within_a_short_row() {
+    let tall = place(Spot::Cell, area(40., 115., 160., 55.), &[SCREEN]).unwrap();
+    assert_eq!(tall.size, 24.);
+    let small = place(Spot::Cell, area(40., 115., 160., 18.), &[SCREEN]).unwrap();
+    assert!(small.size <= 16.);
+}
+
+#[test]
+fn the_tab_pointer_and_shortcut_share_the_same_high_contrast_accent() {
+    use carry_desktop::marker::{TAB_INK, TAB_LABEL};
+    assert_eq!(TAB_LABEL, "⇥ Tab");
+    let channel =
+        |shift: u32| ((f64::from((TAB_INK >> shift) & 255) / 255. + 0.055) / 1.055).powf(2.4);
+    let luminance = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
+    assert!(1.05 / (luminance + 0.05) >= 4.5);
+    assert!(channel(0) > channel(16) * 2.);
+}
+
+#[test]
+fn an_inline_edit_must_show_the_complete_value_before_it_can_take_tab() {
+    use carry_desktop::marker::fits_inline;
+    assert!(fits_inline("Pickup", 56., 56.));
+    assert!(!fits_inline("Pickup", 56., 55.99));
+    assert!(!fits_inline("Pickup\nlater", 56., 140.));
+    assert!(!fits_inline("Pickup", f64::NAN, 140.));
+    assert!(!fits_inline("Pickup", 56., f64::INFINITY));
+}
+
+#[test]
+fn a_modifier_or_click_since_the_preview_releases_the_next_tab() {
+    use carry_desktop::activity::still_selected;
+    let before = [u32::MAX, 1, 1, 0, 0, 0, 14];
+    for index in 1..before.len() {
+        let mut after = before;
+        after[index] += 1;
+        let mut keys = Keys::new(false, || {
+            (!still_selected(before, after)).then_some(OfferExit::ContextChanged)
+        });
+        assert!(!keys.intercept(Input::TabDown, Duration::from_millis(80)));
+        assert_eq!(
+            keys.poll(Duration::from_millis(100)),
+            Some(Pick::Interrupted)
+        );
+    }
+    let mut tab = before;
+    tab[0] = 0;
+    assert!(still_selected(before, tab));
+    tab[0] += 1;
+    assert!(!still_selected(before, tab));
 }

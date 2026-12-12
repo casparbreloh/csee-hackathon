@@ -10,6 +10,9 @@ use serde_json::json;
 
 pub enum Output {
     Structured(schemars::Schema),
+    InlineChoice(schemars::Schema),
+    InlineContext(schemars::Schema),
+    InlinePhrase(schemars::Schema),
     Text { max_tokens: u64 },
 }
 
@@ -28,7 +31,19 @@ pub async fn respond(
 ) -> Result<Response, Option<http::StatusCode>> {
     let request = CompletionRequest::new(input).preamble(instructions);
     let request = match output {
-        Output::Structured(schema) => request.output_schema(schema),
+        Output::InlineChoice(schema) if model == "gpt-6-luna" => request
+            .output_schema(schema)
+            .additional_params(json!({"service_tier":"fast","reasoning":{"effort":"none"}})),
+        Output::InlinePhrase(schema) if model == "gpt-6-luna" => request
+            .output_schema(schema)
+            .additional_params(json!({"service_tier":"fast","reasoning":{"effort":"low"}})),
+        Output::InlineContext(schema) if model == "gpt-6-luna" => request
+            .output_schema(schema)
+            .additional_params(json!({"service_tier":"fast"})),
+        Output::Structured(schema)
+        | Output::InlineContext(schema)
+        | Output::InlineChoice(schema)
+        | Output::InlinePhrase(schema) => request.output_schema(schema),
         Output::Text { max_tokens } => request.max_tokens(max_tokens),
     };
     send(client, model, request).await

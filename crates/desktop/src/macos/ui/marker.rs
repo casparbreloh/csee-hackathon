@@ -1,14 +1,14 @@
 use super::{
-    AfterTab, Pick,
-    draw::{displays, fade, frame, hex, overlay, screen_height, text_field, tick, width},
+    Pick,
+    draw::{displays, fade, frame, hex, overlay, text_field, tick, width},
     ghost::Ghost,
-    keys::{frontmost, hold_keys, pointer},
+    keys::{frontmost, hold_keys},
 };
 use carry_agent::OfferExit;
 use carry_desktop::marker::{
-    CURSOR, Colour, Defaults, Handoff, Placed, Point, Rect, STALE, TIP, choose, colour, display_at,
+    CURSOR, Colour, Defaults, Placed, Rect, STALE, TAB_INK, TAB_LABEL, TIP, choose, colour,
+    display_at,
 };
-use core_graphics::{display::CGDisplay, geometry::CGPoint};
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{NSColor, NSFont, NSPanel, NSView};
 use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
@@ -17,19 +17,13 @@ use objc2_quartz_core::{CALayer, CAShapeLayer, kCALineCapRound, kCALineJoinRound
 use std::error::Error;
 
 const PAD: f64 = 5.;
-const PILL_FONT: f64 = 10.5;
+const PILL_FONT: f64 = 13.;
 const KITE: [(f64, f64); 4] = [
     (TIP.0 * 24., TIP.1 * 24.),
     (18.6, 10.2),
     (12.2, 12.3),
     (9.6, 18.6),
 ];
-const TAB_ICON: [&[(f64, f64)]; 3] = [
-    &[(2.5, 8.), (10.7, 8.)],
-    &[(8., 5.3), (10.7, 8.), (8., 10.7)],
-    &[(13.4, 4.6), (13.4, 11.4)],
-];
-const DONE_SECONDS: f64 = 0.6;
 const STALE_SECONDS: f64 = 1.2;
 const FADE_SECONDS: f64 = 0.25;
 const LISTENING: &str = "● listening";
@@ -83,7 +77,7 @@ enum Face<'a> {
 pub(crate) struct Marker {
     panel: Retained<NSPanel>,
     at: Placed,
-    cursor: Option<Retained<NSView>>,
+    inline: bool,
     mark: Mark,
     ink: u32,
 }
@@ -152,7 +146,7 @@ impl Marker {
 
     pub(crate) fn showing(at: Placed, mark: Mark, mtm: MainThreadMarker) -> Self {
         let mut marker = Self {
-            cursor: None,
+            inline: mark == Mark::Tab,
             panel: overlay(frame(at.x, at.y, 1., 1., mtm), mtm),
             at,
             mark,
@@ -183,29 +177,23 @@ impl Marker {
         self.draw(mtm);
     }
 
-    fn tip(&self, mtm: MainThreadMarker) -> Option<Point> {
-        let cursor = self.cursor.as_ref()?;
-        let size = self.at.size;
-        let point = NSPoint::new(TIP.0 * size, (1. - TIP.1) * size);
-        let point = self
-            .panel
-            .convertPointToScreen(cursor.convertPoint_toView(point, None));
-        self.panel
-            .isVisible()
-            .then_some((point.x, screen_height(mtm) - point.y))
-    }
-
     fn draw(&mut self, mtm: MainThreadMarker) {
         let size = self.at.size;
         let scale = size / 24.;
-        let em = PILL_FONT * size / CURSOR;
+        let em = if self.inline {
+            (PILL_FONT * size / CURSOR).clamp(10., PILL_FONT)
+        } else {
+            10.5 * size / 18.
+        };
         let ink = hex(match self.mark {
-            Mark::Tab | Mark::Done | Mark::Listening | Mark::Bare | Mark::Typing(_) => self.ink,
+            Mark::Tab => TAB_INK,
+            Mark::Done | Mark::Listening | Mark::Bare | Mark::Typing(_) => self.ink,
             Mark::Stale => STALE,
             Mark::Heard(_) => GHOST,
         });
-        let pill_height = 1.6 * em;
-        let word = NSFont::systemFontOfSize_weight(em, 0.23);
+        let pill_height = if self.inline { size } else { 1.6 * em };
+        let word =
+            NSFont::systemFontOfSize_weight(em, if self.mark == Mark::Tab { 0.42 } else { 0.3 });
         let glyph = NSFont::systemFontOfSize_weight(em * 1.3, 0.4);
         let face = match &self.mark {
             Mark::Bare => Face::Bare,
@@ -216,10 +204,9 @@ impl Marker {
             Mark::Listening => Face::Words(LISTENING, self.ink),
             Mark::Heard(text) => Face::Words(text, GHOST),
         };
-        let icon = 1.05 * em;
         let pill_width = match face {
             Face::Bare => 0.,
-            Face::Tab => 0.45 * em + icon + 0.26 * em + width("tab", &word, mtm) + 0.55 * em,
+            Face::Tab => width(TAB_LABEL, &word, mtm) + 14.,
             Face::Sign(sign) => (width(sign, &glyph, mtm) + 0.9 * em).max(pill_height),
             Face::Words(text, _) => width(text, &word, mtm) + 1.1 * em,
         };
@@ -246,22 +233,23 @@ impl Marker {
             NSRect::new(NSPoint::new(0., 0.), NSSize::new(total, height)),
             mtm,
         );
-        let (cursor, layer) = layered(
-            NSRect::new(
-                NSPoint::new(at.x - left, height - (at.y - top) - size),
-                NSSize::new(size, size),
-            ),
-            mtm,
-        );
-        let kite = path(&[&KITE], scale, size, true);
         let white = NSColor::whiteColor().CGColor();
-        let outline = shape(&kite, Some(&white), &white, 6. * scale);
-        shadow(&outline, 0.22, 1.2, 1.5 * scale);
-        layer.addSublayer(&outline);
         let fill = ink.CGColor();
-        layer.addSublayer(&shape(&kite, Some(&fill), &fill, 3.6 * scale));
-        root.addSubview(&cursor);
-        self.cursor = Some(cursor);
+        {
+            let (cursor, layer) = layered(
+                NSRect::new(
+                    NSPoint::new(at.x - left, height - (at.y - top) - size),
+                    NSSize::new(size, size),
+                ),
+                mtm,
+            );
+            let kite = path(&[&KITE], scale, size, true);
+            let outline = shape(&kite, Some(&white), &white, 6. * scale);
+            shadow(&outline, 0.22, 1.2, 1.5 * scale);
+            layer.addSublayer(&outline);
+            layer.addSublayer(&shape(&kite, Some(&fill), &fill, 3.6 * scale));
+            root.addSubview(&cursor);
+        }
         if matches!(face, Face::Bare) {
             self.panel.setContentView(Some(&root));
             return;
@@ -273,16 +261,37 @@ impl Marker {
             ),
             mtm,
         );
-        let paper = NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 0.92);
+        let tab = self.mark == Mark::Tab;
+        let paper = if tab {
+            hex(TAB_INK)
+        } else {
+            NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 0.96)
+        };
         paper_layer.setBackgroundColor(Some(&paper.CGColor()));
-        paper_layer.setCornerRadius(pill_height / 2.);
-        paper_layer.setBorderWidth(0.5);
+        paper_layer.setCornerRadius(if tab {
+            (pill_height * 0.245).min(6.)
+        } else {
+            pill_height / 2.
+        });
+        paper_layer.setBorderWidth(0.75);
         let hairline = NSColor::colorWithSRGBRed_green_blue_alpha(0., 0., 0., 0.1);
         paper_layer.setBorderColor(Some(&hairline.CGColor()));
-        shadow(&paper_layer, 0.12, 1.25, 1.);
+        if tab {
+            let rim = NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 0.38);
+            paper_layer.setBorderColor(Some(&rim.CGColor()));
+            shadow(&paper_layer, 0.9, 0.25, 1.5);
+            paper_layer.setShadowColor(Some(&hex(0x30288c).CGColor()));
+        } else {
+            shadow(&paper_layer, 0.12, 1.25, 1.);
+        }
         let label = |text: &str, font: &NSFont, x: f64| {
             let label = text_field(text, font, mtm);
-            label.setTextColor(Some(&ink));
+            let label_ink = if tab {
+                NSColor::whiteColor()
+            } else {
+                ink.clone()
+            };
+            label.setTextColor(Some(&label_ink));
             label.sizeToFit();
             let fitted = label.frame().size;
             label.setFrame(NSRect::new(
@@ -293,19 +302,7 @@ impl Marker {
         };
         match face {
             Face::Bare => {}
-            Face::Tab => {
-                let (mark, strokes) = layered(
-                    NSRect::new(
-                        NSPoint::new(0.45 * em, (pill_height - icon) / 2.),
-                        NSSize::new(icon, icon),
-                    ),
-                    mtm,
-                );
-                let arrow = path(&TAB_ICON, icon / 16., icon, false);
-                strokes.addSublayer(&shape(&arrow, None, &fill, 1.9 * icon / 16.));
-                pill.addSubview(&mark);
-                label("tab", &word, 0.45 * em + icon + 0.26 * em - 2.);
-            }
+            Face::Tab => label(TAB_LABEL, &word, 7.),
             Face::Sign(sign) => label(
                 sign,
                 &glyph,
@@ -335,9 +332,7 @@ impl Marker {
 pub(crate) struct Offer {
     ghosts: Vec<Ghost>,
     marker: Marker,
-    follow: bool,
     talk: bool,
-    handoff: Option<(String, Handoff)>,
 }
 
 impl Offer {
@@ -347,7 +342,6 @@ impl Offer {
             value.panel.orderFrontRegardless();
         }
         let mut offer = Self::pointing(ghost.at, mtm);
-        offer.follow = ghost.follow;
         offer.ghosts = ghosts;
         Some(offer)
     }
@@ -356,9 +350,7 @@ impl Offer {
         Self {
             ghosts: Vec::new(),
             marker: Marker::new(at, mtm),
-            follow: false,
             talk: false,
-            handoff: None,
         }
     }
 
@@ -382,23 +374,18 @@ impl Offer {
         &mut self,
         app: &str,
         all: bool,
-        mtm: MainThreadMarker,
+        _mtm: MainThreadMarker,
         mut retire: impl FnMut() -> Option<OfferExit>,
     ) -> Result<Pick, Box<dyn Error>> {
-        self.handoff = None;
         let active = || frontmost(app) && self.visible();
         if !active() {
             return Ok(Pick::Interrupted);
         }
-        let (pick, origin) = hold_keys(all, self.talk, || {
+        let pick = hold_keys(all, self.talk, || {
             retire().or_else(|| (!active()).then_some(OfferExit::ContextChanged))
         })?;
         if matches!(pick, Pick::Primary | Pick::All) && !active() {
             return Ok(Pick::Interrupted);
-        }
-        if pick == Pick::Primary && self.follow {
-            self.handoff = Handoff::new(self.marker.tip(mtm), origin, &displays(mtm))
-                .map(|handoff| (app.to_owned(), handoff));
         }
         Ok(pick)
     }
@@ -425,32 +412,18 @@ impl Offer {
         self.marker.mark(Mark::Tab, mtm);
     }
 
-    pub(crate) fn settle(mut self, verified: bool, action: AfterTab, mtm: MainThreadMarker) {
-        if let Some((app, handoff)) = &self.handoff
-            && frontmost(app)
-            && self.visible()
-            && let Some((x, y)) = handoff.destination(action, verified, pointer(), &displays(mtm))
-            && self.marker.tip(mtm) == Some((x, y))
-            && let Err(error) = CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, y))
-        {
-            eprintln!("Could not move the pointer to the verified suggestion ({error})");
-        }
+    pub(crate) fn settle(mut self, verified: bool, mtm: MainThreadMarker) {
         let mut panels = self
             .ghosts
             .iter()
             .map(|ghost| ghost.panel.clone())
             .collect::<Vec<_>>();
-        if verified {
-            self.marker.mark(Mark::Done, mtm);
-            fade(&panels, FADE_SECONDS / 2.);
-            tick(DONE_SECONDS);
-            panels.clear();
-        } else {
+        if !verified {
             self.marker.mark(Mark::Stale, mtm);
             tick(STALE_SECONDS);
         }
         panels.push(self.marker.panel().clone());
-        fade(&panels, FADE_SECONDS);
+        fade(&panels, if verified { 0.1 } else { FADE_SECONDS });
     }
 
     pub(crate) fn linger(self, seconds: f64) {

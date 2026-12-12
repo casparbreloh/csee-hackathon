@@ -1,28 +1,41 @@
+#[cfg(target_os = "macos")]
+mod foreground;
+#[cfg(target_os = "macos")]
+pub use foreground::Foreground;
+mod grid;
+#[cfg(target_os = "macos")]
+pub mod sheet_window;
 use crate::marker::Rect;
 use carry_agent::{Change, Target, table::place};
+pub use grid::grid_frame;
 use std::collections::HashMap;
 
 pub type Grid = Vec<Vec<String>>;
 pub type Located<E> = Result<Vec<Option<Rect>>, LocateError<E>>;
 
-const ZOOM: f64 = 1.25;
-const MARGIN: f64 = 40.;
-const CANVAS_TOP: f64 = 94.;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub document: String,
     pub grid: Grid,
-    pub origin: Option<(f64, f64)>,
     pub widths: Vec<f64>,
     pub heights: Vec<f64>,
     pub window: Option<Rect>,
+}
+
+impl Snapshot {
+    pub fn positions(&self, frame: Rect, changes: &[Change]) -> Vec<Vec<Option<Rect>>> {
+        changes
+            .iter()
+            .map(|change| cells(self, Some(frame), change))
+            .collect()
+    }
 }
 
 pub trait Board {
     type Error;
     fn snapshot(&mut self, table: &str) -> Result<Snapshot, Self::Error>;
     fn survey(&mut self, table: &str) -> Result<Snapshot, Self::Error>;
+    fn visible_grid(&mut self, snapshot: &Snapshot) -> Option<Rect>;
     fn window(&mut self) -> Result<Option<Rect>, Self::Error>;
 }
 
@@ -35,7 +48,7 @@ pub enum LocateError<E> {
 #[derive(Default)]
 pub struct Locator {
     kept: Option<(String, Snapshot)>,
-    origins: HashMap<(String, String), (Rect, (f64, f64))>,
+    windows: HashMap<(String, String), Rect>,
 }
 
 impl Locator {
@@ -63,7 +76,7 @@ impl Locator {
             return Ok(Vec::new());
         };
         let snapshot = self.view(board, table)?;
-        Ok(cells(&snapshot, snapshot.origin, change))
+        Ok(cells(&snapshot, board.visible_grid(&snapshot), change))
     }
 
     pub fn locate_all<B: Board>(
@@ -71,21 +84,22 @@ impl Locator {
         board: &mut B,
         changes: &[Change],
     ) -> Vec<Located<B::Error>> {
-        let mut seen: Option<(String, Snapshot)> = None;
+        let mut seen: Option<(String, Snapshot, Option<Rect>)> = None;
         changes
             .iter()
             .map(|change| {
                 let Target::Cells { table, .. } = &change.target else {
                     return Ok(Vec::new());
                 };
-                if let Some((read, snapshot)) = &seen
+                if let Some((read, snapshot, frame)) = &seen
                     && read == table
                 {
-                    return Ok(cells(snapshot, snapshot.origin, change));
+                    return Ok(cells(snapshot, *frame, change));
                 }
                 let snapshot = self.view(board, table)?;
-                let placed = cells(&snapshot, snapshot.origin, change);
-                seen = Some((table.clone(), snapshot));
+                let frame = board.visible_grid(&snapshot);
+                let placed = cells(&snapshot, frame, change);
+                seen = Some((table.clone(), snapshot, frame));
                 Ok(placed)
             })
             .collect()
@@ -99,16 +113,13 @@ impl Locator {
         let fresh = self.kept.take().filter(|(read, _)| read == table);
         if let Some((_, snapshot)) = &fresh
             && let Some(window) = &snapshot.window
-            && let Some((seen, origin)) = self
-                .origins
+            && let Some(seen) = self
+                .windows
                 .get(&(snapshot.document.clone(), table.to_owned()))
             && seen == window
             && board.window().ok().flatten().as_ref() == Some(window)
         {
-            return Ok(Snapshot {
-                origin: Some(*origin),
-                ..snapshot.clone()
-            });
+            return Ok(snapshot.clone());
         }
         let snapshot = board.survey(table).map_err(LocateError::Read)?;
         if let Some((_, prior)) = fresh
@@ -122,37 +133,36 @@ impl Locator {
 
     fn remember(&mut self, table: &str, snapshot: &Snapshot) {
         let key = (snapshot.document.clone(), table.to_owned());
-        match (&snapshot.window, snapshot.origin) {
-            (Some(window), Some(origin)) => {
-                self.origins.insert(key, (*window, origin));
-            }
-            _ => {
-                self.origins.remove(&key);
-            }
+        if let Some(window) = snapshot.window {
+            self.windows.insert(key, window);
+        } else {
+            self.windows.remove(&key);
         }
     }
 }
 
-fn area(snapshot: &Snapshot, (left, top): (f64, f64), row: usize, column: usize) -> Option<Rect> {
+fn area(snapshot: &Snapshot, frame: Rect, row: usize, column: usize) -> Option<Rect> {
     let window = snapshot.window.as_ref()?;
     let Snapshot {
         widths, heights, ..
     } = snapshot;
     let x: f64 = widths.get(..column)?.iter().sum();
     let y: f64 = heights.get(..row)?.iter().sum();
+    let sx = frame.width / widths.iter().sum::<f64>();
+    let sy = frame.height / heights.iter().sum::<f64>();
     Some(Rect {
-        x: window.x + MARGIN + ZOOM * (left + x),
-        y: window.y + CANVAS_TOP + MARGIN + ZOOM * (top + y),
-        width: ZOOM * widths.get(column)?,
-        height: ZOOM * heights.get(row)?,
+        x: window.x + frame.x + x * sx,
+        y: window.y + frame.y + y * sy,
+        width: sx * widths.get(column)?,
+        height: sy * heights.get(row)?,
     })
 }
 
-fn cells(snapshot: &Snapshot, origin: Option<(f64, f64)>, change: &Change) -> Vec<Option<Rect>> {
+fn cells(snapshot: &Snapshot, frame: Option<Rect>, change: &Change) -> Vec<Option<Rect>> {
     let Target::Cells { values, .. } = &change.target else {
         return Vec::new();
     };
-    let (Some(origin), Ok(places)) = (origin, place::<()>(&snapshot.grid, change)) else {
+    let (Some(frame), Ok(places)) = (frame, place::<()>(&snapshot.grid, change)) else {
         return vec![None; values.len()];
     };
     if snapshot.window.is_none() {
@@ -160,6 +170,6 @@ fn cells(snapshot: &Snapshot, origin: Option<(f64, f64)>, change: &Change) -> Ve
     }
     places
         .iter()
-        .map(|place| area(snapshot, origin, place.row, place.column))
+        .map(|place| area(snapshot, frame, place.row, place.column))
         .collect()
 }

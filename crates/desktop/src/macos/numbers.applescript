@@ -64,21 +64,8 @@ tell application id "com.apple.Numbers"
             if operation is "grid" or operation is "focus" or measured then
                 set layout to ""
                 if measured then
-                    set origin to ""
-                    if operation is "survey" then
-                        set kept to missing value
-                        try
-                            set kept to name of selection range
-                        end try
-                        if kept is not missing value then
-                            set origin to my joined(position, 100)
-                            try
-                                set selection range to range kept
-                            end try
-                        end if
-                    end if
                     set columnWidths to width of every column
-                    set layout to origin & (character id 31) & my joined(columnWidths, 100) & (character id 31) & my joined(height of every row, 100) & (character id 31) & frame & (character id 31)
+                    set layout to my joined(columnWidths, 100) & (character id 31) & my joined(height of every row, 100) & (character id 31) & frame & (character id 31)
                     set across to count of columnWidths
                 else
                     set across to column count
@@ -97,6 +84,12 @@ tell application id "com.apple.Numbers"
                 return marker & (character id 31) & layout & across & (character id 31) & (texts as text)
             end if
             if operation is not "write" then return "error:Unknown operation " & operation
+            if expectedSelection is not "" then
+                if not frontmost of application id "com.apple.Numbers" then return "changed"
+                if id of front document of application id "com.apple.Numbers" is not bookKey then return "changed"
+                if (id of front window of application id "com.apple.Numbers") is not expectedWindow then return "changed"
+                if name of selection range is not expectedSelection then return "changed"
+            end if
             set {expectedRows, expectedColumns} to tableShape
             if row count is not expectedRows or column count is not expectedColumns then return "changed"
             set keys to value of every cell of column 1
@@ -114,12 +107,17 @@ tell application id "com.apple.Numbers"
                     if formula of cell c of row r is not missing value then return "changed"
                 end repeat
             end considering
+            if expectedSelection is not "" then
+                if (id of front window of application id "com.apple.Numbers") is not expectedWindow then return "changed"
+                if name of selection range is not expectedSelection then return "changed"
+                if not frontmost of application id "com.apple.Numbers" then return "changed"
+            end if
             repeat with edit in edits
                 set {r, c, rowKey, headerText, oldValue, newValue} to contents of edit
                 set value of cell c of row r to newValue
             end repeat
             try
-                set {r, c} to items 1 thru 2 of item 1 of edits
+                set {r, c} to items 1 thru 2 of last item of edits
                 set selection range to range (name of cell c of row r)
             end try
             return "filled"

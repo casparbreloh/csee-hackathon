@@ -1,3 +1,8 @@
+mod ax;
+pub(super) mod caret;
+
+pub(super) type Caret = caret::Snapshot<ax::Active>;
+
 use super::{Result, ui::Area};
 use agent_desktop_core::{
     CommandContext, Rect, TreeOptions,

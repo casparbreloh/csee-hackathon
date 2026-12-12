@@ -4,6 +4,7 @@ Carry notices repeated work and offers the next change where you are working. Ta
 
 | What to try | Entry point |
 | --- | --- |
+| [Activity autocomplete](#activity-autocomplete) in a focused field or Numbers selection | `cargo run --locked -p carry-desktop -- --activity` |
 | [Inline suggestions](#inline-suggestions) in an existing browser session or desktop app | `cargo run --locked -p carry -- --help` |
 | [macOS workflows, speech and the menu bar](#try-carry-on-macos) | `cargo run --locked -p carry-desktop -- --help` |
 | [Operator mode](crates/desktop/docs/operator.md) with a model and screenshots | Explicit `carry-desktop --operator` session |
@@ -12,6 +13,24 @@ Carry notices repeated work and offers the next change where you are working. Ta
 [Vision and architecture](VISION.md) · [Contributor guide](AGENTS.md) · [Live observation inspector](crates/observation/docs/inspector.md)
 
 Each Rust package lives under [crates/](crates/) with its own source and integration tests. [Carry](crates/carry/) runs the portable inline app and its evaluator. The [desktop shell](crates/desktop/) combines [observation and workflow matching](crates/observation/), [agent decisions and execution](crates/agent/) and [model access](crates/model/). Both apps have their own approval loop.
+
+## Activity autocomplete
+
+Choose one command. Each enables [live model calls](#shared-model-settings) for the duration of the session.
+
+```sh
+cargo run --locked -p carry-desktop -- --activity com.apple.TextEdit
+cargo run --locked -p carry-desktop -- --activity
+cargo run --locked -p carry-desktop -- --activity --browser work
+```
+
+On macOS, grant Accessibility access and try typing `If you have any questions, please` in a new TextEdit document. Pause briefly. Carry waits 250 ms before asking for a short continuation and can stay silent. A gray preview and a colored Tab shortcut mark the offer. Tab applies it once. Escape, typing and changing focus dismiss it. Stop with Ctrl+C.
+
+Omitting the bundle ID follows supported foreground apps. In Numbers, select blank cells in a column with a repeated pattern and distinct row identifiers. One Tab accepts the whole preview. Readback checks for each change can detect a partial write. Already written cells may remain if another write fails. The window image used for placement stays local. Excel is excluded from passive autocomplete. Some editors hide the insertion point or have their own competing predictions.
+
+For web forms, open a trusted page over HTTPS or loopback in a named Agent Browser session first. Substitute its name for `work`. Carry pins the origin and binds offers to the original field. Run one watcher per target.
+
+Use fictional data for trials. Eligible requests can include field labels, the current prefix, up to three recent matching entries, table examples and feedback counts. Sensitive-field detection is best effort. Do not use this mode with confidential content. The native adapter uses Agent Desktop for process and window identity and interaction leases, macOS Accessibility for text ranges, and Numbers scripting for spreadsheet reads and writes.
 
 ## Inline suggestions
 
