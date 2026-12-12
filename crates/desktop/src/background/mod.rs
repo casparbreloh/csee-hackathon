@@ -655,6 +655,24 @@ impl<F: FnMut(&Progress)> Log<'_, F> {
     }
 }
 
+fn progress_file(job: &JobDir) -> io::Result<fs::File> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(job.progress())
+}
+
+fn stage(job: &JobDir, task: &Job, local: &Path, copies: [&Option<PathBuf>; 2]) -> io::Result<()> {
+    fs::create_dir_all(local)?;
+    for (original, copy) in [&task.document, &task.folder].into_iter().zip(copies) {
+        if let (Some(original), Some(copy)) = (original, copy) {
+            remove_tree(copy)?;
+            copy_tree(&job.input().join(&original.name), copy)?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn run<B: Bench>(
     job: &JobDir,
     bench: &mut B,
@@ -663,10 +681,7 @@ pub async fn run<B: Bench>(
 ) -> io::Result<Report> {
     let started = Instant::now();
     let task = job.read()?;
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(job.progress())?;
+    let file = progress_file(job)?;
     let mut log = Log {
         file,
         of: 0,
@@ -703,13 +718,7 @@ async fn work<B: Bench, F: FnMut(&Progress)>(
     let at =
         |original: &Option<Original>| original.as_ref().map(|original| local.join(&original.name));
     let (document, folder) = (at(&task.document), at(&task.folder));
-    fs::create_dir_all(local)?;
-    for (original, copy) in [(&task.document, &document), (&task.folder, &folder)] {
-        if let (Some(original), Some(copy)) = (original, copy) {
-            remove_tree(copy)?;
-            copy_tree(&job.input().join(&original.name), copy)?;
-        }
-    }
+    stage(job, task, local, [&document, &folder])?;
     if let Some(document) = &document {
         bench.open(document)?;
     }
