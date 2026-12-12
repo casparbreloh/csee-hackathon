@@ -4,6 +4,7 @@ mod keys;
 mod preview;
 mod text;
 
+pub(crate) use self::draw::{label, rgb};
 pub(crate) use self::{
     draw::{linger, show},
     ghost::{Area, ghost, ghost_cells, note},
