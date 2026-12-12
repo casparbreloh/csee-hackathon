@@ -180,13 +180,14 @@ The host does not build `ObservedEdit`s or `Landing`s itself. It passes what [ch
   - `settle` rereads and checks every `before`.
   - On Tab, `accept` checks the generation, rereads, and runs the shared executor with its precheck and read-back.
   - Requests have their own dedup key, and `Ready::explicit()` and `Offered::explicit()` tell them apart.
-- **Intent:** `request::hear` returns `Intent::Do { changes }`, `Intent::Correct { value }` or `Intent::Unclear`, plus a `Trace`.
+- **Intent:** `request::hear` returns `Intent::Do { changes }`, `Intent::Correct { value }`, `Intent::Reply { text }` or `Intent::Unclear`, plus a `Trace`.
   - **Do:** writes one value into one column or field, for every selected row. Rows that already hold the value are skipped. The key column, unknown names and an empty result are `Unclear`.
   - **Correct:** replaces the ghost value of the visible suggestion everywhere the offer writes it: cells and fields with that value, and a companion file move whose `to` equals it. The destination folder must exist on the fresh read.
   - **Snapping:** a spoken value is trimmed of trailing punctuation and snapped to the spelling of an existing value in the same column, compared case-insensitively. This happens in-process. Values never leave it.
-  - **Unclear:** stays quiet.
-- **Model:** one call site, opt-in. Pass `Matcher::Description` to `Coordinator::decide`. The model sees the transcript and the focus names, and answers `{"intent":{"kind":"do","target","value"} | {"kind":"correct","value"} | {"kind":"unclear"}}`. Rust binds that answer, so the model can't pick rows, write the key column or invent a target. It never sees cell values or screenshots.
-- **Grammar:** `request::parse` is used without a model. It understands `set <column|these|it> to <value>`, `make it <value>`, `no, <value>` and the German `setze … auf …` and `nein, …`.
+  - **Reply:** one short sentence for a greeting, "can you hear me", help or a capability question. It never produces changes. `Decided` carries it and `Coordinator::reply()` hands it out once, for the current generation only. Its trace decision is `reply`.
+  - **Unclear:** makes no offer; the desktop says why in the island.
+- **Model:** one call site, opt-in. Pass `Matcher::Description` to `Coordinator::decide`. The model sees the transcript and the focus names, and answers `{"intent":{"kind":"do","target","value"} | {"kind":"correct","value"} | {"kind":"reply","text"} | {"kind":"unclear"}}`. A blank reply or one over 240 characters is `Unclear`. Rust binds that answer, so the model can't pick rows, write the key column or invent a target. It never sees cell values or screenshots.
+- **Grammar:** `request::parse` is used without a model. It understands `set <column|these|it> to <value>`, `make it <value>`, `no, <value>` and the German `setze … auf …` and `nein, …`. Canned replies cover "hello", "hi", "can you hear me", "are you there" and "help" (and "hallo", "hörst du", "hilfe").
 - **Correct keeps the original.** A correcting request doesn't bump the generation. If it is unclear, the visible suggestion is still valid. If it succeeds, the shell ends the original with `Coordinator::end(…, Dismissed)` and shows the corrected offer.
 - **Learning:** accepted requests, including corrections, leave no echo mark, so the captured change counts as an ordinary example through `notice`. There is no second learning path.
 - **Langfuse:** a `carry-request` agent span and, when the model ran, an `interpret-request` generation. They carry kinds and counts only: no transcript, names, values or session.

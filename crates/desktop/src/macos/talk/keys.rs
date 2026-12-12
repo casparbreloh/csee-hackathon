@@ -49,7 +49,7 @@ pub(in crate::macos) fn watch(key: TalkKey, wake: fn()) -> Result<()> {
             CallbackResult::Keep
         },
     )
-    .map_err(|_| format!("Allow Accessibility for Carry to hear {}", key.label()))?;
+    .map_err(|_| format!("Allow Input Monitoring for Carry to hear {}", key.label()))?;
     let source = tap
         .mach_port()
         .create_runloop_source(0)
