@@ -1,4 +1,4 @@
-use carry_agent::operator::{Act, Actuator, Failure, Handled, Hands, Key, Observation};
+use carry_agent::operator::{Act, Actuator, Failure, Handled, Hands, Key, Observation, Pixel};
 use carry_desktop::actuate::{Actuators, Desk, Element, Frame, Means, Point, Pointer, Spot};
 use std::{cell::RefCell, rc::Rc};
 
@@ -108,6 +108,9 @@ fn element(role: &str, actions: &[&str], frame: Frame) -> Element<&'static str> 
         actions: actions.iter().map(|action| action.to_string()).collect(),
         focusable: true,
         insertable: true,
+        label: String::new(),
+        value: None,
+        enabled: true,
     }
 }
 
@@ -142,7 +145,9 @@ fn hands(desk: FakeDesk, real_mouse: bool) -> (Actuators<FakeDesk, FakePointer>,
 }
 
 fn click() -> Act {
-    Act::Click { x: 700, y: 250 }
+    Act::Click {
+        click: Pixel { x: 700, y: 250 },
+    }
 }
 
 #[test]
@@ -231,7 +236,7 @@ fn a_failed_press_falls_back_to_a_click_posted_to_the_app_process() {
 fn typing_inserts_into_a_focused_text_field_and_falls_back_to_process_keys_when_it_did_not_take() {
     let focused = spot(Some(element("AXTextField", &[], around_click())));
     let typed = Act::Type {
-        text: "Vendor review".into(),
+        r#type: "Vendor review".into(),
     };
     let (mut inserted, log) = hands(
         FakeDesk {
@@ -269,7 +274,7 @@ fn a_key_goes_to_the_focused_app_process() {
     };
     let (mut hands, log) = hands(desk, false);
     let pressed = hands
-        .perform(&Act::Key { name: Key::Return }, &screenshot())
+        .perform(&Act::Key { key: Key::Return }, &screenshot())
         .unwrap();
     assert_eq!(pressed, Handled::By(Actuator::Pid));
     assert_eq!(log.borrow().done, ["key 104 Return"]);
@@ -292,7 +297,7 @@ fn without_real_mouse_an_action_no_hands_off_means_can_do_is_refused_and_hid_nev
     let (mut nowhere, log) = hands_nowhere();
     assert!(matches!(
         nowhere
-            .perform(&Act::Key { name: Key::Tab }, &screenshot())
+            .perform(&Act::Key { key: Key::Tab }, &screenshot())
             .unwrap(),
         Handled::Refused(_)
     ));

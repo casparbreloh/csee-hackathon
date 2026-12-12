@@ -7,7 +7,10 @@ use accessibility_sys::{
     kAXErrorCannotComplete, kAXErrorSuccess, kAXValueTypeCGPoint, kAXValueTypeCGSize,
 };
 use carry_agent::operator::{Act, Failure, Key};
-use carry_desktop::actuate::{Desk, Element, Frame, Point, Spot};
+use carry_desktop::{
+    actuate::{Desk, Element, Frame, Point, Spot, Window},
+    marks::ROLES,
+};
 use core_foundation::{
     array::CFArray,
     base::{CFType, TCFType},
@@ -32,13 +35,16 @@ use std::{
     ffi::c_void,
     process,
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const SETTLE: f64 = 0.3;
 const CLICK_SETTLE: f64 = 0.1;
 const AX_SETTLE: f64 = 0.2;
 const CHUNK: usize = 16;
+const WALK: Duration = Duration::from_millis(1500);
+const NODES: usize = 1500;
+const DEPTH: usize = 30;
 
 pub(crate) struct Ax(AXUIElementRef);
 
@@ -151,15 +157,141 @@ impl Ax {
     }
 
     fn describe(self, pid: i32) -> Spot<Ax> {
-        let element = self.frame().map(|frame| Element {
-            role: self.text("AXRole").unwrap_or_default(),
+        let role = self.text("AXRole").unwrap_or_default();
+        Spot {
+            pid,
+            element: self.frame().map(|frame| self.into_element(role, frame)),
+        }
+    }
+
+    fn retained(raw: *const c_void) -> Ax {
+        unsafe { core_foundation::base::CFRetain(raw) };
+        Ax(raw as AXUIElementRef)
+    }
+
+    fn list(&self, name: &str) -> Vec<Ax> {
+        self.attribute(name)
+            .and_then(|value| value.downcast::<CFArray>())
+            .map(|array| {
+                array
+                    .get_all_values()
+                    .into_iter()
+                    .map(Ax::retained)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn reading(&self, name: &str) -> Option<String> {
+        let value = self.attribute(name)?;
+        if let Some(text) = value.downcast::<CFString>() {
+            return Some(text.to_string());
+        }
+        let number = value.downcast::<CFNumber>()?;
+        number
+            .to_i64()
+            .map(|whole| whole.to_string())
+            .or_else(|| number.to_f64().map(|real| real.to_string()))
+    }
+
+    fn flag(&self, name: &str) -> Option<bool> {
+        self.attribute(name)?
+            .downcast::<CFBoolean>()
+            .map(bool::from)
+    }
+
+    fn label(&self, role: &str) -> String {
+        let own = ["AXTitle", "AXDescription", "AXPlaceholderValue"]
+            .into_iter()
+            .filter_map(|name| self.text(name))
+            .map(|text| text.trim().to_owned())
+            .find(|text| !text.is_empty());
+        own.or_else(|| {
+            self.element("AXTitleUIElement")
+                .and_then(|title| title.reading("AXValue"))
+        })
+        .or_else(|| {
+            (role == "AXRow" || role == "AXCell")
+                .then(|| self.inner_text(3))
+                .flatten()
+        })
+        .unwrap_or_default()
+    }
+
+    fn inner_text(&self, depth: usize) -> Option<String> {
+        if depth == 0 {
+            return None;
+        }
+        self.list("AXChildren").into_iter().find_map(|child| {
+            let role = child.text("AXRole").unwrap_or_default();
+            match role.as_str() {
+                "AXStaticText" | "AXTextField" => child
+                    .reading("AXValue")
+                    .filter(|text| !text.trim().is_empty()),
+                _ => child.inner_text(depth - 1),
+            }
+        })
+    }
+
+    fn into_element(self, role: String, frame: Frame) -> Element<Ax> {
+        Element {
+            label: self.label(&role),
+            value: (role != "AXSecureTextField")
+                .then(|| self.reading("AXValue"))
+                .flatten(),
+            enabled: self.flag("AXEnabled").unwrap_or(true),
             frame,
             actions: self.actions(),
             focusable: self.settable("AXFocused"),
             insertable: self.settable("AXSelectedText"),
+            role,
             handle: self,
-        });
-        Spot { pid, element }
+        }
+    }
+}
+
+fn overlaps(frame: &Frame, window: &Frame) -> bool {
+    frame.x < window.x + window.width
+        && frame.y < window.y + window.height
+        && frame.x + frame.width > window.x
+        && frame.y + frame.height > window.y
+}
+
+struct Walk {
+    window: Frame,
+    deadline: Instant,
+    visited: usize,
+    found: Vec<Element<Ax>>,
+}
+
+impl Walk {
+    fn visit(&mut self, node: Ax, depth: usize) {
+        if depth > DEPTH || self.visited >= NODES || Instant::now() >= self.deadline {
+            return;
+        }
+        self.visited += 1;
+        let role = node.text("AXRole").unwrap_or_default();
+        if role == "AXSecureTextField" {
+            return;
+        }
+        let frame = node.frame();
+        if frame.is_some_and(|frame| !overlaps(&frame, &self.window)) {
+            return;
+        }
+        let atomic = role == "AXRow";
+        let children = if atomic {
+            Vec::new()
+        } else {
+            node.list("AXChildren")
+        };
+        if let Some(frame) = frame
+            && ROLES.contains(&role.as_str())
+        {
+            self.found.push(node.into_element(role, frame));
+        }
+        for child in children {
+            self.visit(child, depth + 1);
+        }
     }
 }
 
@@ -216,7 +348,7 @@ const CLICK_GROUP: u32 = 58;
 const WINDOW_UNDER_POINTER: u32 = 91;
 const WINDOW_THAT_CAN_HANDLE: u32 = 92;
 
-struct Window {
+struct Stamp {
     number: i64,
     bounds: CGRect,
 }
@@ -248,12 +380,12 @@ fn bounds_around(window: &CFDictionary<CFString, CFType>, point: Point) -> Optio
     inside.then_some(bounds)
 }
 
-fn window_of(pid: i32, point: Point) -> Option<Window> {
+fn window_of(pid: i32, point: Point) -> Option<Stamp> {
     windows()?.iter().find_map(|window| {
         let owner = number(&window, "kCGWindowOwnerPID")?;
         let layer = number(&window, "kCGWindowLayer")?;
         let bounds = bounds_around(&window, point)?;
-        (owner == i64::from(pid) && layer == 0).then(|| Window {
+        (owner == i64::from(pid) && layer == 0).then(|| Stamp {
             number: number(&window, "kCGWindowNumber").unwrap_or_default(),
             bounds,
         })
@@ -282,6 +414,7 @@ fn keycode(key: Key) -> CGKeyCode {
         Key::Return => KeyCode::RETURN,
         Key::Tab => KeyCode::TAB,
         Key::Delete => KeyCode::DELETE,
+        Key::Space => KeyCode::SPACE,
         Key::Up => KeyCode::UP_ARROW,
         Key::Down => KeyCode::DOWN_ARROW,
         Key::Left => KeyCode::LEFT_ARROW,
@@ -460,7 +593,9 @@ impl Desk for MacDesk {
     fn hid(&mut self, act: &Act, point: Option<Point>) -> Result<bool, Failure> {
         let state = CGEventSourceStateID::HIDSystemState;
         let events = match (act, point) {
-            (Act::Click { .. }, Some(point)) => [
+            (Act::Type { r#type: text } | Act::Set { text, .. }, _) => keyboard(text, state)?,
+            (Act::Key { key }, _) => key_events(*key, state)?,
+            (_, Some(point)) => [
                 CGEventType::MouseMoved,
                 CGEventType::LeftMouseDown,
                 CGEventType::LeftMouseUp,
@@ -476,8 +611,6 @@ impl Desk for MacDesk {
                 .map_err(|_| -> Failure { "Could not create a mouse event".into() })
             })
             .collect::<Result<Vec<_>, _>>()?,
-            (Act::Type { text }, _) => keyboard(text, state)?,
-            (Act::Key { name }, _) => key_events(*name, state)?,
             _ => return Ok(false),
         };
         for event in events {
@@ -488,6 +621,107 @@ impl Desk for MacDesk {
         Ok(true)
     }
 
+    fn window(&mut self) -> Option<Window<Ax>> {
+        let pid = self.focused_pid()?;
+        Ax::system();
+        let app = Ax::application(pid);
+        let front = app
+            .element("AXFocusedWindow")
+            .or_else(|| app.element("AXMainWindow"))?;
+        let frame = front.frame()?;
+        let title = front.text("AXTitle").unwrap_or_default();
+        let name = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .and_then(|app| app.localizedName())
+            .map(|name| name.to_string())
+            .unwrap_or_default();
+        let others: Vec<(Ax, Frame, String)> = app
+            .list("AXWindows")
+            .into_iter()
+            .filter_map(|window| {
+                let frame = window.frame()?;
+                let title = window.text("AXTitle").unwrap_or_default();
+                Some((window, frame, title))
+            })
+            .collect();
+        let mut walk = Walk {
+            window: frame,
+            deadline: Instant::now() + WALK,
+            visited: 0,
+            found: Vec::new(),
+        };
+        walk.visit(front, 0);
+        for (window, other, name) in others {
+            if (other == frame && name == title) || name.trim().is_empty() {
+                continue;
+            }
+            walk.found.push(Element {
+                handle: window,
+                role: "AXWindow".into(),
+                frame: other,
+                actions: vec!["AXRaise".into()],
+                focusable: false,
+                insertable: false,
+                label: name,
+                value: None,
+                enabled: true,
+            });
+        }
+        Some(Window {
+            pid,
+            app: name,
+            title,
+            frame,
+            elements: walk.found,
+        })
+    }
+
+    fn set_value(&mut self, element: &Ax, text: &str) -> Result<bool, Failure> {
+        if !element.settable("AXValue") {
+            return Ok(false);
+        }
+        let error = element.set("AXValue", &CFString::new(text).as_CFType());
+        tick(AX_SETTLE);
+        if error != kAXErrorSuccess {
+            return Err(format!("AXValue returned {error}").into());
+        }
+        Ok(element.reading("AXValue").as_deref() == Some(text))
+    }
+
+    fn select(&mut self, element: &Ax) -> Result<bool, Failure> {
+        if !element.settable("AXSelected") {
+            return Ok(false);
+        }
+        let error = element.set("AXSelected", &CFBoolean::true_value().as_CFType());
+        tick(AX_SETTLE);
+        if error != kAXErrorSuccess {
+            return Err(format!("AXSelected returned {error}").into());
+        }
+        Ok(element.flag("AXSelected").unwrap_or(false))
+    }
+
+    fn raise(&mut self, element: &Ax) -> Result<bool, Failure> {
+        let action = CFString::new("AXRaise");
+        let error = unsafe { AXUIElementPerformAction(element.0, action.as_concrete_TypeRef()) };
+        element.set("AXMain", &CFBoolean::true_value().as_CFType());
+        tick(AX_SETTLE);
+        if error == kAXErrorSuccess {
+            return Ok(true);
+        }
+        Err(format!("AXRaise returned {error}").into())
+    }
+
+    fn read(&mut self, element: &Ax) -> Option<String> {
+        element.reading("AXValue")
+    }
+
+    fn title(&mut self) -> Option<String> {
+        let app = Ax::application(self.focused_pid()?);
+        app.element("AXFocusedWindow")
+            .or_else(|| app.element("AXMainWindow"))?
+            .text("AXTitle")
+    }
+
     fn cursor(&mut self) -> Option<Point> {
         let event = CGEvent::new(source(CGEventSourceStateID::CombinedSessionState).ok()?).ok()?;
         let location = event.location();
@@ -496,4 +730,24 @@ impl Desk for MacDesk {
             y: location.y,
         })
     }
+}
+
+pub(super) fn front_title(app: &str) -> Option<String> {
+    let running = NSWorkspace::sharedWorkspace().runningApplications();
+    let pid = (0..running.count())
+        .map(|index| running.objectAtIndex(index))
+        .find(|running| {
+            running
+                .localizedName()
+                .is_some_and(|name| name.to_string() == app)
+                || running
+                    .bundleIdentifier()
+                    .is_some_and(|id| id.to_string() == app)
+        })?
+        .processIdentifier();
+    let application = Ax::application(pid);
+    application
+        .element("AXFocusedWindow")
+        .or_else(|| application.element("AXMainWindow"))?
+        .text("AXTitle")
 }

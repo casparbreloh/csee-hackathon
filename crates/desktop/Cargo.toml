@@ -25,7 +25,7 @@ libc = "0.2"
 foreign-types = "0.5"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = [
-    "std", "block2", "libc", "objc2-core-graphics", "SCShareableContent", "SCScreenshotManager", "SCStream",
+    "std", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "SCShareableContent", "SCScreenshotManager", "SCStream",
 ] }
 agent-desktop-core = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
 agent-desktop-macos = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
