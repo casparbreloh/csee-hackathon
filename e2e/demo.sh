@@ -241,7 +241,8 @@ for _ in $(seq 1 30); do [ "$(numbers 'count documents')" = 1 ] && break; nap 1;
 nap 1
 numbers "tell front document to set name of table 1 of active sheet to \"$TABLE\"" > /dev/null
 numbers 'activate' > /dev/null
-system_events 'tell process "Numbers" to click menu item "Hide Inspector" of menu 1 of menu bar item "View" of menu bar 1' > /dev/null
+nap 0.5
+system_events 'tell process "Numbers" to click menu item "Hide Inspector" of menu 1 of menu item "Inspector" of menu 1 of menu bar item "View" of menu bar 1' > /dev/null
 place Numbers "${NUMBERS_BOUNDS[@]}"
 numbers "$(table) to set selection range to range \"A1\"" > /dev/null
 [ "$(cell A 2)" = P-248 ] && [ "$(cell A 9)" = P-241 ] && blank D 9
