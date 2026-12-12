@@ -404,10 +404,38 @@ async fn a_change_that_cannot_be_confirmed_fails_verification_for_the_whole_offe
     check_execution(
         [Behaviour::Works, Behaviour::ReadError],
         [Outcome::Verified, Outcome::Unverified].map(Applied::Outcome),
-        [(1, 1), (1, 1)],
+        [(1, 2), (1, 1)],
         "unverified",
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_reverted_change_does_not_mask_why_execution_stopped() {
+    for (failure, result, outcome) in [
+        (
+            Behaviour::MoveError,
+            Applied::Failed("Private move"),
+            "move_error",
+        ),
+        (
+            Behaviour::Changed,
+            Applied::Outcome(Outcome::ContextChanged),
+            "context_changed",
+        ),
+    ] {
+        check_execution(
+            [Behaviour::Reversed, failure, Behaviour::Works],
+            [
+                Applied::Outcome(Outcome::Unverified),
+                result,
+                Applied::Skipped,
+            ],
+            [(1, 2), (1, 0), (0, 0)],
+            outcome,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]

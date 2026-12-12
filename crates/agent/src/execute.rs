@@ -76,7 +76,9 @@ fn run<E>(steps: &mut [Step<'_, E>]) -> (Vec<Applied<E>>, Vec<Effect>) {
             }
         }
     }
+    let mut last_attempt = 0;
     for (index, ((change, adapter), effect)) in steps.iter_mut().zip(&mut effects).enumerate() {
+        last_attempt = index;
         let result = match effect.movement.measure(|| adapter.apply(change)) {
             Err(error) => Applied::Failed(error),
             Ok(false) => Applied::Outcome(Outcome::ContextChanged),
@@ -85,14 +87,14 @@ fn run<E>(steps: &mut [Step<'_, E>]) -> (Vec<Applied<E>>, Vec<Effect>) {
         let verified = matches!(result, Applied::Outcome(Outcome::Verified));
         applied[index] = result;
         if !verified {
-            return (applied, effects);
+            break;
         }
     }
     for (index, ((change, adapter), effect)) in steps
         .iter_mut()
         .zip(&mut effects)
         .enumerate()
-        .take(count.saturating_sub(1))
+        .take(last_attempt)
     {
         applied[index] = Applied::Outcome(verify(*adapter, change, effect));
     }
@@ -207,8 +209,12 @@ impl Trace {
         let (applied, effects) = execute();
         let outcome = match applied
             .iter()
-            .skip_while(|result| matches!(result, Applied::Skipped))
-            .find(|result| !matches!(result, Applied::Outcome(Outcome::Verified)))
+            .rfind(|result| {
+                !matches!(
+                    result,
+                    Applied::Skipped | Applied::Outcome(Outcome::Verified)
+                )
+            })
             .or_else(|| applied.last())
         {
             Some(Applied::Outcome(outcome)) => Some(*outcome),

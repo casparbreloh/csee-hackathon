@@ -11,6 +11,7 @@ enum Behaviour {
     Stale,
     Refuses,
     Unreadable,
+    ReadError,
     Reverts,
     Broken,
 }
@@ -61,6 +62,7 @@ impl Adapter for Fake {
         Ok(self.written
             && match self.behaviour {
                 Behaviour::Unreadable => false,
+                Behaviour::ReadError => return Err("read failed".into()),
                 Behaviour::Reverts => self.reads == 1,
                 _ => true,
             })
@@ -176,6 +178,53 @@ fn an_earlier_change_that_reverts_is_not_reported_as_verified() {
             Applied::Outcome(Outcome::Verified)
         ]
     );
+}
+
+#[test]
+fn a_later_failure_rechecks_only_the_verified_prefix_without_retrying() {
+    let changes = changes();
+    for (failure, expected) in [
+        (
+            Behaviour::Refuses,
+            Applied::Outcome(Outcome::ContextChanged),
+        ),
+        (Behaviour::Broken, Applied::Failed("C unavailable".into())),
+        (Behaviour::Unreadable, Applied::Outcome(Outcome::Unverified)),
+        (Behaviour::ReadError, Applied::Outcome(Outcome::Unverified)),
+    ] {
+        let log = Log::default();
+        let applied = execute(&mut [
+            (&changes[0], &mut Fake::new("A", Behaviour::Reverts, &log)),
+            (&changes[0], &mut Fake::new("B", Behaviour::Works, &log)),
+            (&changes[1], &mut Fake::new("C", failure, &log)),
+            (&changes[1], &mut Fake::new("D", Behaviour::Works, &log)),
+        ]);
+        assert_eq!(
+            applied,
+            [
+                Applied::Outcome(Outcome::Unverified),
+                Applied::Outcome(Outcome::Verified),
+                expected,
+                Applied::Skipped,
+            ]
+        );
+        let mut calls = vec![
+            "A current",
+            "B current",
+            "C current",
+            "D current",
+            "A apply",
+            "A holds",
+            "B apply",
+            "B holds",
+            "C apply",
+        ];
+        if matches!(failure, Behaviour::Unreadable | Behaviour::ReadError) {
+            calls.push("C holds");
+        }
+        calls.extend(["A holds", "B holds"]);
+        assert_eq!(*log.borrow(), calls);
+    }
 }
 
 #[test]
