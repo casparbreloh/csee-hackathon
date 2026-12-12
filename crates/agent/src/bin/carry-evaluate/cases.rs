@@ -7,6 +7,8 @@ pub enum Action {
     Wait,
     Ask,
     Offer(String),
+    #[serde(rename = "offer")]
+    Preview,
 }
 
 pub struct Case {

@@ -327,7 +327,28 @@ fn identifies(name: &str, item: &str) -> bool {
         && path.file_stem() == Some(item.as_ref())
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutineKind {
+    Cells,
+    Text,
+    File,
+    Compound,
+}
+
 impl Routine {
+    pub fn target_kind(&self) -> Option<RoutineKind> {
+        match self.0.current.slots.as_slice() {
+            [] => None,
+            [slot] => Some(match slot.target {
+                Supported::Cells { .. } => RoutineKind::Cells,
+                Supported::Text { .. } => RoutineKind::Text,
+                Supported::File { .. } => RoutineKind::File,
+            }),
+            _ => Some(RoutineKind::Compound),
+        }
+    }
+
     pub fn from_json(bytes: &[u8]) -> serde_json::Result<Self> {
         serde_json::from_slice(bytes)
     }

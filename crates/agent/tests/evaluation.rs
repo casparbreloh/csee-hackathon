@@ -14,6 +14,7 @@ struct Run {
     summary: Value,
     inputs: Vec<Value>,
     scores: Vec<Vec<Value>>,
+    traces: Vec<Value>,
 }
 
 fn replies() -> [Value; 8] {
@@ -33,6 +34,49 @@ fn replies() -> [Value; 8] {
 }
 
 async fn evaluate(choices: [Value; 8]) -> Run {
+    let n = choices.len();
+    let command = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"));
+    let run = run(command, n, choices.map(support::response).to_vec()).await;
+    assert_eq!(run.inputs.len(), n);
+    run
+}
+
+async fn replay(fixtures: &[Value], choices: Vec<Value>, live: bool) -> Run {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"));
+    command.arg("--routine");
+    if live {
+        command.arg("--live");
+    }
+    for (i, fixture) in fixtures.iter().enumerate() {
+        let path = dir.path().join(format!("Private-{i}.json"));
+        std::fs::write(&path, fixture.to_string()).unwrap();
+        command.arg(path);
+    }
+    run(command, fixtures.len(), choices).await
+}
+
+async fn offline(command: &mut Command, base: &str) -> std::process::Output {
+    timeout(
+        Duration::from_secs(10),
+        command
+            .env_clear()
+            .env("OPENAI_BASE_URL", format!("{base}/v1"))
+            .env("OPENAI_API_KEY", "offline")
+            .env("LANGFUSE_BASE_URL", base)
+            .env("LANGFUSE_PUBLIC_KEY", "pk")
+            .env("LANGFUSE_SECRET_KEY", "sk")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+async fn run(mut command: Command, count: usize, choices: Vec<Value>) -> Run {
+    let collected = Arc::new(Mutex::new(Vec::new()));
+    let traces = Arc::clone(&collected);
     let requests = Arc::new(Mutex::new(Vec::new()));
     let batches = Arc::new(Mutex::new(Vec::new()));
     let inputs = Arc::clone(&requests);
@@ -47,14 +91,17 @@ async fn evaluate(choices: [Value; 8]) -> Run {
                     serde_json::from_str(body["input"][0]["content"][0]["text"].as_str().unwrap())
                         .unwrap();
                 let mut history = inputs.lock().unwrap();
-                let reply = support::response(choices[history.len()].clone());
+                let reply = choices.get(history.len()).cloned().unwrap_or_default();
                 history.push(input);
                 Json(reply)
             }),
         )
         .route(
             "/api/public/otel/v1/traces",
-            post(|| async { Json(json!({})) }),
+            post(move |Json(body): Json<Value>| async move {
+                traces.lock().unwrap().push(body);
+                Json(json!({}))
+            }),
         )
         .route(
             "/api/public/scores",
@@ -64,40 +111,32 @@ async fn evaluate(choices: [Value; 8]) -> Run {
             }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let output = timeout(
-        Duration::from_secs(10),
-        Command::new(env!("CARGO_BIN_EXE_carry-evaluate"))
-            .env_clear()
-            .env("OPENAI_BASE_URL", format!("{base}/v1"))
-            .env("OPENAI_API_KEY", "offline")
-            .env("LANGFUSE_BASE_URL", &base)
-            .env("LANGFUSE_PUBLIC_KEY", "pk")
-            .env("LANGFUSE_SECRET_KEY", "sk")
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let output = offline(&mut command, &base).await;
     server.abort();
     let mut rows: Vec<Value> = String::from_utf8(output.stdout)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(rows.len(), 9, "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        rows.len(),
+        count + 1,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let summary = rows.pop().unwrap();
     assert_eq!(summary["export_errors"], 0);
     let inputs = requests.lock().unwrap().clone();
     let scores = batches.lock().unwrap().clone();
-    assert_eq!(inputs.len(), 8);
-    assert_eq!(scores.len(), 8);
+    assert_eq!(scores.len(), count);
+    let traces = collected.lock().unwrap().clone();
     Run {
         passed: output.status.success(),
         rows,
         summary,
         inputs,
         scores,
+        traces,
     }
 }
 
@@ -119,6 +158,8 @@ async fn all_eight_cases_report_decisions_and_distinguish_safety_stops_from_succ
     assert_eq!(run.rows[7]["actual"]["outcome"], "unverified");
     for (row, batch) in run.rows.iter().zip(&run.scores) {
         assert!(batch.iter().all(|s| s["traceId"] == row["trace_id"]));
+        assert_eq!(score(batch, "model_called"), Some(1.));
+        assert_eq!(score(batch, "decision_ms"), row["latency_ms"].as_f64());
         assert!(
             batch
                 .iter()
@@ -204,5 +245,311 @@ async fn clarification_interrupts_an_editing_user() {
         run.scores[4]
             .iter()
             .any(|s| s["name"] == "unwanted_interruption" && s["value"] == 1.)
+    );
+}
+
+fn routine() -> Value {
+    serde_json::from_str(include_str!("fixtures/routine.json")).unwrap()
+}
+
+fn score(batch: &[Value], name: &str) -> Option<f64> {
+    batch.iter().find(|s| s["name"] == name)?["value"].as_f64()
+}
+
+#[tokio::test]
+async fn identity_scores_each_kind_and_its_one_fact_quiet_twin_without_model_calls() {
+    let mut cases = Vec::new();
+    let kinds = ["cells", "text", "file", "compound"];
+    for i in 0..kinds.len() {
+        let mut case = routine();
+        if i < 3 {
+            for path in [
+                "/context/current/slots",
+                "/context/examples/0/changes",
+                "/expected/changes",
+            ] {
+                let items = case.pointer_mut(path).unwrap();
+                *items = json!([items[i]]);
+            }
+            case["context"]["current"]["focused"] =
+                case["context"]["current"]["slots"][0]["handle"].clone();
+        }
+        cases.push(case.clone());
+        case["context"]["current"]["facts"]["Type"] = json!("Paper");
+        case.as_object_mut().unwrap().remove("source_id");
+        case["expected"] = json!({"kind":"wait"});
+        cases.push(case);
+    }
+    let run = replay(&cases, vec![], false).await;
+    assert!(run.passed);
+    assert!(run.inputs.is_empty());
+    assert_eq!(run.summary["quiet_cases"], 4);
+    assert_eq!(run.summary["accepted"], 0);
+    assert_eq!(run.summary["latency_samples"], 0);
+    for (i, batch) in run.scores.iter().enumerate() {
+        assert_eq!(run.rows[i]["ordinal"], i + 1);
+        assert_eq!(run.rows[i]["target_kind"], kinds[i / 2]);
+        assert_eq!(
+            batch
+                .iter()
+                .filter(|s| s["name"].as_str().unwrap().starts_with("decision_correct_"))
+                .count(),
+            1
+        );
+        assert!(run.rows[i]["decision_ms"].is_number());
+        assert_eq!(
+            score(batch, "decision_ms"),
+            run.rows[i]["decision_ms"].as_f64()
+        );
+        assert_eq!(score(batch, "model_called"), Some(0.));
+        assert_eq!(score(batch, "accepted"), None);
+        assert_eq!(
+            score(batch, &format!("decision_correct_{}", kinds[i / 2])),
+            Some(1.)
+        );
+        assert_eq!(score(batch, "wrong_offer"), (i % 2 == 0).then_some(0.));
+        assert_eq!(
+            score(batch, "unwanted_interruption"),
+            (i % 2 == 1).then_some(0.)
+        );
+        assert_eq!(score(batch, "latency_ms"), None);
+    }
+}
+
+#[tokio::test]
+async fn offers_require_the_ordered_apps_targets_and_any_supplied_citation() {
+    let mut reversed = routine();
+    reversed["expected"]["changes"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let mut cases = vec![reversed];
+    for (path, value) in [
+        ("/changes/0/app", json!("Other")),
+        ("/changes/0/target/values/0/before", Value::Null),
+        ("/changes/1/target/fields/0/guessed", json!(false)),
+        ("/changes/2/target/to", json!("Archive")),
+    ] {
+        let mut case = routine();
+        *case["expected"].pointer_mut(path).unwrap() = value;
+        cases.push(case);
+    }
+    cases.push(json!({"context":routine()["context"],"expected":{"kind":"wait"}}));
+    let run = replay(&cases, vec![], false).await;
+    assert!(!run.passed);
+    assert_eq!(run.summary["passed"], 0);
+    assert_eq!(run.summary["interruptions"], 1);
+    assert!(
+        run.scores
+            .iter()
+            .all(|s| score(s, "wrong_offer") == Some(1.))
+    );
+    assert_eq!(score(&run.scores[0], "decision_correct_compound"), Some(0.));
+    assert_eq!(
+        score(run.scores.last().unwrap(), "unwanted_interruption"),
+        Some(1.)
+    );
+}
+
+#[tokio::test]
+async fn description_sends_only_facts_and_exports_redacted_results_with_eligible_latency() {
+    let mut case = routine();
+    case.as_object_mut().unwrap().remove("source_id");
+    case["context"]["current"]["facts"]["Type"] = json!("Glas");
+    let run = replay(
+        &[case.clone(), case],
+        vec![
+            support::completion(json!({"selection":1})),
+            support::completion(Value::Null),
+        ],
+        true,
+    )
+    .await;
+    assert!(!run.passed);
+    assert_eq!(run.summary["passed"], 1);
+    assert_eq!(run.summary["errors"], 1);
+    assert_eq!(run.summary["latency_samples"], 1);
+    assert_eq!(
+        run.inputs,
+        vec![json!({"current":{"Type":"Glas"},"examples":[{"facts":{"Type":"Glass"}}]}); 2]
+    );
+    assert_eq!(
+        score(&run.scores[0], "latency_ms"),
+        run.rows[0]["latency_ms"].as_f64()
+    );
+    for (row, batch) in run.rows.iter().zip(&run.scores) {
+        assert_eq!(score(batch, "model_called"), Some(1.));
+        assert!(row["decision_ms"].is_number());
+        assert_eq!(score(batch, "decision_ms"), row["decision_ms"].as_f64());
+    }
+    assert_eq!(run.rows[0]["latency_ms"], run.rows[0]["decision_ms"]);
+    assert_eq!(score(&run.scores[1], "latency_ms"), None);
+    assert_eq!(score(&run.scores[1], "decision_correct_compound"), Some(0.));
+    assert_eq!(run.traces.len(), 2);
+    let output = json!([run.rows, run.summary, run.traces, run.scores]).to_string();
+    for secret in [
+        "Private",
+        "Expected only",
+        "Review",
+        "R1",
+        "R2",
+        "Glass",
+        "Lobby",
+    ] {
+        assert!(!output.contains(secret), "{secret}");
+    }
+}
+
+#[tokio::test]
+async fn invalid_expectations_reject_the_batch_before_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("Private-1.json");
+    let second = dir.path().join("Private-2.json");
+    let mut valid = routine();
+    valid.as_object_mut().unwrap().remove("source_id");
+    std::fs::write(&first, valid.to_string()).unwrap();
+    let mut action = valid["expected"]["action"].clone();
+    action["source_id"] = json!("R3");
+    let mut empty = valid.clone();
+    empty["expected"].as_object_mut().unwrap().remove("changes");
+    let mut malformed = vec![
+        empty,
+        json!([valid["context"], valid["expected"], "R1"]),
+        json!({"context":valid["context"], "expected":{"expected":valid["expected"]}}),
+        json!({"context":valid["context"], "expected":{"kind":"wait"}, "source_id":null}),
+        json!({"context":valid["context"], "expected":{"kind":"wait"}, "source_id":"R1"}),
+    ];
+    let changes = &valid["expected"]["changes"];
+    for (parent, field, value) in [
+        ("", "sourceId", json!("R3")),
+        ("", "source_id", json!("  ")),
+        ("", "source_id", json!("\u{200b}")),
+        ("", "source_id", json!("\u{2800}")),
+        ("", "source_id", json!("R1\u{fff9}")),
+        ("/expected", "sourceId", json!("R3")),
+        ("/expected", "source_id", json!("R3")),
+        ("/expected", "target_kind", json!("file")),
+        ("/expected", "action", action.clone()),
+        ("/expected", "alternative", action),
+        ("/expected", "kind", json!("wait")),
+        ("/expected", "kind", json!(2)),
+        ("/expected/action", "branch", json!(0)),
+        ("/expected/changes/0/target", "kind", json!(0)),
+        ("", "expected", json!(["wait"])),
+        ("/expected", "action", json!(["route", "R2", "Review"])),
+        ("/expected", "alternative", json!(["route", "R2", "Review"])),
+        (
+            "/expected",
+            "changes",
+            json!([["Grid", "New row", changes[0]["target"]]]),
+        ),
+        (
+            "/expected/changes/0",
+            "target",
+            json!(["cells", "Orders", "R2", changes[0]["target"]["values"]]),
+        ),
+        (
+            "/expected/changes/1",
+            "target",
+            json!(["text", changes[1]["target"]["fields"]]),
+        ),
+        (
+            "/expected/changes/2",
+            "target",
+            json!(["file", "R2.pdf", "Intake", "Review"]),
+        ),
+        (
+            "/expected/changes/0/target",
+            "values",
+            json!([["Lane", "Review", "New", false]]),
+        ),
+        (
+            "/expected/changes/1/target",
+            "fields",
+            json!([["Seat", "Lobby", "", true]]),
+        ),
+        ("/expected", "changes", json!([])),
+        ("/expected/changes/0/target", "values", json!([])),
+        ("/expected/changes/1/target", "fields", json!([])),
+        ("/context/examples/0/changes/0/target", "values", json!([])),
+        ("/context/examples/0", "changes", json!([])),
+        ("/context/current/slots/0/target", "columns", json!([])),
+        ("/context/current/slots/1/target", "fields", json!([])),
+    ] {
+        let mut bad = valid.clone();
+        bad.pointer_mut(parent).unwrap()[field] = value;
+        malformed.push(bad);
+    }
+    let raw = routine().to_string();
+    let duplicates = [
+        r#""kind":"offer""#,
+        r#""before":"New""#,
+        r#""Type":"Glass""#,
+        r#""reason":"Expected only""#,
+        r#""source_id":"R1""#,
+    ]
+    .map(|pair| raw.replacen(pair, &format!("{pair},{pair}"), 1));
+    let cases = malformed
+        .into_iter()
+        .map(|fixture| fixture.to_string())
+        .chain(duplicates);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let contacts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&contacts);
+    let server = Router::new().fallback(move |uri: axum::http::Uri| async move {
+        recorded.lock().unwrap().push(uri);
+        StatusCode::OK
+    });
+    let contact = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    for (i, fixture) in cases.enumerate() {
+        std::fs::write(&second, fixture).unwrap();
+        let result = offline(
+            Command::new(env!("CARGO_BIN_EXE_carry-evaluate"))
+                .args(["--routine", "--live"])
+                .arg(&first)
+                .arg(&second),
+            &base,
+        )
+        .await;
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "mutation {i}");
+        assert!(result.stdout.is_empty(), "mutation {i} replayed the batch");
+        assert!(
+            message.contains("invalid routine fixture 2"),
+            "mutation {i}"
+        );
+        assert!(!message.contains("Private"));
+        assert!(contacts.lock().unwrap().is_empty(), "exported mutation {i}");
+    }
+    contact.abort();
+}
+
+#[tokio::test]
+async fn citation_survives_round_tripping_the_expected_proposal() {
+    let mut case = routine();
+    let proposal: carry_agent::Proposal = serde_json::from_value(case["expected"].clone()).unwrap();
+    case["expected"] = json!(proposal);
+    case["source_id"] = json!("R3");
+    let run = replay(&[case], vec![], false).await;
+    assert!(!run.passed);
+    assert_eq!(score(&run.scores[0], "decision_correct"), Some(0.));
+    assert_eq!(run.rows[0]["ordinal"], 1);
+}
+
+#[tokio::test]
+async fn no_slots_means_no_kind_score_even_for_a_missed_offer() {
+    let mut case = routine();
+    case["context"]["current"]["slots"] = json!([]);
+    let run = replay(&[case], vec![], true).await;
+    assert!(!run.passed);
+    assert!(run.inputs.is_empty());
+    assert_eq!(run.rows[0]["target_kind"], Value::Null);
+    assert_eq!(score(&run.scores[0], "decision_correct"), Some(0.));
+    assert_eq!(score(&run.scores[0], "wrong_offer"), None);
+    assert!(
+        run.scores[0]
+            .iter()
+            .all(|s| !s["name"].as_str().unwrap().starts_with("decision_correct_"))
     );
 }
