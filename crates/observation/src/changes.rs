@@ -89,6 +89,7 @@ impl ChangeConfig {
             .is_none_or(|id| self.denied.iter().any(|denied| denied == id))
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) fn native_json(&self) -> String {
         serde_json::json!({
             "denied_bundle_ids": self.denied,
