@@ -140,6 +140,20 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. Tab through both writes them, and System Events reads them back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
 | Finder | Scan-01 and Scan-02 moved from Inbox to Filed with ⌘C and ⌥⌘V. Selecting Scan-03 offers the move. Tab moves it, and the read-back shows Scan-04 still in Inbox. Carry's own move is not an example, with no new offer. Only the three accepted offers wrote. |
 
+## What `memory` proves
+
+`e2e/memory.sh` starts the live shell with a learn-only config written into the run folder and a fresh `CARRY_MEMORY` there. (`lib.sh` gives every script its own memory file, so no run sees another's rules; set `E2E_MEMORY` to override.) The data is the fictional `Lantern requests` table, L-500 to L-507, and `L-601.txt` to `L-603.txt` in `Intake` under a fresh `CARRY_FILE_ROOT`. Speech goes through `CARRY_SPEECH_TRANSCRIPT`; typed requests use the island chat.
+
+| Step | Proves |
+| --- | --- |
+| (a) correct | Two Queue cells typed as `Vendor review`. Return lands on the Renewal row L-504, and the learned routine suggests Vendor review. Holding Tab with "no, Purchasing" corrects it. Nothing is written or remembered before Tab. Tab verifies, the log shows `Memory: remembered Category Renewal → Queue Purchasing · Correct`, and the file holds the rule. The Renewal row L-502 is then offered Purchasing from memory. Tab writes it and counts one use. |
+| (b) restart | Quit and start again with the same file: `Memory: 1 rules`, and the Renewal row L-505 is offered Purchasing. Tab writes it. |
+| (c) remember | With a New vendor row selected, typed "remember: new vendors go to Vendor review" shows `Remember this rule` and the rule in the island. Nothing is stored before Tab. Tab stores it, the island says `✓ Carry remembers`, and no cell changes. The New vendor row L-507 is then offered Vendor review. Esc writes nothing. |
+| (d) forget | "what do you remember?" lists both rules and `Forget all` in the island. The menu's **Carry remembers** submenu lists both with ✕. ✕ on the New vendor rule removes it from the file, and the New vendor row L-506 gets no offer. |
+| (e) files | `L-601.txt` and `L-602.txt` selected in Finder, typed "move these to Vendor review": two file moves, the island answers `Move 2 files to Vendor review`, and nothing moves before Tab. Tab verifies both. The read-back finds both in Vendor review with their content, and the unselected `L-603.txt` still in Intake. |
+
+Screenshots: `island-remember.png`, `island-remembered.png`, `island-remembers.png`, `menu-remembers.png`, `island-files-answer.png`, `files-before.png`, `files-after.png` and `files-vendor-review.png`, each cropped to the island, the menu or the Finder window.
+
 ## What `suggest` proves
 
 `e2e/suggest.sh <kind>-<mode>` runs `carry-desktop --suggest` on a fictional routine for each of two kinds: `cells` is an Orders sheet in Numbers ([routine-numbers.json](../crates/agent/tests/fixtures/routine-numbers.json)), and `text` is an empty TextEdit document ([routine-textedit.json](../crates/agent/tests/fixtures/routine-textedit.json)). The routine is copied into the run folder so the scenario can change it.
@@ -175,7 +189,7 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 
 ## What `island` proves
 
-`e2e/island.sh` starts the live shell with `purchase.json` and drives the [Carry island](../crates/desktop/docs/island.md) with real key and mouse events: `input hold ropt 0.06` taps right ⌥, `input type` and `return` chat, and `input drag X,Y …` draws. Speech goes through `CARRY_SPEECH_TRANSCRIPT`. The data is the fictional purchase table P-100 to P-110. Island screenshots are cropped to the island's logged frame.
+`e2e/island.sh` starts the live shell with `purchase.json` and drives the [Carry island](../crates/desktop/docs/island.md) with real key and mouse events: `input hold ropt 0.06` taps right ⌥, `input type` and `return` chat, and with `E2E_DRAW=1` `input drag X,Y …` draws. Speech goes through `CARRY_SPEECH_TRANSCRIPT`. The data is the fictional purchase table P-100 to P-110. Island screenshots are cropped to the island's logged frame.
 
 | Step | Proves |
 | --- | --- |
@@ -183,7 +197,7 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 | (a) Carry active | Off: `Carry · paused`, and a Finder → Numbers handoff gives no trigger and no offer. A tap still opens the chat without taking the front app. On: the handoff offers again, on the marker only. Esc writes nothing. |
 | (b) chat | P-104 to P-106's Queue selected, "set these to Vendor review": the island answers `Set 3 rows to Vendor review`, three ghosts appear, Numbers stays in front and nothing is written. Tab verifies all three, the island shows done and collapses, and the read-back matches. |
 | (c) question | Supplier to Queue selected for two rows, "set these to Hold": the island asks `Which column gets Hold?`. Key 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |
-| (d) draw | Draw mode maps the table. A dragged ring around P-108 to P-110's Queue marks three cells. "set these to Vendor review" turns the marks into the focus and shows three ghosts. Esc writes nothing. |
+| (d) draw hidden | By default the menu has no **Draw mode** and the island never says `Carry · drawing`. With `E2E_DRAW=1` the script sets the `CarryDraw` default and runs the drawing case instead: draw mode maps the table, a dragged ring around P-108 to P-110's Queue marks three cells, "set these to Vendor review" shows three ghosts, and Esc writes nothing. |
 | (e) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows the `not understood` miss. Esc in the chat sends nothing. Only the accepted chat wrote. |
 
 ## What `chat` proves

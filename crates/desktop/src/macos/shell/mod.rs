@@ -60,6 +60,11 @@ pub(super) trait Watch {
         false
     }
 
+    fn remembered(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn forget(&mut self, _index: Option<usize>) {}
     fn recheck(&mut self) {}
 
     fn operate(&mut self) -> Option<(String, std::path::PathBuf)> {
@@ -196,7 +201,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             let shown = front.borrow();
             (shown.overlay.is_some(), shown.island.hint())
         };
-        if let Some(status) = bar.render(&shell, drawing, &hint, now, mtm) {
+        if let Some(status) = bar.render(&shell, drawing, &hint, source.remembered(), now, mtm) {
             println!("Status: {}", status::word(status));
         }
         if !placed
@@ -320,6 +325,8 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
                     shell.pause_for(now, HOUR);
                     source.pause();
                 }
+                target::Action::Forget(index) => source.forget(Some(index)),
+                target::Action::ForgetAll => source.forget(None),
                 target::Action::Draw => {
                     let mut shown = front.borrow_mut();
                     let on = shown.overlay.is_none();
@@ -418,7 +425,14 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
         }
         if jobs.due() && shell.may_offer(now) {
             shell.offering(true);
-            bar.render(&shell, drawing, &hint, Instant::now(), mtm);
+            bar.render(
+                &shell,
+                drawing,
+                &hint,
+                source.remembered(),
+                Instant::now(),
+                mtm,
+            );
             let offered = jobs.offer(mtm);
             shell.offering(false);
             match offered {
@@ -462,7 +476,14 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             continue;
         };
         shell.offering(true);
-        bar.render(&shell, drawing, &hint, Instant::now(), mtm);
+        bar.render(
+            &shell,
+            drawing,
+            &hint,
+            source.remembered(),
+            Instant::now(),
+            mtm,
+        );
         println!("Status: {}", status::word(Status::Offering));
         let result = source.offer(due, mtm).await;
         shell.offering(false);

@@ -38,6 +38,7 @@ e2e_start() {
     mkdir -p "$RUN_DIR"
     LOG=$RUN_DIR/carry.log
     RESULTS=$RUN_DIR/results.txt
+    export CARRY_MEMORY=${E2E_MEMORY:-$RUN_DIR/memory.json}
     : > "$RESULTS"
     : > "$LOG"
     load_env

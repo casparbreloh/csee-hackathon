@@ -152,6 +152,11 @@ nap 1
 numbers_window
 
 export CARRY_FILE_ROOT=$DEMO
+if [ "${E2E_DRAW:-0}" = 1 ]; then
+    defaults write carry-desktop CarryDraw -bool true
+else
+    defaults delete carry-desktop CarryDraw > /dev/null 2>&1
+fi
 app_start --shell --live "$CONFIG"
 wait_for '^Status item at ' 15
 read -r ITEM_X ITEM_Y ITEM_W ITEM_H <<< "$(system_events "get {position, size} of $(menu_path)" | tr -d ',')"
@@ -261,41 +266,53 @@ nap 0.5
 empty 8 && empty 9
 check "read back: Esc after the answer wrote nothing" $? "$(queue 8); $(queue 9)"
 
-# (d) draw: circle three Queue cells, then ask by typing
-select_range A1
-mark
-menu_open && menu_click 'Draw mode'
-wait_next '^Draw: on$' 5
-wait_for '^Draw: P-109 · Queue at ' 10
-check "draw mode maps the table under the overlay" $? "$(grep -m1 '^Draw: .* elements' "$LOG")"
-read -r X1 Y1 W1 H1 <<< "$(spot P-108)"
-read -r X3 Y3 W3 H3 <<< "$(spot P-110)"
-L=$(awk -v x="$X1" 'BEGIN { printf "%d", x - 14 }')
-R=$(awk -v x="$X1" -v w="$W1" 'BEGIN { printf "%d", x + w + 14 }')
-T=$(awk -v y="$Y1" 'BEGIN { printf "%d", y - 8 }')
-B=$(awk -v y="$Y3" -v h="$H3" 'BEGIN { printf "%d", y + h + 8 }')
-M=$(((L + R) / 2))
-mark
-"$E2E_INPUT" drag "$M,$T" "$R,$T" "$R,$B" "$L,$B" "$L,$T" "$((M - 10)),$((T + 2))"
-wait_next '^Draw: stroke marked 3 new · 3 marked$' 5
-check "a ring marks three Queue cells" $? "$(grep '^Draw: stroke' "$LOG" | tail -1)"
-island_shot drawing
-screencapture -x -R "$((L - 400)),$((T - 330)),$((R - L + 480)),$((B - T + 380))" "$RUN_DIR/draw-strokes.png"
+# (d) draw is hidden unless the CarryDraw default turns it on (E2E_DRAW=1)
 WRITES=$(writes)
-ask "set these to Vendor review"
-wait_next '^Draw: 3 marked → focus$' 5
-check "the drawing becomes the focus" $?
-wait_next '^Offer shown: 3 changes' 15
-check "draw + chat: three ghosts" $? "$(grep -E '^(Draw|Talk|Offer shown|Carry)' "$LOG" | tail -3)"
-grep '^Offer change: ' "$LOG" | tail -3 | grep -E '"row":"P-1(08|09|10)"' | grep -c '"column":"Queue","value":"Vendor review"' | grep -q 3
-check "the ghosts are P-108 to P-110's Queue" $? "$(grep '^Offer change: ' "$LOG" | tail -3 | paste -sd ';' -)"
-table_shot draw-ghosts
-mark
-press esc
-wait_next '^Dismissed$' 10
-nap 0.5
-empty 9 && empty 10 && empty 11 && [ "$(writes)" = "$WRITES" ]
-check "read back: Esc wrote nothing" $? "$(queue 9); $(queue 10); $(queue 11)"
+if [ "${E2E_DRAW:-0}" = 1 ]; then
+    select_range A1
+    mark
+    menu_open && menu_click 'Draw mode'
+    wait_next '^Draw: on$' 5
+    wait_for '^Draw: P-109 · Queue at ' 10
+    check "draw mode maps the table under the overlay" $? "$(grep -m1 '^Draw: .* elements' "$LOG")"
+    read -r X1 Y1 W1 H1 <<< "$(spot P-108)"
+    read -r X3 Y3 W3 H3 <<< "$(spot P-110)"
+    L=$(awk -v x="$X1" 'BEGIN { printf "%d", x - 14 }')
+    R=$(awk -v x="$X1" -v w="$W1" 'BEGIN { printf "%d", x + w + 14 }')
+    T=$(awk -v y="$Y1" 'BEGIN { printf "%d", y - 8 }')
+    B=$(awk -v y="$Y3" -v h="$H3" 'BEGIN { printf "%d", y + h + 8 }')
+    M=$(((L + R) / 2))
+    mark
+    "$E2E_INPUT" drag "$M,$T" "$R,$T" "$R,$B" "$L,$B" "$L,$T" "$((M - 10)),$((T + 2))"
+    wait_next '^Draw: stroke marked 3 new · 3 marked$' 5
+    check "a ring marks three Queue cells" $? "$(grep '^Draw: stroke' "$LOG" | tail -1)"
+    island_shot drawing
+    screencapture -x -R "$((L - 400)),$((T - 330)),$((R - L + 480)),$((B - T + 380))" "$RUN_DIR/draw-strokes.png"
+    WRITES=$(writes)
+    ask "set these to Vendor review"
+    wait_next '^Draw: 3 marked → focus$' 5
+    check "the drawing becomes the focus" $?
+    wait_next '^Offer shown: 3 changes' 15
+    check "draw + chat: three ghosts" $? "$(grep -E '^(Draw|Talk|Offer shown|Carry)' "$LOG" | tail -3)"
+    grep '^Offer change: ' "$LOG" | tail -3 | grep -E '"row":"P-1(08|09|10)"' | grep -c '"column":"Queue","value":"Vendor review"' | grep -q 3
+    check "the ghosts are P-108 to P-110's Queue" $? "$(grep '^Offer change: ' "$LOG" | tail -3 | paste -sd ';' -)"
+    table_shot draw-ghosts
+    mark
+    press esc
+    wait_next '^Dismissed$' 10
+    nap 0.5
+    empty 9 && empty 10 && empty 11 && [ "$(writes)" = "$WRITES" ]
+    check "read back: Esc wrote nothing" $? "$(queue 9); $(queue 10); $(queue 11)"
+else
+    menu_open
+    NAMES=$(system_events "get name of every menu item of menu 1 of $(menu_path)")
+    press esc
+    nap 0.3
+    ! echo "$NAMES" | grep -q 'Draw mode'
+    check "draw mode is hidden from the menu by default" $? "$NAMES"
+    ! grep -q '^Island: compact · Carry · drawing$' "$LOG"
+    check "the island never shows Carry · drawing" $?
+fi
 
 # (e) listening by speech, unclear and Esc write nothing
 select_range D10:D11

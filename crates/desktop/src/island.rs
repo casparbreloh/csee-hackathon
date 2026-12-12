@@ -1,6 +1,7 @@
 use crate::{marker::Rect, talk::Key};
 use carry_agent::{
     Change, Target,
+    memory::Rule,
     request::{Focus, Request, Said, parse},
 };
 use std::collections::VecDeque;
@@ -12,6 +13,16 @@ pub const SECONDARY: u32 = 0x9aa0b2;
 pub const DONE_MS: u64 = 2_400;
 pub const SAID_MS: u64 = 4_000;
 pub const CHOICES: usize = 9;
+pub const FORGET_ALL: &str = "Forget all";
+const FORGET: &str = "✕ ";
+const RECALLS: [&str; 6] = [
+    "what do you remember",
+    "carry remembers",
+    "show memory",
+    "what have you remembered",
+    "forget",
+    "vergiss",
+];
 pub const TURNS: usize = 6;
 const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?";
 
@@ -522,6 +533,23 @@ pub fn answer(changes: &[Change]) -> Vec<String> {
             ];
         }
     }
+    let moves = changes
+        .iter()
+        .map(|change| match &change.target {
+            Target::File { from, to, .. } => Some((from, to)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>();
+    if let Some(moves) = moves
+        && let [(from, to), rest @ ..] = &moves[..]
+        && !rest.is_empty()
+        && rest.iter().all(|(f, t)| f == from && t == to)
+    {
+        return vec![
+            format!("Move {} files to {to}", moves.len()),
+            format!("{from} · {app}"),
+        ];
+    }
     let line = match &first.target {
         Target::Text { fields } => match &fields[..] {
             [field] => format!("Fill {} with {}", field.label, field.value),
@@ -535,6 +563,41 @@ pub fn answer(changes: &[Change]) -> Vec<String> {
     } else {
         vec![format!("{line} and {} more", changes.len() - 1), app]
     }
+}
+
+pub fn remembered(rule: &Rule) -> Vec<String> {
+    let first = match rule {
+        Rule::Never { .. } => "Never suggest this",
+        _ => "Remember this rule",
+    };
+    vec![first.to_owned(), rule.describe()]
+}
+
+pub fn recalls(text: &str) -> bool {
+    let text = folded(text);
+    let text = text.trim_end_matches(['?', '.', '!']);
+    RECALLS.iter().any(|phrase| text.starts_with(phrase))
+}
+
+pub fn remembers(rules: &[String]) -> (String, Vec<String>) {
+    if rules.is_empty() {
+        return ("Carry remembers nothing yet".into(), Vec::new());
+    }
+    let mut options = rules
+        .iter()
+        .take(CHOICES - 1)
+        .map(|rule| format!("{FORGET}{rule}"))
+        .collect::<Vec<_>>();
+    options.push(FORGET_ALL.into());
+    ("Carry remembers · pick one to forget".into(), options)
+}
+
+pub fn forgotten(option: &str, rules: &[String]) -> Option<Option<usize>> {
+    if option == FORGET_ALL {
+        return Some(None);
+    }
+    let rule = option.strip_prefix(FORGET)?;
+    rules.iter().position(|kept| kept == rule).map(Some)
 }
 
 pub fn ask(text: &str, focus: Focus, session: &str, at_ms: u64) -> Request {

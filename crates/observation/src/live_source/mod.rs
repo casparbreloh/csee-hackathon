@@ -135,6 +135,7 @@ struct Slot {
 
 enum Mark {
     Clear,
+    Bind(NamedSignal),
     Take(String),
 }
 
@@ -154,7 +155,7 @@ impl Mark {
                 .position(|name| name == signal)
                 .and_then(|next| next.checked_sub(1))
                 .map(|taken| Mark::Take(waits[taken].clone())),
-            Transition::Candidate(_) => waits.last().cloned().map(Mark::Take),
+            Transition::Candidate { .. } => waits.last().cloned().map(Mark::Take),
             Transition::Checking { .. } | Transition::Mismatch { .. } => None,
         }
     }
@@ -168,6 +169,7 @@ impl Slot {
             }
             match mark {
                 Mark::Clear => self.facts.clear(),
+                Mark::Bind(fact) => self.facts = vec![fact],
                 Mark::Take(name) => {
                     if let Some(signal) = frame.signals.iter().find(|signal| signal.name == name)
                         && !self.facts.contains(signal)
@@ -278,6 +280,13 @@ impl Watch {
             let result = engine
                 .ingest_with_progress(frame, |transition| {
                     let bound = matches!(transition, Transition::Bound { .. });
+                    if let Transition::Candidate {
+                        bind_fact: Some(fact),
+                        ..
+                    } = &transition
+                    {
+                        marks.push((Mark::Bind((*fact).clone()), false));
+                    }
                     marks.extend(Mark::of(&transition, waits).map(|mark| (mark, bound)));
                     if progress.apply(labels, transition) {
                         on_progress(progress);
