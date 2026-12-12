@@ -25,6 +25,7 @@ Two optional keys:
 
 - **`window`** binds a text change in any other app to one window title. The read-back and any adapter write then require that window to be in front, so filling the wrong window of the same form is never verified. `operator-form-r502.json` uses it for the fictional *Carry Requests* app (`e2e/requests.swift`), which opens three identical forms.
 - **`demonstration`**: `{"steps": ["…"], "keyframes": ["frame-1.jpg"]}`, with paths relative to the scenario. It becomes `carry_agent::operator::Demonstration { steps: Vec<String>, keyframes: Vec<Vec<u8>> }`. `feat/demonstrations` produces this shape: steps are short plan lines in order, and a step that has a frame ends with ` [keyframe N]`. Keyframes are window-cropped JPEGs, at most 1280 px wide.
+- **`demonstration_case`**: the id of a case recorded with `--record-demonstrations` (#106). Carry opens the store (`CARRY_DEMONSTRATIONS_DIR`) and passes `Store::demonstration(case).operator_input()` as the demonstration.
 
 Each change's `app` selects the surface that sets up the fictional data, reads it back and, if it can, writes it:
 

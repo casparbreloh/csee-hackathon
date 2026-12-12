@@ -1,4 +1,4 @@
-use block2::RcBlock;
+use super::super::keyframes::{jpeg, shareable, shot};
 use carry_agent::operator::{Failure, Mark};
 use carry_desktop::marks::{Canvas, View};
 use core_graphics::{
@@ -11,13 +11,11 @@ use core_graphics::{
 };
 use foreign_types::ForeignType;
 use objc2::{AnyThread, MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSScreen};
+use objc2_app_kit::NSScreen;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGImage, CGMainDisplayID};
-use objc2_foundation::{NSArray, NSDictionary, NSError};
-use objc2_screen_capture_kit::{
-    SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
-};
+use objc2_foundation::NSArray;
+use objc2_screen_capture_kit::{SCContentFilter, SCStreamConfiguration, SCWindow};
 use std::{
     fs,
     path::PathBuf,
@@ -25,7 +23,6 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     thread,
     time::Duration,
@@ -42,38 +39,10 @@ pub(super) struct Display {
     pub(super) timings: Vec<Duration>,
 }
 
-struct Sendable<T>(T);
-
-unsafe impl<T> Send for Sendable<T> {}
-
-const WAIT: Duration = Duration::from_secs(5);
-
-fn shareable() -> Result<Retained<SCShareableContent>, Failure> {
-    let (sender, receiver) = mpsc::channel();
-    let block = RcBlock::new(
-        move |content: *mut SCShareableContent, error: *mut NSError| {
-            let reply = unsafe { Retained::retain(content) }.ok_or_else(|| {
-                unsafe { error.as_ref() }
-                    .map(|error| error.localizedDescription().to_string())
-                    .unwrap_or_else(|| "no shareable content".into())
-            });
-            let _ = sender.send(Sendable(reply));
-        },
-    );
-    unsafe {
-        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
-            false, true, &block,
-        )
-    };
-    let Sendable(reply) = receiver
-        .recv_timeout(WAIT)
-        .map_err(|_| "Screen capture did not answer. Check Screen Recording access.")?;
-    Ok(reply.map_err(|why| format!("Screen capture is unavailable: {why}"))?)
-}
-
 fn capture(view: &View) -> Result<Retained<CGImage>, Failure> {
     let (width, height) = view.pixels;
-    let content = shareable()?;
+    let content =
+        shareable(false).ok_or("Screen capture did not answer. Check Screen Recording access.")?;
     let main = CGMainDisplayID();
     let displays = unsafe { content.displays() };
     let display = displays
@@ -105,26 +74,7 @@ fn capture(view: &View) -> Result<Retained<CGImage>, Failure> {
             CGSize::new(view.crop.width, view.crop.height),
         ));
     }
-    let (sender, receiver) = mpsc::channel();
-    let block = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
-        let reply = unsafe { Retained::retain(image) }.ok_or_else(|| {
-            unsafe { error.as_ref() }
-                .map(|error| error.localizedDescription().to_string())
-                .unwrap_or_else(|| "no image".into())
-        });
-        let _ = sender.send(Sendable(reply));
-    });
-    unsafe {
-        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
-            &filter,
-            &config,
-            Some(&block),
-        )
-    };
-    let Sendable(reply) = receiver
-        .recv_timeout(WAIT)
-        .map_err(|_| "Screenshot timed out")?;
-    Ok(reply.map_err(|why| format!("Screenshot failed: {why}"))?)
+    Ok(shot(&filter, &config).ok_or("Screenshot failed or timed out")?)
 }
 
 fn marked(shot: Retained<CGImage>, view: &View, marks: &[Mark]) -> Result<Vec<u8>, Failure> {
@@ -154,12 +104,7 @@ fn marked(shot: Retained<CGImage>, view: &View, marks: &[Mark]) -> Result<Vec<u8
         .create_image()
         .ok_or("Could not draw the marks on the screenshot")?;
     let image = unsafe { &*(painted.as_ptr() as *const CGImage) };
-    let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), image);
-    let options = NSDictionary::new();
-    let data =
-        unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::JPEG, &options) }
-            .ok_or("Could not encode the screenshot")?;
-    Ok(data.to_vec())
+    Ok(jpeg(image).ok_or("Could not encode the screenshot")?)
 }
 
 impl Display {

@@ -8,7 +8,7 @@ use self::{
     textedit::TextEdit,
 };
 use super::{
-    Result,
+    Result, demonstrations,
     finder::Finder,
     numbers::Numbers,
     offer::{self, Kind},
@@ -25,6 +25,10 @@ use carry_agent::{
 use carry_desktop::{
     actuate::Actuators,
     marks::{MAX_PIXELS, View},
+};
+use carry_observation::{
+    changes::ChangeConfig,
+    demonstrations::{NoKeyframes, Recorder},
 };
 use objc2::MainThreadMarker;
 use serde::Deserialize;
@@ -105,6 +109,8 @@ struct Scenario {
     window: Option<String>,
     #[serde(default)]
     demonstration: Option<Shown>,
+    #[serde(default)]
+    demonstration_case: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +118,17 @@ struct Shown {
     steps: Vec<String>,
     #[serde(default)]
     keyframes: Vec<PathBuf>,
+}
+
+fn recorded(case: &str) -> Result<Demonstration> {
+    let recorder = Recorder::new(demonstrations::store()?, ChangeConfig::new(), NoKeyframes)?;
+    let found = recorder
+        .cases()
+        .iter()
+        .find(|found| found.id == case)
+        .ok_or_else(|| format!("No recorded demonstration {case}"))?;
+    let (steps, keyframes) = recorder.store().demonstration(found)?.operator_input();
+    Ok(Demonstration { steps, keyframes })
 }
 
 fn demonstration(shown: Shown, folder: &Path) -> Result<Demonstration> {
@@ -193,10 +210,18 @@ pub(super) async fn run(
     let task: Task = serde_json::from_str(&text)?;
     let scenario: Scenario = serde_json::from_str(&text)?;
     let folder = Path::new(path).parent().unwrap_or(Path::new("."));
-    let shown = scenario
-        .demonstration
-        .map(|shown| demonstration(shown, folder))
-        .transpose()?;
+    let shown = match (scenario.demonstration, scenario.demonstration_case) {
+        (Some(shown), _) => Some(demonstration(shown, folder)?),
+        (None, Some(case)) => Some(recorded(&case)?),
+        (None, None) => None,
+    };
+    if let Some(shown) = &shown {
+        println!(
+            "Following a demonstration: {} steps, {} keyframes",
+            shown.steps.len(),
+            shown.keyframes.len()
+        );
+    }
     let writes = setting("CARRY_OPERATOR_WRITES", 1) != 0;
     let (mut surfaces, writable): (Vec<_>, Vec<_>) = task
         .changes
