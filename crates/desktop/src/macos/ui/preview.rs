@@ -87,10 +87,7 @@ pub(crate) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
     match proposal {
         Proposal::Wait {} => println!("Carry stays quiet"),
         Proposal::Ask(question) => {
-            println!("{}", question.question);
-            for (i, option) in question.options.iter().enumerate() {
-                println!("  {}. {option}", i + 1);
-            }
+            crate::macos::island::question(question, mtm);
         }
         Proposal::Offer(plan) => {
             println!("{}", plan.action.title());
