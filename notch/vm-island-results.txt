@@ -1,0 +1,50 @@
+INFO  speech  (transcript seam)
+PASS  Numbers shows the fictional requests
+PASS  status item in the menu bar
+PASS  the idle notch shows only the watching dot  (Island frame: 1265 0 30 30)
+PASS  no notch: the shape hangs from the top centre at menu-bar height  (x 1265 y 0 w 30 h 30 · screen 2560)
+PASS  Carry active off pauses  (Carry: paused)
+PASS  paused: the dot becomes a hollow ring
+PASS  inactive: no trigger and no offer
+PASS  inactive: a tap of right ⌥ still opens the island
+PASS  the island does not take the front app  (com.apple.Numbers)
+PASS  Esc closes the chat
+PASS  Carry active on resumes  (Carry: watching)
+PASS  active again: the workflow offer appears  (Offer change: {"app":"Finder","summary":"Move file","target":{"kind":"file","name":"P-105.txt","from":"Carry Observation Intake","to":"Purchasing"}})
+PASS  a workflow offer keeps to the marker, not the island
+PASS  read back: the dismissed workflow offer wrote nothing  (missing value)
+PASS  chat: the request offers three changes  (Talk: ask about Numbers · 3 rows · Queue
+Chat turns: you · answer
+Offer shown: 3 changes)
+PASS  chat: the island answers Set 3 rows to Vendor review
+PASS  chat: focus is back in Numbers and nothing is written yet  (com.apple.Numbers)
+PASS  Tab applies all three  (Island: done · ✓ All 3 changes verified)
+PASS  the island shows done
+PASS  read back: P-104 to P-106 are in Vendor review  (Vendor review; Vendor review; Vendor review)
+PASS  done returns to watching
+PASS  after the chat, typing reaches Numbers, not the island  (Studio West Ltd)
+PASS  question: Which column gets Hold?  (Talk: ask about Numbers · 2 rows
+Question: Which column gets Hold? · Supplier | Category | Queue)
+PASS  pressing 3 chooses Queue
+PASS  the choice continues: Hold ghosts in Queue for P-107 and P-108  (Offer change: {"app":"Numbers","summary":"Set Queue","target":{"kind":"cells","table":"Purchase requests","row":"P-107","values":[{"column":"Queue","value":"Hold","before":""}]}};Offer change: {"app":"Numbers","summary":"Set Queue","target":{"kind":"cells","table":"Purchase requests","row":"P-108","values":[{"column":"Queue","value":"Hold","before":""}]}})
+PASS  the island answers Set 2 rows to Hold
+PASS  read back: Esc after the answer wrote nothing  (missing value; missing value)
+PASS  draw mode maps the table under the overlay  (Draw: 40 elements under the overlay)
+PASS  a ring marks three Queue cells  (Draw: stroke marked 3 new · 3 marked)
+PASS  the drawing becomes the focus
+PASS  draw + chat: three ghosts  (Draw: off
+Talk: ask about Numbers · 3 rows · Queue
+Offer shown: 3 changes)
+PASS  the ghosts are P-108 to P-110's Queue  (Offer change: {"app":"Numbers","summary":"Set Queue","target":{"kind":"cells","table":"Purchase requests","row":"P-108","values":[{"column":"Queue","value":"Vendor review","before":""}]}};Offer change: {"app":"Numbers","summary":"Set Queue","target":{"kind":"cells","table":"Purchase requests","row":"P-109","values":[{"column":"Queue","value":"Vendor review","before":""}]}};Offer change: {"app":"Numbers","summary":"Set Queue","target":{"kind":"cells","table":"Purchase requests","row":"P-110","values":[{"column":"Queue","value":"Vendor review","before":""}]}})
+PASS  read back: Esc wrote nothing  (missing value; missing value; missing value)
+PASS  hold right ⌥: speech offers two changes  (Heard: set these to Purchasing
+Talk: ask about Numbers · 2 rows · Queue
+Offer shown: 2 changes)
+PASS  an unclear request says I heard … but don't know what to do  (Chat turns: you · answer · you · answer · you · miss
+Carry stays quiet)
+PASS  Esc in the chat sends nothing
+PASS  read back: unclear, Esc and dismissals wrote nothing  (missing value; missing value)
+PASS  only the accepted chat wrote (three cells)  (3 writes)
+PASS  Quit from the menu
+PASS  app exited cleanly  (exit 0)
+== island-run: 40 passed, 0 failed  (/Users/admin/carry/notch-run/target/e2e/island-run-20261212-164451)

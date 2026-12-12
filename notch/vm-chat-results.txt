@@ -1,0 +1,31 @@
+INFO  speech  (transcript seam)
+PASS  Numbers shows the fictional requests
+PASS  status item in the menu bar
+PASS  the idle notch shows only the watching dot  (Island frame: 1265 0 30 30)
+PASS  no notch: the shape hangs from the top centre at menu-bar height  (x 1265 y 0 w 30 h 30 · screen 2560)
+PASS  menu: Chat with Carry… opens the chat  (Chat: from the menu;Island: chat)
+PASS  chat: can you hear me gets a reply  (Talk: reply;Island: reply;Chat turns: you · reply)
+PASS  chat: the history holds a You turn and a Carry turn  (you · reply)
+PASS  chat: focus is back in Numbers after Enter  (com.apple.Numbers)
+PASS  click: a click on the island opens the chat
+PASS  chat: help adds a second reply  (you · reply · you · reply)
+PASS  a reply collapses after a few seconds
+PASS  chat: the request offers three changes  (Talk: ask about Numbers · 3 rows · Queue;Chat turns: you · reply · you · reply · you · answer;Offer shown: 3 changes)
+PASS  chat: the answer is a Carry turn  (you · reply · you · reply · you · answer)
+PASS  Tab applies all three  (Island: done · ✓ All 3 changes verified)
+PASS  done is a Carry turn and the history keeps the last six  (reply · you · reply · you · answer · done)
+PASS  read back: P-104 to P-106 are in Vendor review  (Vendor review; Vendor review; Vendor review)
+PASS  the chat reopens with the history
+PASS  Esc closes the chat
+PASS  question: Which column gets Hold? sits in the chat  (reply · you · answer · done · you · question)
+PASS  question: a click on choice 3 chooses Queue  (1292 69 67 24)
+PASS  the choice continues: Set 2 rows to Hold  (answer · done · you · question · you · answer)
+PASS  read back: Esc after the answer wrote nothing  (missing value; missing value)
+PASS  miss: paint it blue is heard but not understood  (Talk: missed · not understood;Carry stays quiet)
+PASS  miss: silence says nothing was heard  (Carry stays quiet;Talk: nothing heard)
+PASS  miss: silence offers Microphone settings  (1094 82 96 16)
+PASS  Clear empties the history
+PASS  read back: only the accepted request wrote (three cells)  (3 writes)
+PASS  Quit from the menu
+PASS  app exited cleanly  (exit 0)
+== chat-run: 29 passed, 0 failed  (/Users/admin/carry/notch-run/target/e2e/chat-run-20261212-164623)
