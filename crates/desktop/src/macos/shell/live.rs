@@ -8,7 +8,7 @@ use super::{
     Watch, wake,
 };
 use carry_agent::{
-    Adapter, Change, OfferExit, Receipt,
+    Adapter, Change, OfferExit, Receipt, Target,
     live::{Coordinator, Declined, Desk, LiveConfig, Staged},
     table::Sheet,
     text::{Form, Slot},
@@ -147,6 +147,19 @@ fn declined(title: &str) -> Receipt {
     }
 }
 
+fn placement(candidate: &Staged) -> Option<Vec<Option<ui::Area>>> {
+    let first = &candidate.changes()[0];
+    if matches!(first.target, Target::Cells { .. }) {
+        if !first.app.eq_ignore_ascii_case("Numbers") {
+            return None;
+        }
+        let mut numbers = Numbers::front();
+        let grid = candidate.placement_grid(&mut numbers)?;
+        return Some(numbers.areas(first, &grid).unwrap_or_default());
+    }
+    Some(locate(first).unwrap_or_default())
+}
+
 impl Watch for Live {
     type Due = Staged;
 
@@ -209,7 +222,10 @@ impl Watch for Live {
             println!("Carry stays quiet");
             return Ok(None);
         };
-        let areas = wake::timed("locate", || locate(first)).unwrap_or_default();
+        let Some(areas) = wake::timed("locate", || placement(&candidate)) else {
+            println!("Carry stays quiet");
+            return Ok(None);
+        };
         let Some(offered) = self
             .coordinator
             .present(candidate, &mut self.desk, |coordinator| {
@@ -229,7 +245,11 @@ impl Watch for Live {
         println!("Offer shown: {} changes", offered.changes().len());
         wake::mark("offer drawn");
         let summary = format!("{} · {}", first.app, first.summary);
-        let (settled, trace) = match shown.hold(&app, false, mtm)? {
+        let pick = shown.hold_while(&app, false, mtm, || {
+            self.coordinator
+                .retirement(&offered, |coordinator| sync(&self.source, coordinator))
+        })?;
+        let (settled, trace) = match pick {
             Pick::Primary => {
                 self.desk.stage = "tab";
                 let built = |change: &Change| {

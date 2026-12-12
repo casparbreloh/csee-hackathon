@@ -4,6 +4,7 @@ use super::{
     ghost::Ghost,
     keys::hold_keys,
 };
+use carry_agent::OfferExit;
 use carry_desktop::marker::{CURSOR, Colour, Defaults, Placed, STALE, Steps, Tab, choose, colour};
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{NSColor, NSFont, NSPanel, NSView};
@@ -281,9 +282,19 @@ impl Offer {
         all: bool,
         mtm: MainThreadMarker,
     ) -> Result<Pick, Box<dyn Error>> {
+        self.hold_while(app, all, mtm, || None)
+    }
+
+    pub(crate) fn hold_while(
+        &mut self,
+        app: &str,
+        all: bool,
+        mtm: MainThreadMarker,
+        mut retire: impl FnMut() -> Option<OfferExit>,
+    ) -> Result<Pick, Box<dyn Error>> {
         let mut steps = Steps::new(self.stops.len());
         loop {
-            let pick = hold_keys(app, all)?;
+            let pick = hold_keys(app, all, &mut retire)?;
             if pick != Pick::Primary {
                 return Ok(pick);
             }

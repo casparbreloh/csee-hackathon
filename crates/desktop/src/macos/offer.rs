@@ -34,7 +34,13 @@ impl Adapter for Fill {
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool> {
-        self.0.apply(change).map_err(|e| e.to_string().into())
+        self.apply_if(change, &mut || true)
+    }
+
+    fn apply_if(&mut self, change: &Change, current: &mut dyn FnMut() -> bool) -> Result<bool> {
+        self.0
+            .apply_if(change, current)
+            .map_err(|e| e.to_string().into())
     }
 
     fn holds(&mut self, change: &Change) -> Result<bool> {

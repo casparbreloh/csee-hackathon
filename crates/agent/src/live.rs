@@ -1,6 +1,7 @@
 use crate::{
-    Change, Executed, Matcher, OfferExit, Prepared, Routine, RoutineOffer, Trace,
+    Change, Executed, Matcher, OfferExit, Prepared, Routine, RoutineOffer, Target, Trace,
     learn::{self, Landing, Learned, ObservedEdit},
+    table::Sheet,
     text::Slot,
     text::same_label,
 };
@@ -92,6 +93,12 @@ pub trait Desk {
     fn table(&mut self, app: &str, table: &str) -> Result<Vec<Vec<String>>, Self::Error>;
     fn fields(&mut self, app: &str) -> Result<Vec<Slot>, Self::Error>;
     fn folder(&mut self, app: &str, folder: &str) -> Result<Vec<String>, Self::Error>;
+}
+
+pub(crate) struct Snapshot {
+    pub(crate) routine: Routine,
+    pub(crate) revision: u64,
+    pub(crate) grid: Option<Vec<Vec<String>>>,
 }
 
 impl SlotTemplate {
@@ -239,7 +246,7 @@ impl RoutineTemplate {
             .any(|slot| matches!(slot, SlotTemplate::Text { .. }))
     }
 
-    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Routine, u64)> {
+    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<Snapshot> {
         let History {
             app,
             table,
@@ -318,7 +325,11 @@ impl RoutineTemplate {
                 "facts": map(row, &facts), "values": map(row, &values), "slots": slots,
             },
         });
-        Some((serde_json::from_value(routine).ok()?, revision(row)))
+        Some(Snapshot {
+            routine: serde_json::from_value(routine).ok()?,
+            revision: revision(row),
+            grid: Some(grid),
+        })
     }
 }
 
@@ -350,15 +361,11 @@ impl Source {
         }
     }
 
-    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Routine, u64)> {
+    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<Snapshot> {
         match self {
             Self::Workflow(template) => template.build(item, session, desk),
             Self::Learned(learned) => learned.build(item, session, desk),
         }
-    }
-
-    fn fresh<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<Routine> {
-        Some(self.build(item, session, desk)?.0)
     }
 }
 
@@ -400,8 +407,18 @@ struct Context {
 }
 
 impl Context {
+    fn retirement(&self, generation: u64, now_ms: u64) -> Option<OfferExit> {
+        if self.generation != generation {
+            Some(OfferExit::Superseded)
+        } else if now_ms > self.deadline_ms {
+            Some(OfferExit::TimedOut)
+        } else {
+            None
+        }
+    }
+
     fn valid(&self, generation: u64, now_ms: u64) -> bool {
-        self.generation == generation && now_ms <= self.deadline_ms
+        self.retirement(generation, now_ms).is_none()
     }
 }
 
@@ -432,12 +449,21 @@ struct Warm {
 
 pub struct Staged {
     key: Key,
+    grid: Option<Vec<Vec<String>>>,
     offered: Offered,
 }
 
 impl Staged {
     pub fn changes(&self) -> &[Change] {
         self.offered.changes()
+    }
+
+    pub fn placement_grid(&self, sheet: &mut impl Sheet) -> Option<Vec<Vec<String>>> {
+        let Target::Cells { table, .. } = &self.changes().first()?.target else {
+            return None;
+        };
+        let grid = sheet.grid(table).ok()?;
+        (self.grid.as_ref() == Some(&grid)).then_some(grid)
     }
 }
 
@@ -662,7 +688,9 @@ impl Coordinator {
             pending.tried = true;
         }
         let Identity { item, session, .. } = &pending.identity;
-        let (routine, revision) = source.build(item, session, desk)?;
+        let Snapshot {
+            routine, revision, ..
+        } = source.build(item, session, desk)?;
         let key = Key {
             item: item.clone(),
             session: session.clone(),
@@ -753,7 +781,7 @@ impl Coordinator {
             return None;
         }
         let Identity { item, session, .. } = &context.identity;
-        let current = context.source.fresh(item, session, desk);
+        let current = context.source.build(item, session, desk);
         let lost_focus = current.is_some() && !desk.frontmost(anchor);
         let now_ms = sync(self);
         if !context.valid(self.generation, now_ms) {
@@ -768,9 +796,13 @@ impl Coordinator {
             });
             return None;
         }
-        let offer = trace.confirm(prepared, current)?;
+        let (routine, grid) = current
+            .map(|s| (Some(s.routine), s.grid))
+            .unwrap_or_default();
+        let offer = trace.confirm(prepared, routine)?;
         Some(Staged {
             key,
+            grid,
             offered: Offered {
                 context,
                 offer,
@@ -796,7 +828,7 @@ impl Coordinator {
         desk: &mut impl Desk,
         sync: impl FnOnce(&mut Self) -> u64,
     ) -> Option<Offered> {
-        let Staged { key, offered } = staged;
+        let Staged { key, offered, .. } = staged;
         if !self.current(&offered.context, desk, sync) {
             return None;
         }
@@ -809,6 +841,15 @@ impl Coordinator {
             self.links.pop_front();
         }
         Some(offered)
+    }
+
+    pub fn retirement(
+        &mut self,
+        offered: &Offered,
+        sync: impl FnOnce(&mut Self) -> u64,
+    ) -> Option<OfferExit> {
+        let now_ms = sync(self);
+        offered.context.retirement(self.generation, now_ms)
     }
 
     pub fn accept<'s, D: Desk, E: 's>(
@@ -828,16 +869,23 @@ impl Coordinator {
             return (Err(Declined::Changed), trace);
         }
         let Identity { item, session, .. } = &context.identity;
-        let current = context.source.fresh(item, session, desk);
-        if !self.current(&context, desk, sync) {
+        let current = context.source.build(item, session, desk);
+        if !self.current(&context, desk, &mut sync) {
             offer.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
         }
-        let Some(current) = current else {
+        let Some(Snapshot {
+            routine: current, ..
+        }) = current
+        else {
             offer.end(OfferExit::RefreshError);
             return (Err(Declined::Unread), trace);
         };
-        let result = offer.accept(&current, adapter).ok_or(Declined::Changed);
+        let result = offer
+            .accept_if(&current, adapter, &mut || {
+                self.current(&context, desk, &mut sync)
+            })
+            .ok_or(Declined::Changed);
         (result, trace)
     }
 }

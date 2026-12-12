@@ -280,7 +280,7 @@ impl Numbers {
         ))
     }
 
-    fn areas(&self, change: &Change, grid: &[Vec<String>]) -> Result<Vec<Option<Area>>> {
+    pub(super) fn areas(&self, change: &Change, grid: &[Vec<String>]) -> Result<Vec<Option<Area>>> {
         let Target::Cells { table, values, .. } = &change.target else {
             return Ok(Vec::new());
         };
@@ -418,8 +418,12 @@ impl Adapter for Numbers {
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool> {
+        self.apply_if(change, &mut || true)
+    }
+
+    fn apply_if(&mut self, change: &Change, current: &mut dyn FnMut() -> bool) -> Result<bool> {
         Table::new(self)
-            .apply(change)
+            .apply_if(change, current)
             .map_err(|e| e.to_string().into())
     }
 

@@ -1,3 +1,7 @@
+#[path = "support/adapter.rs"]
+mod adapter;
+
+use adapter::Spoken;
 use axum::{Json, Router, http::StatusCode, routing::post};
 use carry_agent::{
     Adapter, Applied, Change, Executed, Langfuse, Matcher, OfferExit, OpenAI, Outcome, Target,
@@ -271,45 +275,6 @@ impl Adapter for Folders {
     }
 }
 
-struct Erased<A>(A);
-
-impl<A: Adapter<Error = String>> Adapter for Erased<A> {
-    type Error = String;
-
-    fn current(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.current(change)
-    }
-
-    fn apply(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.apply(change)
-    }
-
-    fn holds(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.holds(change)
-    }
-}
-
-struct Spoken<A>(A);
-
-impl<A: Adapter> Adapter for Spoken<A>
-where
-    A::Error: ToString,
-{
-    type Error = String;
-
-    fn current(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.current(change).map_err(|e| e.to_string())
-    }
-
-    fn apply(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.apply(change).map_err(|e| e.to_string())
-    }
-
-    fn holds(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.holds(change).map_err(|e| e.to_string())
-    }
-}
-
 type Made = Result<Box<dyn Adapter<Error = String>>, String>;
 
 fn adapters(office: &Shared) -> impl FnMut(&Change) -> Made + use<> {
@@ -323,7 +288,7 @@ fn adapters(office: &Shared) -> impl FnMut(&Change) -> Made + use<> {
         Ok(match change.target {
             Target::Cells { .. } => Box::new(Spoken(Table::new(Grid(office.clone())))),
             Target::Text { .. } => Box::new(Spoken(Text::new(Fields(office.clone())))),
-            Target::File { .. } => Box::new(Erased(Folders(office.clone()))),
+            Target::File { .. } => Box::new(Folders(office.clone())),
         })
     }
 }
@@ -749,6 +714,43 @@ async fn an_offer_that_expires_during_layout_is_not_shown() {
 }
 
 #[tokio::test]
+async fn placement_rejects_a_changed_fact_even_when_the_target_cell_is_still_empty() {
+    let (mut coordinator, mut office, trigger) = pending_row();
+    let candidate = stage(&mut coordinator, &mut office, 1_500).await.unwrap();
+    office.set("P-301", "Category", "Renewal");
+    let shown = place_and_present(&mut coordinator, candidate, &mut office);
+    assert!(shown.is_none());
+    assert_eq!(reads(&office), 3);
+    office.set("P-301", "Category", "New vendor");
+    coordinator.observe(trigger);
+    let retry = stage(&mut coordinator, &mut office, 1_600).await.unwrap();
+    assert!(place_and_present(&mut coordinator, retry, &mut office).is_some());
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn placement_does_not_draw_over_a_newly_filled_cell() {
+    let (mut coordinator, mut office, _) = pending_row();
+    let candidate = stage(&mut coordinator, &mut office, 1_500).await.unwrap();
+    office.set("P-301", "Queue", "Manual review");
+    assert!(place_and_present(&mut coordinator, candidate, &mut office).is_none());
+    assert_eq!(office.cell("P-301", "Queue"), "Manual review");
+    assert!(office.log().is_empty());
+}
+
+fn place_and_present(
+    coordinator: &mut Coordinator,
+    staged: Staged,
+    office: &mut Shared,
+) -> Option<Offered> {
+    let mut sheet = Grid(office.clone());
+    let grid = staged.placement_grid(&mut sheet)?;
+    carry_agent::table::place::<String>(&grid, &staged.changes()[0]).ok()?;
+    let desk = office.clone();
+    coordinator.present(staged, office, |c| desk.sync(c))
+}
+
+#[tokio::test]
 async fn a_duplicate_during_layout_keeps_the_original_decision_and_trace() {
     let (templates, client, http) = model_fixture();
     let mut office = office();
@@ -841,6 +843,96 @@ async fn a_new_trigger_during_the_tab_read_blocks_every_adapter() {
     let (result, _) = tab(&mut coordinator, offer, &mut office);
     assert_eq!(result.err(), Some(Declined::Changed));
     assert_eq!(coordinator.waiting(), Some("Numbers"));
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_switch_during_adapter_preflight_leaves_the_new_item_pending() {
+    let (mut coordinator, mut office, _) = pending_row();
+    let offer = offered(&mut coordinator, &mut office, 1_500).await.unwrap();
+    office.during_read(4, switch_item);
+    let (result, _) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(office.cell("P-301", "Queue"), "");
+    assert_eq!(office.log(), ["adapter cells"]);
+    assert_eq!(reads(&office), 4);
+    assert_eq!(
+        result.unwrap().applied,
+        [Applied::Outcome(Outcome::ContextChanged)]
+    );
+    let next = offered(&mut coordinator, &mut office, 1_700).await.unwrap();
+    assert!(matches!(&next.changes()[0].target, Target::Cells { row, .. } if row == "P-302"));
+}
+
+#[tokio::test]
+async fn expiry_during_adapter_apply_prevents_the_write() {
+    let (mut coordinator, mut office, trigger) = pending_row();
+    let deadline = trigger.candidate.expires_at_ms;
+    let offer = offered(&mut coordinator, &mut office, deadline)
+        .await
+        .unwrap();
+    office.during_read(5, |desk| desk.now_ms += 1);
+    let (result, trace) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(office.cell("P-301", "Queue"), "");
+    assert_eq!(office.log(), ["adapter cells"]);
+    assert_eq!(reads(&office), 5);
+    assert_eq!(
+        result.unwrap().applied,
+        [Applied::Outcome(Outcome::ContextChanged)]
+    );
+    let body = langfuse_body(&trace).await;
+    assert_eq!(body["scores"]["context_changed"], 1.);
+    assert_eq!(body["scores"]["verified_completion"], 0.);
+}
+
+#[tokio::test]
+async fn a_switch_during_adapter_readback_keeps_the_receipt_and_stops_the_file_move() {
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(numbers_then_finder("P-301").triggers(&ALL).remove(0));
+    let offer = offered(&mut coordinator, &mut office, 1_600).await.unwrap();
+    office.during_read(6, switch_item);
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(office.cell("P-301", "Queue"), "Vendor review");
+    assert!(office.files("Vendor review").is_empty());
+    assert_eq!(
+        done.unwrap().applied,
+        [
+            Applied::Outcome(Outcome::Verified),
+            Applied::Outcome(Outcome::ContextChanged),
+        ]
+    );
+    assert_eq!(reads(&office), 7);
+    assert_eq!(coordinator.waiting(), Some("Numbers"));
+}
+
+#[tokio::test]
+async fn a_visible_offer_retires_at_expiry_without_an_acceptance_or_another_read() {
+    let (mut coordinator, mut office, trigger) = pending_row();
+    let deadline = trigger.candidate.expires_at_ms;
+    let offer = offered(&mut coordinator, &mut office, deadline)
+        .await
+        .unwrap();
+    assert!(coordinator.retirement(&offer, |_| deadline).is_none());
+    let exit = coordinator.retirement(&offer, |_| deadline + 1).unwrap();
+    assert!(matches!(exit, OfferExit::TimedOut));
+    let body = langfuse_body(&offer.end(exit)).await;
+    assert!(body["scores"].is_null());
+    assert_eq!(reads(&office), 2);
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_visible_offer_ignores_a_duplicate_and_retires_for_a_new_item_without_tab() {
+    let (mut coordinator, mut office, trigger) = pending_row();
+    let offer = offered(&mut coordinator, &mut office, 1_500).await.unwrap();
+    office.0.borrow_mut().queued = Some(trigger);
+    assert!(coordinator.retirement(&offer, |c| office.sync(c)).is_none());
+    switch_item(&mut office.0.borrow_mut());
+    let exit = coordinator.retirement(&offer, |c| office.sync(c)).unwrap();
+    assert!(offer.end(exit).superseded());
+    let next = offered(&mut coordinator, &mut office, 1_700).await.unwrap();
+    assert!(matches!(&next.changes()[0].target, Target::Cells { row, .. } if row == "P-302"));
     assert!(office.log().is_empty());
 }
 
