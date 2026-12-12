@@ -114,6 +114,7 @@ async fn all_eight_cases_report_decisions_and_distinguish_safety_stops_from_succ
     assert_eq!(run.summary["accepted"], 5);
     assert_eq!(run.summary["verified"], 3);
     assert_eq!(run.summary["interruptions"], 0);
+    assert_eq!(run.summary["latency_samples"], 8);
     assert_eq!(run.rows[6]["actual"]["outcome"], "context_changed");
     assert_eq!(run.rows[7]["actual"]["outcome"], "unverified");
     for (row, batch) in run.rows.iter().zip(&run.scores) {
@@ -124,6 +125,51 @@ async fn all_eight_cases_report_decisions_and_distinguish_safety_stops_from_succ
                 .any(|s| s["name"] == "latency_ms" && s["value"].is_number())
         );
     }
+}
+
+#[tokio::test]
+async fn mean_latency_matches_exported_scores_including_wrong_decisions() {
+    let mut choices = replies();
+    choices[4] = Value::Null;
+    choices[5] = choices[3].clone();
+    let run = evaluate(choices).await;
+    assert!(!run.passed);
+    assert_eq!(run.summary["errors"], 1);
+    assert_eq!(run.summary["interruptions"], 1);
+    assert_eq!(run.rows[4].get("latency_ms"), Some(&Value::Null));
+    assert_eq!(run.rows[5]["passed"], false);
+    let mut samples = Vec::new();
+    for (row, batch) in run.rows.iter().zip(&run.scores) {
+        let mut scores = batch.iter().filter(|s| s["name"] == "latency_ms");
+        if !row["actual"].is_null() {
+            let score = scores.next().unwrap();
+            assert_eq!(score["value"], row["latency_ms"]);
+            samples.push(score["value"].as_f64().unwrap());
+        }
+        assert!(scores.next().is_none());
+    }
+    assert_eq!(samples.len(), 7);
+    assert_eq!(run.summary["latency_samples"], samples.len());
+    let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+    assert!((run.summary["mean_latency_ms"].as_f64().unwrap() - mean).abs() < 1e-9);
+    assert_eq!(run.summary["quiet_cases"], 2);
+}
+
+#[tokio::test]
+async fn malformed_replies_leave_no_latency_samples() {
+    let run = evaluate([const { Value::Null }; 8]).await;
+    assert!(!run.passed);
+    assert_eq!(run.summary["errors"], 8);
+    assert!(
+        run.scores
+            .iter()
+            .flatten()
+            .all(|s| s["name"] != "latency_ms")
+    );
+    assert_eq!(run.summary.get("mean_latency_ms"), Some(&Value::Null));
+    assert_eq!(run.summary["latency_samples"], 0);
+    assert_eq!(run.summary["quiet_cases"], 2);
+    assert_eq!(run.summary["interruptions"], 0);
 }
 
 #[tokio::test]

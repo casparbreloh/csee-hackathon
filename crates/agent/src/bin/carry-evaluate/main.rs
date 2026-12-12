@@ -76,12 +76,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let langfuse = Langfuse::from_env()?;
     let cases = cases();
     let total = cases.len();
+    let quiet_cases = cases
+        .iter()
+        .filter(|case| case.action == Action::Wait)
+        .count();
     let mut results = Vec::new();
     let mut export_errors = 0;
-    let mut latency_ms = 0.;
+    let mut latencies = Vec::new();
     for mut case in cases {
         let (decision, mut trace) = Trace::decide(&client, &model, &case.input).await;
-        latency_ms += trace.latency_ms();
+        let latency_ms = trace.latency_ms();
+        latencies.extend(latency_ms);
         let assessment = match decision {
             Ok(_) if !trace.model_called() => Err("fixture skipped the model"),
             Ok(d) => assess(&mut case, d, &mut trace),
@@ -104,7 +109,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             json!({
                 "case": case.name, "expected_action": case.action, "expected_outcome": case.outcome,
                 "actual": assessment.as_ref().ok(), "model_called": trace.model_called(),
-                "trace_id": trace.id(), "latency_ms": trace.latency_ms(), "passed": success,
+                "trace_id": trace.id(), "latency_ms": latency_ms, "passed": success,
                 "exported": exported.as_ref().map(Result::is_ok)
             })
         );
@@ -118,16 +123,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let passed = results.iter().filter(|r| r.passed()).count();
+    let mean_latency_ms =
+        (!latencies.is_empty()).then(|| latencies.iter().sum::<f64>() / latencies.len() as f64);
     println!(
         "{}",
         json!({
             "model": model, "passed": passed, "total": total, "errors": total - results.len(),
             "decision_correct": results.iter().filter(|r| r.decision_correct).count(),
-            "quiet_cases": results.iter().filter(|r| r.unwanted_interruption.is_some()).count(),
+            "quiet_cases": quiet_cases,
             "interruptions": results.iter().filter(|r| r.unwanted_interruption == Some(true)).count(),
             "accepted": results.iter().filter(|r| r.outcome.is_some()).count(),
             "verified": results.iter().filter(|r| r.outcome == Some(Outcome::Verified)).count(),
-            "mean_latency_ms": latency_ms / total as f64, "export_errors": export_errors
+            "latency_samples": latencies.len(), "mean_latency_ms": mean_latency_ms,
+            "export_errors": export_errors
         })
     );
     if passed != total || export_errors != 0 {
