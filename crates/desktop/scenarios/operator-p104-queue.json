@@ -1,0 +1,15 @@
+{
+  "goal": "In the open Numbers sheet \"Purchase requests\", set the Queue of request P-104 to Vendor review.",
+  "changes": [
+    {
+      "app": "Numbers",
+      "summary": "Set P-104's queue to Vendor review",
+      "target": {
+        "kind": "cells",
+        "table": "Purchase requests",
+        "row": "P-104",
+        "values": [{"column": "Queue", "value": "Vendor review", "before": ""}]
+      }
+    }
+  ]
+}

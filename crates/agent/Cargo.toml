@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.23"
 carry-model = { path = "../model" }
 carry-observation = { path = "../observation" }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }

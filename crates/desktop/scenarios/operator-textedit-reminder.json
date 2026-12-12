@@ -1,0 +1,13 @@
+{
+  "goal": "In the open TextEdit document \"Reminder draft\", write this reminder: Reminder: INV-2041 from Harbor Supplies is due Friday.",
+  "changes": [
+    {
+      "app": "TextEdit",
+      "summary": "Draft the INV-2041 reminder",
+      "target": {
+        "kind": "text",
+        "fields": [{"label": "Document", "value": "Reminder: INV-2041 from Harbor Supplies is due Friday.", "before": ""}]
+      }
+    }
+  ]
+}

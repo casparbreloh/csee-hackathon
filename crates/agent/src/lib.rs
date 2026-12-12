@@ -3,6 +3,7 @@ mod decision;
 mod execute;
 mod langfuse;
 mod matching;
+pub mod operator;
 mod plan;
 mod receipt;
 mod routine_case;
