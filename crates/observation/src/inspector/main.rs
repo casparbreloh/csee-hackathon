@@ -99,7 +99,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let filename = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
-        let recording = Recording::read(BufReader::new(fs::File::open(path)?))?;
+        let recording = tokio::task::spawn_blocking(move || {
+            Recording::read(BufReader::new(fs::File::open(path)?))
+        })
+        .await??;
         let listener = Inspector::listen(port).await?;
         let address = listener.local_addr()?;
         let router = TraceFeed::Saved {
