@@ -524,7 +524,11 @@ pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
         Proposal::Wait {} => println!("Carry stays quiet"),
         Proposal::Ask(question) => show(anchor, &Card::ask(question), 6., mtm),
         Proposal::Offer(plan) => {
-            show(anchor, &Card::preview(plan), 6., mtm);
+            let mut card = Card::preview(plan);
+            if let Some(other) = &plan.alternative {
+                card.lines.push(format!("Or {}", other.title()));
+            }
+            show(anchor, &card, 6., mtm);
             if let Some((target, chip)) = ghost_cell(plan, "Preview") {
                 let cell = Area {
                     x: anchor.x - 119.,

@@ -154,11 +154,7 @@ fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
         "D6 via {method}: x {:.0}, y {:.0}, {:.0} × {:.0}",
         cell.x, cell.y, cell.width, cell.height
     );
-    let chip = [
-        "Tab accept · Esc dismiss".to_owned(),
-        "+ also moves P-104.txt to Vendor review in Finder".to_owned(),
-        "like 2 past runs".to_owned(),
-    ];
+    let chip = ["Preview · D6".to_owned()];
     suggestion::linger(suggestion::ghost(&cell, "Vendor review", &chip, mtm), 10.);
     Ok(())
 }
