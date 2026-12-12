@@ -152,7 +152,7 @@ pub(super) async fn run(proposal: Proposal, mtm: MainThreadMarker) -> Result<()>
         height: first.height.min(80.),
         ..first.clone()
     };
-    panels.push(ui::note(&top, &chip(&plan, shown), mtm));
+    panels.push(ui::note(&first, &chip(&plan, shown), mtm));
     let mut trace = Trace::scenario();
     let pick = ui::hold(&app, panels, false)?;
     if pick != Some(Pick::Primary) {
