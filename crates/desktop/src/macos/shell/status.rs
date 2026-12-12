@@ -1,5 +1,11 @@
-use super::target::{Action, Target};
-use carry_desktop::shell::{Shell, Status, ago};
+use super::{
+    super::ui,
+    target::{Action, Target},
+};
+use carry_desktop::{
+    marker::Colour,
+    shell::{Shell, Status, ago},
+};
 use objc2::{
     MainThreadMarker, MainThreadOnly,
     rc::Retained,
@@ -7,9 +13,10 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSImage, NSMenu, NSMenuItem, NSScreen, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSImage, NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSScreen, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength,
 };
-use objc2_foundation::{NSPoint, NSRect, NSString};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSString};
 use std::time::Instant;
 
 #[derive(Clone, PartialEq)]
@@ -17,7 +24,19 @@ struct View {
     status: Status,
     headline: String,
     paused: bool,
-    recent: Vec<(String, String)>,
+    recent: Vec<(String, String, Vec<String>)>,
+    colour: Colour,
+}
+
+fn dot(colour: Colour) -> Option<Retained<NSImage>> {
+    let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str("circle.fill"),
+        Some(&NSString::from_str(colour.name())),
+    )?;
+    let palette = NSImageSymbolConfiguration::configurationWithPaletteColors(
+        &NSArray::from_retained_slice(&[ui::colour(colour.hex())]),
+    );
+    symbol.imageWithSymbolConfiguration(&palette)
 }
 
 pub(super) struct Bar {
@@ -88,9 +107,11 @@ impl Bar {
                     (
                         format!("{} · {}", entry.title, ago(entry.at, now)),
                         entry.summary.clone(),
+                        entry.lines.clone(),
                     )
                 })
                 .collect(),
+            colour: ui::cursor_colour(),
         };
         if self.shown.as_ref() == Some(&view) {
             return None;
@@ -134,6 +155,16 @@ impl Bar {
         action: Option<Action>,
         mtm: MainThreadMarker,
     ) -> Retained<NSMenuItem> {
+        self.add_to(&self.menu, title, action, mtm)
+    }
+
+    fn add_to(
+        &self,
+        menu: &NSMenu,
+        title: &str,
+        action: Option<Action>,
+        mtm: MainThreadMarker,
+    ) -> Retained<NSMenuItem> {
         let item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -149,8 +180,15 @@ impl Bar {
             }
             None => item.setEnabled(false),
         }
-        self.menu.addItem(&item);
+        menu.addItem(&item);
         item
+    }
+
+    fn submenu(&self, item: &NSMenuItem, title: &str, mtm: MainThreadMarker) -> Retained<NSMenu> {
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+        menu.setAutoenablesItems(false);
+        item.setSubmenu(Some(&menu));
+        menu
     }
 
     fn separator(&self, mtm: MainThreadMarker) {
@@ -172,9 +210,15 @@ impl Bar {
         if view.recent.is_empty() {
             self.add("No receipts yet", None, mtm);
         }
-        for (index, (title, summary)) in view.recent.iter().enumerate() {
-            let item = self.add(title, Some(Action::Recent(index)), mtm);
+        for (title, summary, lines) in &view.recent {
+            let item = self.add(title, None, mtm);
+            item.setEnabled(true);
             item.setIndentationLevel(1);
+            let details = self.submenu(&item, title, mtm);
+            self.add_to(&details, summary, None, mtm);
+            for line in lines {
+                self.add_to(&details, line, None, mtm);
+            }
             if item.respondsToSelector(sel!(setSubtitle:)) {
                 item.setSubtitle(Some(&NSString::from_str(summary)));
             } else {
@@ -182,6 +226,16 @@ impl Bar {
             }
         }
         self.separator(mtm);
+        let colours = self.add("Cursor colour", None, mtm);
+        colours.setEnabled(true);
+        let presets = self.submenu(&colours, "Cursor colour", mtm);
+        for (index, colour) in Colour::ALL.into_iter().enumerate() {
+            let item = self.add_to(&presets, colour.name(), Some(Action::Colour(index)), mtm);
+            item.setImage(dot(colour).as_deref());
+            if colour == view.colour {
+                item.setState(1);
+            }
+        }
         self.add("Permissions…", Some(Action::Permissions), mtm);
         self.separator(mtm);
         let quit = self.add("Quit Carry", Some(Action::Quit), mtm);

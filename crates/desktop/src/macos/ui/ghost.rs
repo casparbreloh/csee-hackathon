@@ -1,10 +1,15 @@
-use super::draw::{label, rgb};
-use carry_agent::Cell;
-use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
-use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSFloatingWindowLevel, NSPanel, NSScreen, NSWindowStyleMask,
-};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use super::draw::{frame, hex, overlay, text_field, width};
+use carry_agent::{Cell, Field};
+use carry_desktop::marker::{INSET, Rect, SINGLE_LINE};
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::{NSColor, NSFont, NSPanel, NSTextField};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+const GHOST: u32 = 0x9aa0b2;
+const ACCEPTED: u32 = 0x151823;
+const GUESS: u32 = 0xe08a00;
+const FILE_FONT: f64 = 13.;
+const BODY_FONT: f64 = 13.;
 
 #[derive(Clone)]
 pub(crate) struct Area {
@@ -14,138 +19,143 @@ pub(crate) struct Area {
     pub(crate) height: f64,
 }
 
-pub(crate) fn overlay(area: &Area, mtm: MainThreadMarker) -> Retained<NSPanel> {
-    let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
-    let origin = NSPoint::new(area.x, screen - area.y - area.height);
-    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-        NSPanel::alloc(mtm),
-        NSRect::new(origin, NSSize::new(area.width, area.height)),
-        NSWindowStyleMask::NonactivatingPanel,
-        NSBackingStoreType::Buffered,
-        false,
-    );
-    panel.setLevel(NSFloatingWindowLevel);
-    panel.setHidesOnDeactivate(false);
-    panel.setIgnoresMouseEvents(true);
-    panel.setOpaque(false);
-    panel.setBackgroundColor(Some(&NSColor::clearColor()));
-    panel.contentView().unwrap().setWantsLayer(true);
-    panel
+impl Area {
+    pub(crate) fn rect(&self) -> Rect {
+        Rect {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
 }
 
-pub(crate) fn ghost(
-    cell: &Area,
-    value: &str,
-    chip: &[String],
+pub(crate) struct Ghost {
+    pub(crate) panel: Retained<NSPanel>,
+    pub(crate) end: f64,
+    ink: Retained<NSTextField>,
+}
+
+impl Ghost {
+    pub(crate) fn accept(&self) {
+        self.ink.setTextColor(Some(&hex(ACCEPTED)));
+    }
+}
+
+fn line(
+    text: &str,
+    font: &NSFont,
+    color: &NSColor,
     mtm: MainThreadMarker,
-) -> Vec<Retained<NSPanel>> {
-    vec![shade(cell, value, false, mtm), note(cell, chip, mtm)]
+) -> Retained<NSTextField> {
+    let label = text_field(text, font, mtm);
+    label.setTextColor(Some(color));
+    label
 }
 
-pub(crate) fn ghost_cells(
-    cells: &[(Area, &Cell)],
-    mtm: MainThreadMarker,
-) -> Vec<Retained<NSPanel>> {
-    cells
-        .iter()
-        .map(|(area, cell)| shade(area, &cell.value, cell.guessed, mtm))
-        .collect()
+fn centred(label: &NSTextField, x: f64, width: f64, height: f64, size: f64) {
+    let line = (size * 1.3).min(height);
+    label.setFrame(NSRect::new(
+        NSPoint::new(x, (height - line) / 2.),
+        NSSize::new(width.max(0.), line),
+    ));
 }
 
-fn shade(cell: &Area, value: &str, guessed: bool, mtm: MainThreadMarker) -> Retained<NSPanel> {
-    let indigo = rgb(79. / 255., 70. / 255., 229. / 255.);
-    let tint = NSColor::colorWithSRGBRed_green_blue_alpha(238. / 255., 240. / 255., 1., 1.);
-    let ghost = overlay(cell, mtm);
-    let view = ghost.contentView().unwrap();
-    let layer: Retained<objc2_quartz_core::CALayer> = view.layer().unwrap();
-    layer.setBackgroundColor(Some(&tint.CGColor()));
-    layer.setBorderWidth(2.);
-    layer.setBorderColor(Some(&indigo.CGColor()));
-    let size = (cell.height * 0.34).clamp(11., 24.);
-    let mark = if guessed { size * 1.2 } else { 0. };
-    let ink = if guessed {
-        rgb(0.42, 0.44, 0.52)
-    } else {
-        indigo.clone()
-    };
-    label(
-        &view,
-        value,
-        NSRect::new(
-            NSPoint::new(8., (cell.height - size * 1.3) / 2.),
-            NSSize::new((cell.width - 12. - mark).max(0.), size * 1.3),
+pub(crate) fn cell(area: &Area, cell: &Cell, mtm: MainThreadMarker) -> Ghost {
+    let size = (area.height * 0.34).clamp(11., 24.);
+    let font = NSFont::systemFontOfSize(size);
+    let filled = cell
+        .before
+        .as_deref()
+        .is_some_and(|before| !before.trim().is_empty());
+    let panel = overlay(
+        frame(
+            area.x + 1.,
+            area.y + 1.,
+            (area.width - 2.).max(1.),
+            (area.height - 2.).max(1.),
+            mtm,
         ),
-        size,
-        &ink,
         mtm,
     );
-    if guessed {
-        label(
-            &view,
+    let view = panel.contentView().unwrap();
+    if filled {
+        let paper = NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 0.96);
+        view.layer()
+            .unwrap()
+            .setBackgroundColor(Some(&paper.CGColor()));
+    }
+    let height = (area.height - 2.).max(1.);
+    let mark = if cell.guessed { size * 0.8 } else { 0. };
+    let room = (area.width - 2. * INSET - mark).max(0.);
+    let shown = width(&cell.value, &font, mtm).min(room);
+    let ink = line(&cell.value, &font, &hex(GHOST), mtm);
+    centred(&ink, INSET - 1., shown + 4., height, size);
+    view.addSubview(&ink);
+    if cell.guessed {
+        let guess = line(
             "?",
-            NSRect::new(
-                NSPoint::new(cell.width - 4. - mark, (cell.height - size * 1.3) / 2.),
-                NSSize::new(mark, size * 1.3),
-            ),
-            size,
-            &rgb(0.85, 0.47, 0.02),
+            &NSFont::boldSystemFontOfSize(size * 0.8),
+            &hex(GUESS),
             mtm,
         );
+        centred(&guess, INSET + shown + 1., mark + 2., height, size);
+        view.addSubview(&guess);
     }
-    ghost.orderFrontRegardless();
-    ghost
+    panel.orderFrontRegardless();
+    Ghost {
+        panel,
+        end: area.x + INSET + shown + mark,
+        ink,
+    }
 }
 
-pub(crate) fn chip_width(chip: &[String]) -> f64 {
-    chip.iter()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0) as f64
-        * 6.6
-        + 24.
-}
-
-pub(crate) fn note(above: &Area, chip: &[String], mtm: MainThreadMarker) -> Retained<NSPanel> {
-    let width = chip_width(chip);
-    let height = 12. + 17. * chip.len() as f64;
-    let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
-    let below = above.y + above.height + 6.;
-    let area = Area {
-        x: above.x,
-        y: if below + height > screen {
-            (above.y - height - 6.).max(0.)
-        } else {
-            below
-        },
-        width: width.max(above.width.min(420.)),
-        height,
+pub(crate) fn text(area: &Area, field: &Field, mtm: MainThreadMarker) -> Ghost {
+    let panel = overlay(frame(area.x, area.y, area.width, area.height, mtm), mtm);
+    let view = panel.contentView().unwrap();
+    let room = (area.width - 2. * INSET).max(0.);
+    let (ink, end) = if area.height < SINGLE_LINE {
+        let size = (area.height * 0.55).clamp(11., 16.);
+        let font = NSFont::systemFontOfSize(size);
+        let shown = width(&field.value, &font, mtm).min(room);
+        let ink = line(&field.value, &font, &hex(GHOST), mtm);
+        centred(&ink, INSET - 2., shown + 4., area.height, size);
+        (ink, area.x + INSET + shown)
+    } else {
+        let ink = NSTextField::wrappingLabelWithString(&NSString::from_str(&field.value), mtm);
+        ink.setFont(Some(&NSFont::systemFontOfSize(BODY_FONT)));
+        ink.setTextColor(Some(&hex(GHOST)));
+        ink.setFrame(NSRect::new(
+            NSPoint::new(INSET - 2., INSET / 2.),
+            NSSize::new(room, (area.height - INSET).max(0.)),
+        ));
+        (ink, area.x + INSET)
     };
-    let note = overlay(&area, mtm);
-    note.setHasShadow(true);
-    let view = note.contentView().unwrap();
-    let layer: Retained<objc2_quartz_core::CALayer> = view.layer().unwrap();
-    layer.setCornerRadius(8.);
-    let dark = NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.1, 0.14, 0.96);
-    layer.setBackgroundColor(Some(&dark.CGColor()));
-    let muted = rgb(0.78, 0.8, 0.86);
-    for (i, line) in chip.iter().enumerate() {
-        let color = if i == 0 {
-            NSColor::whiteColor()
-        } else {
-            muted.clone()
-        };
-        label(
-            &view,
-            line,
-            NSRect::new(
-                NSPoint::new(12., height - 6. - 17. * (i + 1) as f64),
-                NSSize::new(area.width - 18., 16.),
-            ),
-            11.5,
-            &color,
-            mtm,
-        );
+    view.addSubview(&ink);
+    panel.orderFrontRegardless();
+    Ghost { panel, end, ink }
+}
+
+pub(crate) fn file(area: &Area, name: &str, to: &str, mtm: MainThreadMarker) -> Ghost {
+    let font = NSFont::systemFontOfSize(FILE_FONT);
+    let destination = format!("→ {to}");
+    let shown = width(&destination, &font, mtm);
+    let x = if area.height < SINGLE_LINE {
+        area.x + width(name, &font, mtm) + 6.
+    } else {
+        area.x + (area.width - shown) / 2.
+    };
+    let height = area.height.min(SINGLE_LINE);
+    let y = area.y + (area.height - height) / 2.;
+    let panel = overlay(frame(x, y, shown + 6., height, mtm), mtm);
+    let faint = NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 0.78);
+    let ink = line(&destination, &font, &faint, mtm);
+    centred(&ink, 0., shown + 4., height, FILE_FONT);
+    panel.contentView().unwrap().addSubview(&ink);
+    panel.orderFrontRegardless();
+    Ghost {
+        panel,
+        end: x + shown,
+        ink,
     }
-    note.orderFrontRegardless();
-    note
 }

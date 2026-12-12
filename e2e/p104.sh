@@ -58,7 +58,7 @@ if [ "$MODE" = tab ]; then
     wait_for '^Finder: ' 30
     check "Tab applied both changes" $?
     info "apply latency" "Tab → result $(since "$KEY_TIME") s"
-    nap 0.6
+    nap 0.15
     shot result
     FRONT=$(frontmost_bundle)
     [ "$FRONT" = "$NUMBERS_ID" ]

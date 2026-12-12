@@ -6,10 +6,13 @@ mod target;
 mod wake;
 
 use super::{Result, Settled, ui};
-use carry_desktop::shell::{Recent, Shell, Status, Wake, Wakes, ago};
+use carry_desktop::{
+    marker::Colour,
+    shell::{Recent, Shell, Status, Wake, Wakes},
+};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSEventMask, NSScreen};
-use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint};
+use objc2_app_kit::{NSApplication, NSEventMask};
+use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
 use std::time::{Duration, Instant};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -58,17 +61,10 @@ fn recent(settled: Settled) -> Recent {
     Recent {
         title: settled.receipt.title,
         summary: settled.offer,
-        lines: settled.receipt.items,
-        verified: settled.receipt.tone == ui::Tone::Done,
+        lines: settled.receipt.lines,
+        verified: settled.receipt.verified,
         at: Instant::now(),
     }
-}
-
-fn card(entry: &Recent, now: Instant) -> ui::Card {
-    let mut card = ui::Card::receipt(entry.title.clone(), entry.verified);
-    card.items.clone_from(&entry.lines);
-    card.lines.push(ago(entry.at, now));
-    card
 }
 
 pub(super) async fn scenarios(paths: &[String], mtm: MainThreadMarker) -> Result<()> {
@@ -126,11 +122,10 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
                         source.rearm();
                     }
                 }
-                target::Action::Recent(index) => {
-                    if let Some(entry) = shell.recent_at(index) {
-                        println!("Showing receipt: {}", entry.title);
-                        let anchor = below(&bar, mtm);
-                        ui::show(anchor, &card(entry, now), 3., mtm);
+                target::Action::Colour(index) => {
+                    if let Some(&colour) = Colour::ALL.get(index) {
+                        ui::set_cursor_colour(colour);
+                        println!("Cursor colour: {}", colour.name());
                     }
                 }
                 target::Action::Permissions => {
@@ -205,15 +200,4 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
         }
         println!("Back to watching");
     }
-}
-
-fn below(bar: &status::Bar, mtm: MainThreadMarker) -> NSPoint {
-    let width = NSScreen::screens(mtm).objectAtIndex(0).frame().size.width;
-    bar.frame(mtm)
-        .map_or(NSPoint::new(width - 240., 30.), |frame| {
-            NSPoint::new(
-                (frame.origin.x + frame.size.width / 2.).min(width - 220.),
-                frame.origin.y + frame.size.height + 6.,
-            )
-        })
 }
