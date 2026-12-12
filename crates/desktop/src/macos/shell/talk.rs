@@ -1,6 +1,7 @@
 use super::{
     super::{
         Result,
+        island::Shared,
         talk::{self, Engine},
         ui::{Offer, tick},
     },
@@ -13,12 +14,11 @@ use carry_agent::{
     request::{Focus, Request},
 };
 use carry_desktop::{
-    marker::{CURSOR, Placed},
+    island::ask,
     shell::Wake,
-    talk::{KEY_SETTING, TalkKey, Transcript, listen},
+    talk::{HOLD_MS, KEY_SETTING, Key, TalkKey, Transcript, listen},
 };
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSEvent, NSScreen};
 use objc2_foundation::{NSString, NSUserDefaults};
 use std::{
     env,
@@ -26,13 +26,13 @@ use std::{
 };
 
 const LONGEST: Duration = Duration::from_secs(15);
-const NUDGE: f64 = 14.;
 
 pub(super) struct Talking {
     speech: Engine,
     model: Option<(OpenAI, String)>,
     session: String,
-    heard: Option<(Offer, Instant)>,
+    heard: Option<Instant>,
+    front: Shared,
 }
 
 fn now_ms() -> u64 {
@@ -45,21 +45,8 @@ fn woken() {
     wake::post(Wake::Talk);
 }
 
-fn near_pointer(mtm: MainThreadMarker) -> Offer {
-    let point = NSEvent::mouseLocation();
-    let height = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
-    Offer::pointing(
-        Placed {
-            x: point.x + NUDGE,
-            y: height - point.y + NUDGE,
-            size: CURSOR,
-        },
-        mtm,
-    )
-}
-
 impl Talking {
-    pub(super) fn open() -> Result<Self> {
+    pub(super) fn open(front: Shared) -> Result<Self> {
         let stored = NSUserDefaults::standardUserDefaults()
             .stringForKey(&NSString::from_str(KEY_SETTING))
             .map(|value| value.to_string());
@@ -75,7 +62,7 @@ impl Talking {
             None
         };
         println!(
-            "Talk: hold {} to ask, hold Tab to correct · {}",
+            "Talk: tap {} for the island, hold it to ask, hold Tab to correct · {}",
             key.label(),
             speech.name()
         );
@@ -84,6 +71,7 @@ impl Talking {
             model,
             session: format!("talk-{}", std::process::id()),
             heard: None,
+            front,
         })
     }
 
@@ -132,44 +120,92 @@ impl Talking {
         }
     }
 
-    pub(super) fn ask(&mut self, coordinator: &mut Coordinator) -> Result<bool> {
-        if !talk::pressed() || !talk::talk_down() {
-            return Ok(false);
+    pub(super) fn press(&self) -> Option<Key> {
+        if !talk::pressed() {
+            return None;
         }
-        let mtm = MainThreadMarker::new().ok_or("Talk runs on the main thread")?;
-        let mut shown = near_pointer(mtm);
-        let Some(transcript) = self.hear(&mut shown, talk::talk_down, mtm) else {
-            shown.close();
-            return Ok(false);
-        };
-        let released = Instant::now();
-        let focus = wake::timed("talk · focus", talk::focus);
-        let focus = match focus {
-            Ok(Some(focus)) => focus,
-            Ok(None) => {
-                println!("Talk: nothing is selected");
-                shown.close();
-                return Ok(false);
+        let began = Instant::now();
+        while talk::talk_down() && began.elapsed() < Duration::from_millis(HOLD_MS) {
+            tick(0.01);
+        }
+        Some(if talk::talk_down() {
+            Key::Hold
+        } else {
+            Key::Tap
+        })
+    }
+
+    pub(super) fn listen(&mut self, mtm: MainThreadMarker) -> Option<String> {
+        let began = Instant::now();
+        {
+            let mut front = self.front.borrow_mut();
+            front.island.listen();
+            front.show(mtm);
+        }
+        wake::mark("talk · listening");
+        let front = self.front.clone();
+        let heard = listen(&mut self.speech, || {
+            tick(0.02);
+            front.borrow().panel.pulse();
+            talk::talk_down() && began.elapsed() < LONGEST
+        });
+        wake::mark(format_args!(
+            "talk · released after {:.0} ms",
+            began.elapsed().as_secs_f64() * 1000.
+        ));
+        let mut front = self.front.borrow_mut();
+        let text = match heard {
+            Ok(Transcript::Heard(text)) => {
+                wake::mark("talk · transcribed");
+                println!("Heard: {text}");
+                front.island.partial(&text);
+                front.show(mtm);
+                tick(0.15);
+                front.island.heard(&text);
+                Some(text)
+            }
+            Ok(Transcript::Silence) => {
+                println!("Talk: nothing heard");
+                front.island.unclear(now_ms());
+                None
             }
             Err(error) => {
                 println!("Talk: {error}");
-                shown.close();
-                return Ok(false);
+                front.island.unclear(now_ms());
+                None
             }
         };
-        println!("Talk: ask about {}", describe(&focus));
-        let asked = coordinator.request(Request {
-            transcript,
-            focus,
-            session_id: self.session.clone(),
-            at_ms: now_ms(),
-        });
-        if asked {
-            self.heard = Some((shown, released));
-        } else {
-            shown.close();
+        front.show(mtm);
+        if text.is_some() {
+            self.heard = Some(Instant::now());
         }
-        Ok(asked)
+        text
+    }
+
+    pub(super) fn request(
+        &mut self,
+        coordinator: &mut Coordinator,
+        text: &str,
+        focus: Focus,
+        mtm: MainThreadMarker,
+    ) -> bool {
+        println!("Talk: ask about {}", describe(&focus));
+        let asked = coordinator.request(ask(text, focus, &self.session, now_ms()));
+        if asked {
+            self.heard.get_or_insert_with(Instant::now);
+            wake::post(Wake::Talk);
+        } else {
+            println!("Carry stays quiet");
+            self.unclear(mtm);
+        }
+        asked
+    }
+
+    pub(super) fn unclear(&mut self, mtm: MainThreadMarker) {
+        self.heard = None;
+        let mut front = self.front.borrow_mut();
+        front.island.unclear(now_ms());
+        front.show(mtm);
     }
 
     pub(super) fn correct(
@@ -205,20 +241,17 @@ impl Talking {
     }
 
     pub(super) fn drawn(&mut self) {
-        if let Some((shown, released)) = self.heard.take() {
+        if let Some(released) = self.heard.take() {
             self.mark(released);
-            shown.close();
         }
     }
 
     pub(super) fn quiet(&mut self) {
-        if let Some((shown, _)) = self.heard.take() {
-            shown.close();
-        }
+        self.heard = None;
     }
 }
 
-fn describe(focus: &Focus) -> String {
+pub(super) fn describe(focus: &Focus) -> String {
     match focus {
         Focus::Table {
             app, rows, column, ..

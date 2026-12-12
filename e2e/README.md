@@ -72,7 +72,7 @@ Each run writes `target/e2e/<scenario>-<mode>-<timestamp>/` with `results.txt`, 
 | table offer, then Tab | Ghost cells appear for a new Orders sheet. Tab writes O-311, and the read-back matches. The shell keeps running. |
 | Recent | The menu lists `Verified in Numbers · just now`. Its submenu shows the receipt line `✓ Numbers · …`. The Cursor colour submenu is captured as a screenshot. |
 | text offer, then Esc | Without a restart, a new TextEdit document gets ghost text. Esc leaves it empty. |
-| Pause, trigger, Resume | While paused, switching apps offers nothing. Resume brings the offer back, and Tab writes the reminder. |
+| Carry active off, trigger, on | While inactive, switching apps offers nothing. Turning it on brings the offer back, and Tab writes the reminder. |
 | reset, then Esc | A fresh Orders sheet is offered again. Esc changes no rows. Only the two accepted offers wrote. |
 | Pause for 1 hour | The menu reads `Paused · resumes in 60 min`. Resume shows the dismissed offer again, and Esc dismisses it. |
 | Permissions | The window lists every permission with its state |
@@ -96,7 +96,7 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | prefix | Finder `P-106.txt`, then Numbers `P-104`: no trigger, no offer |
 | Numbers → Finder, then Tab | Numbers `P-104`, then Finder `P-104.txt` triggers in Finder. No offer while Finder is in front (`Progress: Offer waits for Numbers`). When Numbers is in front again, the offer sets the queue and moves the file. Tab verifies both, and the read-back shows `Vendor review` and the file in `Vendor review`. The same item is not offered again. |
 | Finder → Numbers, then Esc | Finder `P-105.txt`, then Numbers `P-105`: the queue offer appears in Numbers. Esc writes nothing. |
-| Pause, Resume | While paused, the same handoff for `P-106` gives no trigger and no offer. After Resume it triggers and offers again, and Esc writes nothing. Only the accepted offer wrote. |
+| Carry active off, on | While inactive, the same handoff for `P-106` gives no trigger and no offer. Turned on, it triggers and offers again, and Esc writes nothing. Only the accepted offer wrote. |
 | Shared recording | With `jq` installed, check `carry.ndjson` for one ordered match → shown → Tab attempt with two verified read-backs, two Esc attempts with no effects, no gaps, and completion after Quit. Check the same run in `inputs.ndjson` for observations, Desk reads and the exact context and output for prepared offers. |
 
 ## What `learn` proves
@@ -144,3 +144,16 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 4. Record each result as `<command>; check "<name>" $? "<detail>"`. Add `|| finish` when later steps cannot run.
 5. Read back outcomes with `numbers_cell`, `numbers_range`, and file tests. Do not rely only on Carry's log.
 6. End with `app_finish` and `finish`. Use fictional data only.
+
+## What `island` proves
+
+`e2e/island.sh` starts the live shell with `purchase.json` and drives the [Carry island](../crates/desktop/docs/island.md) with real key and mouse events: `input hold ropt 0.06` taps right ⌥, `input type` and `return` chat, and `input drag X,Y …` draws. Speech goes through `CARRY_SPEECH_TRANSCRIPT`. The data is the fictional purchase table P-100 to P-110. Island screenshots are cropped to the island's logged frame.
+
+| Step | Proves |
+| --- | --- |
+| placement | The compact island reads `Carry · watching`, centred top under the menu bar (no notch in the VM) |
+| (a) Carry active | Off: `Carry · paused`, and a Finder → Numbers handoff gives no trigger and no offer. A tap still opens the chat without taking the front app. On: the handoff offers again, on the marker only. Esc writes nothing. |
+| (b) chat | P-104 to P-106's Queue selected, "set these to Vendor review": the island answers `Set 3 rows to Vendor review`, three ghosts appear, Numbers stays in front and nothing is written. Tab verifies all three, the island shows done and collapses, and the read-back matches. |
+| (c) question | Supplier to Queue selected for two rows, "set these to Hold": the island asks `Which column gets Hold?`. Key 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |
+| (d) draw | Draw mode maps the table. A dragged ring around P-108 to P-110's Queue marks three cells. "set these to Vendor review" turns the marks into the focus and shows three ghosts. Esc writes nothing. |
+| (e) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows `Didn't catch that`. Esc in the chat sends nothing. Only the accepted chat wrote. |

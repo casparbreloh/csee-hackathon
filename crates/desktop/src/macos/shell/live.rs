@@ -1,26 +1,31 @@
 use super::{
     super::{
         Result, Settled,
+        draw::Surface,
+        island::Shared,
         numbers::Numbers,
-        offer::{adapter, bundle, locate, shown as ghosts, staged},
+        offer::{Kind, adapter, bundle, retained, shown as ghosts, staged},
         text::Accessibility,
         ui::{self, Area, Offer, Pick},
     },
     Watch,
-    talk::Talking,
+    talk::{Talking, describe},
     trace::{Field, Input, Read, TraceHost},
     wake,
 };
 use carry_agent::{
-    Adapter, Change, OfferExit, Receipt, Target,
+    Change, OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
+    request::Focus,
     table::Sheet,
     text::{Form, Slot},
 };
 use carry_desktop::{
+    island::{Asked, View, answer, clarify},
     locate::Locator,
-    preview::{CHANGED, UNREAD, items},
+    preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, progress},
+    talk::Key,
 };
 use carry_observation::{
     changes::{ChangeConfig, Edit, Presence},
@@ -51,22 +56,6 @@ fn read<T>(stage: &str, kind: &str, app: &str, work: impl FnOnce() -> Result<T>)
 }
 
 impl Native {
-    fn rows(&mut self, changes: &[Change]) -> Option<Vec<Vec<Option<Area>>>> {
-        self.locator
-            .locate_all(&mut self.board, changes)
-            .into_iter()
-            .map(|placed| {
-                Some(
-                    placed
-                        .ok()?
-                        .into_iter()
-                        .map(|rect| rect.map(Area::from))
-                        .collect(),
-                )
-            })
-            .collect()
-    }
-
     fn record(&self, app: &str, read: impl FnOnce() -> Read) {
         if let Some(inputs) = &self.inputs {
             inputs.record(Input::Desk {
@@ -94,22 +83,6 @@ impl Native {
         let grid = read(stage, "table", app, || locator.prepare(board, table));
         Numbers::front().warm(table);
         grid
-    }
-
-    fn locate(&mut self, change: &Change) -> Option<Vec<Option<Area>>> {
-        match &change.target {
-            Target::Cells { .. } if change.app.eq_ignore_ascii_case("Numbers") => {
-                let placed = self.locator.locate(&mut self.board, change).ok()?;
-                Some(
-                    placed
-                        .into_iter()
-                        .map(|rect| rect.map(Area::from))
-                        .collect(),
-                )
-            }
-            Target::Cells { .. } => None,
-            _ => Some(locate(change).unwrap_or_default()),
-        }
     }
 }
 
@@ -194,6 +167,9 @@ pub(super) struct Live {
     desk: Native,
     prepared: bool,
     talk: Talking,
+    front: Shared,
+    asking: bool,
+    question: Option<(String, Focus)>,
 }
 
 fn now_ms() -> u64 {
@@ -202,7 +178,7 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-pub(super) fn open(config: &str) -> Result<Live> {
+pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
     let config = LiveConfig::load(Path::new(config))?;
     for id in config.workflow_ids() {
         println!("Watching workflow {id}");
@@ -246,7 +222,10 @@ pub(super) fn open(config: &str) -> Result<Live> {
             board: Numbers::front(),
         },
         prepared: false,
-        talk: Talking::open()?,
+        talk: Talking::open(front.clone())?,
+        front,
+        asking: false,
+        question: None,
     })
 }
 
@@ -349,20 +328,133 @@ impl Live {
         }))
     }
 
-    fn placed(&mut self, candidate: &Staged) -> Option<Vec<Vec<Option<Area>>>> {
-        let changes = candidate.changes();
-        let rows = candidate.explicit()
-            && changes.len() > 1
-            && changes.iter().all(|change| {
-                matches!(change.target, Target::Cells { .. })
-                    && change.app.eq_ignore_ascii_case("Numbers")
-            });
-        if rows {
-            return wake::timed("locate rows", || self.desk.rows(changes));
-        }
-        let first = &changes[0];
-        Some(vec![wake::timed("locate", || self.desk.locate(first))?])
+    fn placed(&mut self, candidate: &Staged) -> Option<Placement<Box<dyn Kind>, Area>> {
+        wake::timed("locate", || {
+            Placement::live(
+                candidate.changes(),
+                candidate.explicit(),
+                bundle,
+                adapter,
+                |target, change| target.locate(change),
+                &mut self.desk.locator,
+                &mut self.desk.board,
+            )
+        })
     }
+}
+
+impl Live {
+    fn drawn_focus(&mut self, mtm: MainThreadMarker) -> Option<Option<Focus>> {
+        let mut front = self.front.borrow_mut();
+        let overlay = front.overlay.as_ref()?;
+        let drawing = overlay.drawing();
+        if drawing.marks().is_empty() {
+            return None;
+        }
+        let focus = match overlay.surface()? {
+            Surface::Table {
+                app,
+                table,
+                columns,
+            } => drawing.table(app, table, columns),
+            Surface::Form { app, labels } => drawing.form(app, labels),
+            Surface::Files { app } => {
+                println!(
+                    "Draw: {} files marked in {app}; files are not a request focus yet",
+                    drawing.files().len()
+                );
+                None
+            }
+        };
+        println!("Draw: {} marked → focus", drawing.marks().len());
+        front.draw(false, mtm);
+        Some(focus)
+    }
+
+    fn focus(&mut self, mtm: MainThreadMarker) -> Option<Focus> {
+        if let Some(drawn) = self.drawn_focus(mtm) {
+            return drawn;
+        }
+        match wake::timed("talk · focus", talk_focus) {
+            Ok(focus) => focus,
+            Err(error) => {
+                println!("Talk: {error}");
+                None
+            }
+        }
+    }
+
+    fn submit(&mut self, text: &str, mtm: MainThreadMarker) {
+        self.question = None;
+        let Some(focus) = self.focus(mtm) else {
+            println!("Talk: nothing is selected");
+            self.talk.unclear(mtm);
+            return;
+        };
+        let grid = match &focus {
+            Focus::Table {
+                app,
+                table,
+                column: None,
+                ..
+            } if app.eq_ignore_ascii_case("Numbers") => {
+                wake::timed("talk · columns", || Numbers::front().grid(table)).ok()
+            }
+            _ => None,
+        };
+        match clarify(focus, text, grid.as_deref()) {
+            Asked::Ready(focus) => {
+                self.asking |= self.talk.request(&mut self.coordinator, text, focus, mtm);
+            }
+            Asked::Question {
+                question,
+                options,
+                focus,
+            } => {
+                println!("Talk: ask about {}", describe(&focus));
+                println!("Question: {question} · {}", options.join(" | "));
+                let mut front = self.front.borrow_mut();
+                front.island.ask(&question, options);
+                front.show(mtm);
+                self.question = Some((text.to_owned(), focus));
+            }
+        }
+    }
+
+    fn answered(&mut self, staged: &Staged, mtm: MainThreadMarker) {
+        if !staged.explicit() {
+            return;
+        }
+        let mut front = self.front.borrow_mut();
+        front.island.answer(answer(staged.changes()));
+        front.show(mtm);
+    }
+
+    fn ended(&mut self, explicit: bool, receipt: Option<&Receipt>, mtm: MainThreadMarker) {
+        if !explicit {
+            return;
+        }
+        let mut front = self.front.borrow_mut();
+        match receipt {
+            Some(receipt) => front
+                .island
+                .settled(&receipt.title, receipt.verified, now_ms()),
+            None => front.island.dismissed(),
+        }
+        front.show(mtm);
+    }
+
+    fn quiet(&mut self, mtm: MainThreadMarker) {
+        let thinking = matches!(self.front.borrow().island.view(), View::Thinking { .. });
+        if thinking {
+            self.talk.unclear(mtm);
+        }
+        self.talk.quiet();
+    }
+}
+
+fn talk_focus() -> Result<Option<Focus>> {
+    super::super::talk::focus()
 }
 
 fn drawn(changes: &[Change], placed: &[Vec<Option<Area>>], mtm: MainThreadMarker) -> Offer {
@@ -393,13 +485,23 @@ impl Watch for Live {
             return Err(format!("Capture stopped: {reason}").into());
         }
         self.drain();
-        self.talk.ask(&mut self.coordinator)?;
+        let mtm = MainThreadMarker::new().ok_or("The shell runs on the main thread")?;
+        let asked = std::mem::take(&mut self.asking);
         let Some(staged) = self.settled().await else {
-            self.talk.quiet();
+            if asked {
+                self.quiet(mtm);
+            }
             return Ok(None);
         };
+        if let Some(found) = &staged
+            && !found.explicit()
+        {
+            self.asking = asked;
+        }
         if staged.is_none() {
-            self.talk.quiet();
+            if asked {
+                self.quiet(mtm);
+            }
             if self.coordinator.prepared() {
                 if !self.prepared {
                     wake::mark("prepared · waits for its app");
@@ -442,34 +544,83 @@ impl Watch for Live {
         progress(&self.source.progress(), self.coordinator.waiting())
     }
 
+    fn key(&mut self, mtm: MainThreadMarker) -> Result<()> {
+        match self.talk.press() {
+            None => {}
+            Some(Key::Tap) => {
+                println!("Talk: tap · island");
+                let mut front = self.front.borrow_mut();
+                front.island.press(Key::Tap);
+                front.show(mtm);
+            }
+            Some(Key::Hold) => {
+                if let Some(text) = self.talk.listen(mtm) {
+                    self.submit(&text, mtm);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ask(&mut self, text: &str) {
+        if let Some(mtm) = MainThreadMarker::new() {
+            println!("Chat: {} characters", text.chars().count());
+            self.submit(text, mtm);
+        }
+    }
+
+    fn choose(&mut self, option: &str) {
+        let (Some(mtm), Some((text, focus))) = (MainThreadMarker::new(), self.question.take())
+        else {
+            return;
+        };
+        println!("Chose: {option}");
+        let focus = Asked::choose(focus, option);
+        self.asking |= self.talk.request(&mut self.coordinator, &text, focus, mtm);
+    }
+
+    fn cancel(&mut self) {
+        if self.question.take().is_some() {
+            println!("Question dismissed");
+        }
+    }
+
+    fn asking(&self) -> bool {
+        self.asking
+    }
+
     async fn offer(
         &mut self,
         mut candidate: Staged,
         mtm: MainThreadMarker,
     ) -> Result<Option<Settled>> {
         let mut released = None;
-        let (offered, shown, summary, pick) = 'offer: loop {
-            let Some(app) = bundle(&candidate.changes()[0].app) else {
+        let explicit = candidate.explicit();
+        let (offered, targets, shown, summary, pick) = 'offer: loop {
+            let Some(Placement {
+                app,
+                targets,
+                areas,
+            }) = self.placed(&candidate)
+            else {
+                candidate.unavailable();
                 println!("Carry stays quiet");
-                self.talk.quiet();
+                self.quiet(mtm);
                 return Ok(None);
             };
-            let Some(placed) = self.placed(&candidate) else {
-                println!("Carry stays quiet");
-                self.talk.quiet();
-                return Ok(None);
-            };
+            self.answered(&candidate, mtm);
             let Some(offered) =
                 self.coordinator
                     .present(candidate, &mut self.desk, |coordinator| {
                         sync(&self.source, &mut self.deferred, coordinator)
                     })
             else {
-                self.talk.quiet();
+                self.quiet(mtm);
                 return Ok(None);
             };
             let first = offered.changes()[0].clone();
-            let mut shown = drawn(offered.changes(), &placed, mtm);
+            let mut shown = drawn(offered.changes(), &areas, mtm);
+            offered.presentation(Presentation::Shown);
             shown.talking();
             for row in items(offered.changes(), |_| true).unwrap_or_default() {
                 println!("Offer · {row}");
@@ -489,9 +640,18 @@ impl Watch for Live {
                     self.coordinator.retirement(&offered, |coordinator| {
                         sync(&self.source, &mut self.deferred, coordinator)
                     })
-                })?;
+                });
+                let pick = match pick {
+                    Ok(pick) => pick,
+                    Err(error) => {
+                        offered.presentation(Presentation::Interrupted);
+                        shown.close();
+                        self.coordinator.end(offered, OfferExit::Superseded);
+                        return Err(error);
+                    }
+                };
                 if pick != Pick::Talk {
-                    break 'offer (offered, shown, summary, pick);
+                    break 'offer (offered, targets, shown, summary, pick);
                 }
                 let Some(at) = self
                     .talk
@@ -506,6 +666,7 @@ impl Watch for Live {
                     continue;
                 };
                 println!("Corrected");
+                offered.presentation(Presentation::Interrupted);
                 shown.close();
                 let trace = self.coordinator.end(offered, OfferExit::Dismissed);
                 if let Err(error) = trace.export_if_configured().await {
@@ -521,14 +682,11 @@ impl Watch for Live {
                 offered.presentation(Presentation::Tab);
                 self.drain();
                 self.desk.stage = "tab";
-                let built = |change: &Change| {
-                    adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
-                };
                 let (result, trace) = self.coordinator.accept(
                     offered,
                     &mut self.desk,
                     |coordinator| sync(&self.source, &mut self.deferred, coordinator),
-                    built,
+                    retained(targets),
                 );
                 let receipt = match result {
                     Ok(done) => {
@@ -541,6 +699,7 @@ impl Watch for Live {
                     Err(Declined::Unread) => declined(UNREAD),
                 };
                 println!("{}", receipt.title);
+                self.ended(explicit, Some(&receipt), mtm);
                 shown.settle(receipt.verified, mtm);
                 (
                     Some(Settled {
@@ -553,18 +712,21 @@ impl Watch for Live {
             Pick::Dismissed => {
                 offered.presentation(Presentation::Esc);
                 println!("Dismissed");
+                self.ended(explicit, None, mtm);
                 shown.close();
                 (None, self.coordinator.end(offered, OfferExit::Dismissed))
             }
             Pick::TimedOut => {
                 offered.presentation(Presentation::Expired);
                 println!("Timed out");
+                self.ended(explicit, None, mtm);
                 shown.close();
                 (None, self.coordinator.end(offered, OfferExit::TimedOut))
             }
             Pick::Interrupted | Pick::All | Pick::Talk => {
                 offered.presentation(Presentation::Interrupted);
                 println!("Interrupted");
+                self.ended(explicit, None, mtm);
                 shown.close();
                 (None, self.coordinator.end(offered, OfferExit::Superseded))
             }

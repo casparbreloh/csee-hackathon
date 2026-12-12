@@ -7,13 +7,18 @@ mod target;
 mod trace;
 mod wake;
 
-use super::{Result, Settled, ui};
+use super::{
+    Result, Settled,
+    island::{self, Front, Input, Pressed, Shared},
+    ui,
+};
 use carry_desktop::{
+    island::View,
     marker::Colour,
     shell::{Recent, Shell, Status, Wake, Wakes},
 };
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSEventMask};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventMask};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
 use std::time::{Duration, Instant};
 
@@ -44,9 +49,27 @@ pub(super) trait Watch {
     }
 
     async fn offer(&mut self, due: Self::Due, mtm: MainThreadMarker) -> Result<Option<Settled>>;
+
+    fn key(&mut self, _mtm: MainThreadMarker) -> Result<()> {
+        Ok(())
+    }
+
+    fn ask(&mut self, _text: &str) {}
+
+    fn choose(&mut self, _option: &str) {}
+
+    fn cancel(&mut self) {}
+
+    fn asking(&self) -> bool {
+        false
+    }
 }
 
-fn pump(seconds: f64, mtm: MainThreadMarker) -> Option<Wake> {
+fn island_woke() {
+    wake::post(Wake::Island);
+}
+
+fn pump(seconds: f64, mtm: MainThreadMarker, mut seen: impl FnMut(&NSEvent)) -> Option<Wake> {
     let app = NSApplication::sharedApplication(mtm);
     let until = NSDate::dateWithTimeIntervalSinceNow(seconds);
     while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
@@ -58,6 +81,7 @@ fn pump(seconds: f64, mtm: MainThreadMarker) -> Option<Wake> {
         if let Some(wake) = wake::decode(&event) {
             return Some(wake);
         }
+        seen(&event);
         app.sendEvent(&event);
     }
     None
@@ -74,15 +98,65 @@ fn recent(settled: Settled) -> Recent {
 }
 
 pub(super) async fn scenarios(paths: &[String], mtm: MainThreadMarker) -> Result<()> {
-    run(source::open(paths)?, mtm).await
+    let front = Front::shared(true, mtm);
+    run(source::open(paths)?, front, mtm).await
 }
 
 pub(super) async fn live(config: &str, mtm: MainThreadMarker) -> Result<()> {
-    run(live::open(config)?, mtm).await
+    let front = Front::shared(true, mtm);
+    run(live::open(config, front.clone())?, front, mtm).await
 }
 
-async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: MainThreadMarker) {
+    for input in inputs {
+        let mut shown = front.borrow_mut();
+        match input {
+            Input::Send(text) => {
+                if let Some(text) = shown.island.send(&text) {
+                    shown.show(mtm);
+                    drop(shown);
+                    source.ask(&text);
+                }
+            }
+            Input::Choose(index) => {
+                if let Some(option) = shown.island.choose(index) {
+                    shown.show(mtm);
+                    drop(shown);
+                    source.choose(&option);
+                }
+            }
+            Input::Draw => {
+                let on = shown.overlay.is_none();
+                shown.draw(on, mtm);
+            }
+            Input::Escape => {
+                let open =
+                    shown.island.chatting() || matches!(shown.island.view(), View::Question { .. });
+                if open {
+                    shown.island.escape();
+                    shown.show(mtm);
+                    drop(shown);
+                    source.cancel();
+                } else if shown.overlay.is_some() {
+                    shown.draw(false, mtm);
+                } else {
+                    shown.island.escape();
+                    shown.show(mtm);
+                }
+            }
+        }
+    }
+}
+
+async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Result<()> {
     wake::start();
+    island::watch(island_woke);
     let target = target::Target::new(mtm);
     target.watch_activations();
     let mut wakes = Wakes::new(source.every());
@@ -94,7 +168,16 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
     let mut noted = None;
     loop {
         let now = Instant::now();
-        if let Some(status) = bar.render(&shell, now, mtm) {
+        {
+            let mut shown = front.borrow_mut();
+            shown.island.activate(shell.active(now));
+            if shown.island.tick(now_ms()) {
+                println!("Island: collapsed");
+            }
+            shown.show(mtm);
+        }
+        let drawing = front.borrow().overlay.is_some();
+        if let Some(status) = bar.render(&shell, drawing, now, mtm) {
             println!("Status: {}", status::word(status));
         }
         if !placed
@@ -108,25 +191,66 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
             );
             placed = true;
         }
-        if let Some(woke) = pump(SLICE, mtm) {
+        let mut inputs = Vec::new();
+        let woke = pump(SLICE, mtm, |event| {
+            let mut shown = front.borrow_mut();
+            if let Some(input) = shown.panel.click(event).or_else(|| shown.panel.key(event)) {
+                inputs.push(input);
+            }
+            if let Some(overlay) = shown.overlay.as_mut()
+                && let Some(added) = overlay.event(event)
+            {
+                let marks = overlay.drawing().marks().len();
+                println!("Draw: stroke marked {added} new · {marks} marked");
+            }
+        });
+        if let Some(woke) = woke
+            && woke != Wake::Island
+        {
             wake::mark(format_args!("shell woke · {woke:?}"));
             wakes.wake(woke);
+        }
+        for pressed in island::pressed() {
+            match pressed {
+                Pressed::Escape => inputs.push(Input::Escape),
+                Pressed::Digit(digit) => {
+                    let mut shown = front.borrow_mut();
+                    let View::Question { options, .. } = shown.island.view() else {
+                        continue;
+                    };
+                    let index = digit.to_digit(10).unwrap_or(0) as usize;
+                    if index >= 1 && index <= options.len() {
+                        inputs.push(Input::Choose(index - 1));
+                    } else {
+                        shown.show(mtm);
+                    }
+                }
+            }
+        }
+        handle(&mut source, &front, inputs, mtm);
+        if let Err(error) = source.key(mtm) {
+            eprintln!("{error}");
         }
         let now = Instant::now();
         for action in target.drain() {
             match action {
-                target::Action::Pause => {
-                    shell.pause();
-                    source.pause();
+                target::Action::Active => {
+                    if shell.toggle(now) {
+                        println!("Carry active: on");
+                        source.rearm();
+                    } else {
+                        println!("Carry active: off");
+                        source.pause();
+                    }
                 }
                 target::Action::PauseHour => {
                     shell.pause_for(now, HOUR);
                     source.pause();
                 }
-                target::Action::Resume => {
-                    if shell.resume() {
-                        source.rearm();
-                    }
+                target::Action::Draw => {
+                    let mut shown = front.borrow_mut();
+                    let on = shown.overlay.is_none();
+                    shown.draw(on, mtm);
                 }
                 target::Action::Colour(index) => {
                     if let Some(&colour) = Colour::ALL.get(index) {
@@ -145,6 +269,9 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
                 target::Action::Settings(index) => permissions::settings(index),
                 target::Action::Quit => {
                     target.unwatch();
+                    let mut shown = front.borrow_mut();
+                    shown.draw(false, mtm);
+                    shown.panel.close();
                     window.close();
                     bar.remove();
                     println!("Quit");
@@ -170,7 +297,8 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
                 window.refresh(mtm);
             }
         }
-        if wakes.due(&shell, now).is_none() {
+        let explicit = source.asking() && shell.may_ask();
+        if wakes.due(&shell, now).is_none() && !explicit {
             continue;
         }
         let due = match source.due().await {
@@ -187,7 +315,7 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
             continue;
         };
         shell.offering(true);
-        bar.render(&shell, Instant::now(), mtm);
+        bar.render(&shell, drawing, Instant::now(), mtm);
         println!("Status: {}", status::word(Status::Offering));
         let result = source.offer(due, mtm).await;
         shell.offering(false);
