@@ -1,12 +1,14 @@
 use crate::{
-    Context, Decision, DecisionError, ExportError, Langfuse, OpenAI, Outcome, Request, decision,
-    execute::Effect, matching,
+    Context, Decision, DecisionError, ExportError, Langfuse, Matcher, OpenAI, Outcome, Preview,
+    Request, Routine, decision, execute::Effect, matching,
 };
 use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
 #[derive(Default)]
 pub(crate) struct Usage {
+    pub model: String,
+    pub demonstrations: usize,
     pub input: Option<u64>,
     pub output: Option<u64>,
 }
@@ -15,13 +17,29 @@ pub struct Trace {
     pub(crate) id: String,
     pub(crate) start: SystemTime,
     pub(crate) decision_time: Duration,
-    pub(crate) model: String,
     pub(crate) usage: Option<Usage>,
     pub(crate) demonstrations: usize,
-    pub(crate) recent: usize,
     pub(crate) decision: &'static str,
-    pub(crate) destination_index: Option<usize>,
+    pub(crate) details: Details,
     pub(crate) feedback: Feedback,
+}
+
+pub struct DecisionTrace(Trace);
+
+impl std::ops::Deref for DecisionTrace {
+    type Target = Trace;
+
+    fn deref(&self) -> &Trace {
+        &self.0
+    }
+}
+
+pub(crate) enum Details {
+    Route {
+        recent: usize,
+        destination_index: Option<usize>,
+    },
+    Routine(Vec<&'static str>),
 }
 
 pub enum OfferExit {
@@ -44,35 +62,74 @@ pub(crate) struct Execution {
     pub effects: Vec<Effect>,
 }
 
-impl Trace {
-    fn start(demonstrations: usize, recent: usize) -> Self {
+struct Measurement {
+    start: SystemTime,
+    timer: Instant,
+    demonstrations: usize,
+    usage: Option<Usage>,
+}
+
+impl Measurement {
+    fn start(demonstrations: usize) -> Self {
         Self {
-            id: Uuid::new_v4().simple().to_string(),
             start: SystemTime::now(),
-            decision_time: Duration::ZERO,
-            model: String::new(),
-            usage: None,
+            timer: Instant::now(),
             demonstrations,
-            recent,
-            decision: "error",
-            destination_index: None,
+            usage: None,
+        }
+    }
+
+    fn finish(self, decision: &'static str, details: Details) -> Trace {
+        Trace {
+            decision_time: self.timer.elapsed(),
+            id: Uuid::new_v4().simple().to_string(),
+            start: self.start,
+            usage: self.usage,
+            demonstrations: self.demonstrations,
+            decision,
+            details,
             feedback: Feedback::None,
         }
     }
 
-    fn record(&mut self, timer: Instant, result: Option<&Decision>, queues: &[impl AsRef<str>]) {
-        self.decision_time = timer.elapsed();
-        self.decision = match result {
-            Some(Decision::Offer(offer)) => {
-                self.destination_index = queues
+    fn route(self, result: Option<&Decision>, recent: usize, queues: &[impl AsRef<str>]) -> Trace {
+        let (decision, destination_index) = match result {
+            Some(Decision::Offer(offer)) => (
+                "offer",
+                queues
                     .iter()
-                    .position(|d| d.as_ref() == offer.destination());
-                "offer"
-            }
-            Some(Decision::Ask(_)) => "ask",
-            Some(Decision::Wait) => "wait",
-            None => "error",
+                    .position(|d| d.as_ref() == offer.destination()),
+            ),
+            Some(Decision::Ask(_)) => ("ask", None),
+            Some(Decision::Wait) => ("wait", None),
+            None => ("error", None),
         };
+        self.finish(
+            decision,
+            Details::Route {
+                recent,
+                destination_index,
+            },
+        )
+    }
+}
+
+impl Trace {
+    pub async fn decide_routine<'a>(
+        matcher: Matcher<'_>,
+        routine: &'a Routine,
+    ) -> (Result<Option<Preview<'a>>, DecisionError>, DecisionTrace) {
+        let mut measurement = Measurement::start(routine.example_count());
+        let result = routine.decide(matcher, &mut measurement.usage).await;
+        let (kind, kinds) = match &result {
+            Ok(Some(preview)) => ("offer", preview.kinds()),
+            Ok(None) => ("wait", Vec::new()),
+            Err(_) => ("error", Vec::new()),
+        };
+        (
+            result,
+            DecisionTrace(measurement.finish(kind, Details::Routine(kinds))),
+        )
     }
 
     pub async fn decide(
@@ -80,11 +137,13 @@ impl Trace {
         model: &str,
         context: &Context,
     ) -> (Result<Decision, DecisionError>, Self) {
-        let mut trace = Self::start(context.demonstrations.len(), context.recent.len());
-        trace.model = model.to_owned();
-        let timer = Instant::now();
-        let result = decision::decide_inner(client, model, context, &mut trace.usage).await;
-        trace.record(timer, result.as_ref().ok(), &context.destinations);
+        let mut measurement = Measurement::start(context.demonstrations.len());
+        let result = decision::decide_inner(client, model, context, &mut measurement.usage).await;
+        let trace = measurement.route(
+            result.as_ref().ok(),
+            context.recent.len(),
+            &context.destinations,
+        );
         (result, trace)
     }
 
@@ -94,11 +153,10 @@ impl Trace {
         history: &[(&str, Request)],
         destinations: &[&str],
     ) -> (Decision, Self) {
-        let mut trace = Self::start(history.len(), 1);
-        let timer = Instant::now();
+        let measurement = Measurement::start(history.len());
         let decision = matching::route_exact(request, value, history, destinations)
             .map_or(Decision::Wait, Decision::Offer);
-        trace.record(timer, Some(&decision), destinations);
+        let trace = measurement.route(Some(&decision), 1, destinations);
         (decision, trace)
     }
 
@@ -113,9 +171,12 @@ impl Trace {
         &self.id
     }
 
+    pub fn decision_ms(&self) -> f64 {
+        self.decision_time.as_secs_f64() * 1000.
+    }
+
     pub fn latency_ms(&self) -> Option<f64> {
-        (self.model_called() && self.decision != "error")
-            .then_some(self.decision_time.as_secs_f64() * 1000.)
+        (self.model_called() && self.decision != "error").then_some(self.decision_ms())
     }
 
     pub fn model_called(&self) -> bool {

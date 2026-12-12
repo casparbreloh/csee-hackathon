@@ -155,13 +155,18 @@ pub(crate) async fn complete<T: DeserializeOwned + JsonSchema>(
     client: &OpenAI,
     model: &str,
     context: &impl Serialize,
+    demonstrations: usize,
     instructions: &str,
     usage: &mut Option<Usage>,
 ) -> Result<T, DecisionError> {
     let request = CompletionRequest::new(serde_json::to_string(context)?)
         .preamble(instructions)
         .output_schema(schemars::schema_for!(T));
-    let usage = usage.insert(Usage::default());
+    let usage = usage.insert(Usage {
+        model: model.to_owned(),
+        demonstrations,
+        ..Usage::default()
+    });
     let reply = client
         .completion(model)
         .call(request)
@@ -190,7 +195,15 @@ pub(crate) async fn decide_inner(
     let Some(selected) = context.eligible_selection() else {
         return Ok(Decision::Wait);
     };
-    let answer: Answer = complete(client, model, context, INSTRUCTIONS, usage).await?;
+    let answer: Answer = complete(
+        client,
+        model,
+        context,
+        context.demonstrations.len(),
+        INSTRUCTIONS,
+        usage,
+    )
+    .await?;
     Ok(match answer.decision {
         Choice::Wait => Decision::Wait,
         Choice::Ask { question, options } if valid_question(&question, &options) => {
