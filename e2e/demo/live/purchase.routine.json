@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "workflow_id": "demo-purchase",
+  "history": { "app": "Numbers", "table": "Purchase requests", "facts": ["Category", "Size"] },
+  "slots": [
+    {
+      "kind": "cells",
+      "app": "Numbers",
+      "columns": [
+        { "column": "Queue", "rule": { "fixed": ["Vendor review", "Purchasing", "IT review", "Approval", "Done"] } },
+        { "column": "Owner", "rule": { "fixed": ["Sam", "Rio", "Lena", "Mira", "—"] } },
+        { "column": "Folder", "rule": { "fixed": ["Vendor review", "Purchasing", "IT review", "Approval", "Archive"] } }
+      ]
+    },
+    {
+      "kind": "file",
+      "app": "Finder",
+      "from": "Intake",
+      "extension": "txt",
+      "to": "Folder",
+      "destinations": ["Vendor review", "Purchasing", "IT review", "Approval", "Archive"]
+    }
+  ]
+}

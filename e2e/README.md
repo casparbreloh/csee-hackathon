@@ -2,6 +2,8 @@
 
 These scripts drive the real `carry-desktop` app with real mouse and key events, record the screen, and verify the result. They read Numbers and the filesystem directly, so the result does not depend on Carry's own report.
 
+For longer, manual operator sessions that go beyond current automation, see the [scenario library](scenarios/README.md).
+
 ## Prerequisites
 
 - macOS with Numbers (Creator Studio). The scripts address it as `application id "com.apple.Numbers"` because a Mac may have two Numbers apps.
@@ -106,6 +108,13 @@ Compare the `crates/desktop/src/macos/` records in the two reports. Both scenari
 
 Screenshots are cropped to the status item, the menu, the Recent and Cursor colour submenus and the Permissions window (`*-crop.png`).
 
+## Inspect a `live-loop` run
+
+- Rebuild `carry-desktop` before running; the script reuses an existing binary.
+- In the printed run directory, `carry.ndjson` is the attempt timeline, `inputs.ndjson` contains observations, Desk reads and decision checkpoints, and `run.json` records the binary hash, checkout revision and live configuration. The binary hash identifies the actual executable even when it came from another checkout.
+- Inspect even a failed run: `jq -c 'select(.record == "input") | .input' inputs.ndjson` from its run directory. The background writer flushes records as they arrive. A failed or killed run can lack the final `complete` record; use it for diagnosis, not scoring.
+- Inputs are captured automatically for this fictional scenario. A recorded decision is not a label. Use the [Agent evaluation fixtures](../crates/agent/README.md#compare-two-builds) to measure improvements.
+
 ## What `live-loop` proves
 
 `e2e/live-loop.sh` starts `carry-desktop --shell --live crates/desktop/live/purchase.json` with live capture. It opens a fictional `Carry Observation Requests.csv` in Numbers (table renamed to `Purchase requests`) and a `Carry Observation Intake` folder with `P-104.txt` to `P-106.txt` under a fresh `CARRY_FILE_ROOT`. Selections are made with AppleScript. Nothing clicks the target cell, and the scenario never focuses an app on Carry's behalf. It needs the capture helper at the path baked into the binary.
@@ -116,6 +125,7 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Numbers → Finder, then Tab | Numbers `P-104`, then Finder `P-104.txt` triggers in Finder. No offer while Finder is in front (`Progress: Offer waits for Numbers`). When Numbers is in front again, the offer sets the queue and moves the file. Tab verifies both, and the read-back shows `Vendor review` and the file in `Vendor review`. The same item is not offered again. |
 | Finder → Numbers, then Esc | Finder `P-105.txt`, then Numbers `P-105`: the queue offer appears in Numbers. Esc writes nothing. |
 | Carry active off, on | While inactive, the same handoff for `P-106` gives no trigger and no offer. Turned on, it triggers and offers again, and Esc writes nothing. Only the accepted offer wrote. |
+| Shared recording | With `jq` installed, check `carry.ndjson` for one ordered match → shown → Tab attempt with two verified read-backs, two Esc attempts with no effects, no gaps, and completion after Quit. Check the same run in `inputs.ndjson` for observations, Desk reads and the exact context and output for prepared offers. |
 
 ## What `learn` proves
 
@@ -129,6 +139,17 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Disagreement | `Refund` on X-11 and `Exchange` on X-12, then X-13: Carry stays quiet and writes nothing. |
 | Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. Tab through both writes them, and System Events reads them back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
 | Finder | Scan-01 and Scan-02 moved from Inbox to Filed with ⌘C and ⌥⌘V. Selecting Scan-03 offers the move. Tab moves it, and the read-back shows Scan-04 still in Inbox. Carry's own move is not an example, with no new offer. Only the three accepted offers wrote. |
+
+## What `demo` proves
+
+`e2e/demo.sh` runs the [demo kit](demo/README.md): 48 fictional purchase requests with one shared prefix and five branches, in Numbers and Finder. The harness types Category and Size with real key events, selects rows with AppleScript and types the request ID in Finder to select the file.
+
+| Step | Proves |
+| --- | --- |
+| prefix | For each open request, Category and Size are typed into its row. No trigger and no offer follow. |
+| branches A to E | After the row and then the file are selected, the offer in Numbers writes that branch's Queue, Owner and Folder and moves the file to its folder. It changes nothing by itself. Tab verifies both changes, and Numbers and the folder read them back. |
+| Esc | P-248 (branch B) is offered, and Esc writes nothing |
+| conflicts | Software + Large and New vendor + Large get no offer, and nothing is written. Carry doesn't ask in the island yet. |
 
 ## What `memory` proves
 
@@ -154,6 +175,22 @@ Screenshots: `island-remember.png`, `island-remembered.png`, `island-remembers.p
 | `cells-esc`, `text-esc` | Esc dismisses the marker. The app is unchanged and no step ran |
 | `cells-stale`, `text-stale` | The routine file changes after the marker appears. Tab reports `Something changed. Nothing was done.` The app is unchanged and no step ran |
 | `cells-edited` | O-311's Status changes in Numbers after the marker appears, while the routine stays the same. The adapter's precheck reports `ContextChanged`, and the user's value remains |
+
+## Run INV-01 on a Mac or VM
+
+```sh
+e2e/invoice-exception.sh tab
+e2e/invoice-exception.sh esc
+e2e/invoice-exception.sh stale
+e2e/invoice-exception.sh corrected
+e2e/invoice-exception.sh corrected --auto-key
+```
+
+- Run from a terminal in a logged-in macOS desktop session, on your Mac or in a VM. **The script closes all open Numbers documents without saving.** Grant the terminal Accessibility and allow the Numbers, Finder and System Events automation prompts. Use an up-to-date `carry-desktop` build.
+- Follow the terminal prompts to copy from local `.eml` files in Mail and paste into Numbers. The script drives the Finder handoff and checks the offer and the independent sheet/file state. In `tab` and `esc`, keep Numbers in front and press the indicated key. `stale` changes the quantity and sends Tab itself; `--auto-key` also sends the final key for `tab` and `esc`, not the earlier Mail/Numbers gestures.
+- `corrected` accepts the first offer, then reveals a corrected slip. Follow the prompts to paste the quantity and receipt revision, then accept the second offer separately. The harness relaunches Carry with the correction routine but keeps the same workbook and files. Readback checks both handoffs and leaves `PO-042` untouched. `--auto-key` sends both Tab presses in this mode.
+- No messages are sent, no screen is recorded, and no model key is needed. `target/e2e/INV-01-*/` contains results, the first `carry.log`, `correction.log` in corrected mode, and disposable fixtures. Existing Langfuse settings can export the interaction, but the script does not check hosted ingestion.
+- See [INV-01](scenarios/invoice-exception.md) for the full journey. Clean-first receipts, wrong-paste provenance, automatic switching to the correction routine, and unattended input are not covered.
 
 ## What `talk` proves
 
@@ -183,7 +220,7 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 
 | Step | Proves |
 | --- | --- |
-| placement | The compact island reads `Carry · watching`, centred top under the menu bar (no notch in the VM) |
+| placement | The idle notch shows only the watching dot and hangs from the top centre at menu-bar height (no notch in the VM) |
 | (a) Carry active | Off: `Carry · paused`, and a Finder → Numbers handoff gives no trigger and no offer. A tap still opens the chat without taking the front app. On: the handoff offers again, on the marker only. Esc writes nothing. |
 | (b) chat | P-104 to P-106's Queue selected, "set these to Vendor review": the island answers `Set 3 rows to Vendor review`, three ghosts appear, Numbers stays in front and nothing is written. Tab verifies all three, the island shows done and collapses, and the read-back matches. |
 | (c) question | Supplier to Queue selected for two rows, "set these to Hold": the island asks `Which column gets Hold?`. Key 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |

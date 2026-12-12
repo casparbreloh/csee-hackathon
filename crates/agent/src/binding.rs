@@ -5,16 +5,16 @@ use crate::{
     plan::edits,
 };
 use carry_model::json::{object, objects, unique_fields};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     path::Path,
 };
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 pub struct Routine(#[serde(deserialize_with = "object")] Evidence);
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Evidence {
     #[serde(deserialize_with = "objects")]
@@ -23,7 +23,7 @@ struct Evidence {
     current: Snapshot,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Example {
     item: String,
@@ -35,7 +35,7 @@ struct Example {
     changes: Vec<Change>,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     item: String,
@@ -50,7 +50,7 @@ struct Snapshot {
     slots: Vec<Slot>,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Slot {
     item: String,
@@ -60,7 +60,7 @@ struct Slot {
     target: Supported,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Supported {
     Cells {
@@ -81,7 +81,7 @@ enum Supported {
     },
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Input {
     label: String,
@@ -91,7 +91,7 @@ struct Input {
     rule: Rule,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Rule {
     Current(String),
@@ -99,7 +99,7 @@ enum Rule {
     Fallback(#[serde(deserialize_with = "object")] Fallback),
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Fallback {
     fact: String,
