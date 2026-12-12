@@ -1,4 +1,12 @@
+#[path = "support/command.rs"]
+mod command;
+
+use command::isolated_command;
 use std::process::Command;
+
+fn isolated_carry() -> Command {
+    isolated_command(env!("CARGO_BIN_EXE_carry"))
+}
 
 #[test]
 fn ambient_observation_requires_an_explicit_scope_and_rejects_replayed_keys() {
@@ -12,15 +20,20 @@ fn ambient_observation_requires_an_explicit_scope_and_rejects_replayed_keys() {
         vec!["--memory", "absent", "--forget", "--browser", "work"],
     ] {
         let temp = tempfile::tempdir().unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_carry"))
-            .args(args)
-            .env_clear()
+        let result = isolated_carry()
+            .args(&args)
             .current_dir(temp.path())
             .output()
             .unwrap();
         assert_eq!(result.status.code(), Some(2));
         assert!(result.stdout.is_empty());
-        assert_eq!(temp.path().read_dir().unwrap().count(), 0);
+        let files = temp
+            .path()
+            .read_dir()
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(files.is_empty(), "{args:?} left files behind: {files:?}");
     }
 }
 
@@ -38,11 +51,10 @@ fn forget_erases_recognized_private_examples_under_new_rules_and_spares_unrelate
     ] {
         std::fs::write(&path, input).unwrap();
         assert!(carry::memory::Memory::open(&path).is_err());
-        let result = Command::new(env!("CARGO_BIN_EXE_carry"))
+        let result = isolated_carry()
             .arg("--memory")
             .arg(&path)
             .arg("--forget")
-            .env_clear()
             .output()
             .unwrap();
         assert_eq!(result.status.code(), Some(if erase { 0 } else { 2 }));
@@ -56,9 +68,8 @@ fn forget_erases_recognized_private_examples_under_new_rules_and_spares_unrelate
 
 #[test]
 fn inference_requires_named_evidence_and_an_explicit_loopback_model() {
-    let result = Command::new(env!("CARGO_BIN_EXE_carry"))
+    let result = isolated_carry()
         .args(["--browser", "work", "--item", "Ticket", "--infer", "Issue"])
-        .env_clear()
         .output()
         .unwrap();
     assert_eq!(result.status.code(), Some(2));
