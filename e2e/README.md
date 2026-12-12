@@ -80,6 +80,17 @@ Each run writes `target/e2e/<scenario>-<mode>-<timestamp>/` with `results.txt`, 
 
 Screenshots are cropped to the status item, the menu, the re-shown receipt and the Permissions window (`*-crop.png`).
 
+## What `live-loop` proves
+
+`e2e/live-loop.sh` starts `carry-desktop --shell --live crates/desktop/live/purchase.json` with live capture. It opens a fictional `Carry Observation Requests.csv` in Numbers (table renamed to `Purchase requests`) and a `Carry Observation Intake` folder with `P-104.txt` to `P-106.txt` under a fresh `CARRY_FILE_ROOT`. Selections are made with AppleScript. Nothing clicks the target cell, and the scenario never focuses an app on Carry's behalf. It needs the capture helper at the path baked into the binary.
+
+| Step | Proves |
+| --- | --- |
+| prefix | Finder `P-106.txt`, then Numbers `P-104`: no trigger, no offer |
+| Numbers → Finder, then Tab | Numbers `P-104`, then Finder `P-104.txt` triggers in Finder. No offer while Finder is in front (`Progress: Offer waits for Numbers`). When Numbers is in front again, the offer sets the queue and moves the file. Tab verifies both, and the read-back shows `Vendor review` and the file in `Vendor review`. The same item is not offered again. |
+| Finder → Numbers, then Esc | Finder `P-105.txt`, then Numbers `P-105`: the queue offer appears in Numbers. Esc writes nothing. |
+| Pause, Resume | While paused, the same handoff for `P-106` gives no trigger and no offer. After Resume it triggers and offers again, and Esc writes nothing. Only the accepted offer wrote. |
+
 ## What `suggest` proves
 
 `e2e/suggest.sh <kind>-<mode>` runs `carry-desktop --suggest` on a fictional routine for each of two kinds: `cells` is an Orders sheet in Numbers ([routine-numbers.json](../crates/agent/tests/fixtures/routine-numbers.json)), and `text` is an empty TextEdit document ([routine-textedit.json](../crates/agent/tests/fixtures/routine-textedit.json)). The routine is copied into the run folder so the scenario can change it.

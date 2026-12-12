@@ -101,6 +101,10 @@ An offer must match every app and target in order, including `before`, `guessed`
 
 Use the one-based `ordinal` to locate a fixture. The input’s supported targets determine `target_kind` for offers and quiet cases alike. A single target produces a `decision_correct_cells`, `decision_correct_text` or `decision_correct_file` score. Several targets produce `decision_correct_compound`. No targets means only global scores apply. Every evaluation records `model_called` and elapsed `decision_ms`, including local and failed decisions. The latency mean still covers successful model responses only.
 
+## Live loop
+
+`carry_agent::live` turns a workflow trigger from observation's `LiveSource` into a routine offer. A `RoutineTemplate` per workflow says how to build the `Routine` from the host's `Desk` reads, and the `Coordinator` owns the lifecycle: pending candidate, deadline, item switches, dedup, decision, fresh reads and Tab. See the [live loop guide](../desktop/docs/live-loop.md).
+
 ## Langfuse
 
 Set `LANGFUSE_BASE_URL` to your project’s HTTPS origin, plus `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the process environment. Omit all three to disable export. Only loopback endpoints allow plain HTTP. Keep keys out of fixture files.

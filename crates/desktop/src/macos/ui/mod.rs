@@ -4,12 +4,12 @@ mod keys;
 mod preview;
 mod text;
 
-pub(crate) use self::draw::{label, rgb};
+pub(crate) use self::draw::{fits, label, panel, rgb};
 pub(crate) use self::{
     draw::{linger, show},
     ghost::{Area, ghost, ghost_cells, note},
     keys::{accept, frontmost, hold, hold_keys},
-    preview::{preview, suggest},
+    preview::{preview, preview_anchor, suggest},
     text::ghost_text,
 };
 use carry_agent::{Applied, Change, Plan, Question, Target, receipt};
