@@ -110,14 +110,24 @@ pub(crate) fn route_exact(
     })
 }
 
-pub(crate) fn comparable<'a>(facts: &'a Facts, current: &Facts) -> Option<Vec<Cow<'a, str>>> {
+type Category<'a> = Vec<Cow<'a, str>>;
+
+pub(crate) fn current_key(facts: &Facts) -> Option<(HashSet<Cow<'_, str>>, Category<'_>)> {
+    let names = distinct(facts.keys().map(String::as_str))?;
+    if names.is_empty() {
+        return None;
+    }
+    Some((names, values(facts)?))
+}
+
+pub(crate) fn comparable<'a>(facts: &'a Facts, current: &Facts) -> Option<Category<'a>> {
     if facts.keys().ne(current.keys()) {
         return None;
     }
     values(facts)
 }
 
-fn values(facts: &Facts) -> Option<Vec<Cow<'_, str>>> {
+fn values(facts: &Facts) -> Option<Category<'_>> {
     facts
         .values()
         .map(|value| valid(value).then(|| NFC.normalize(value)))
@@ -171,13 +181,10 @@ impl Matcher<'_> {
         usage: &mut Option<Usage>,
         available: impl Fn(usize) -> bool,
     ) -> Result<Option<usize>, DecisionError> {
-        let Some(mut keys) = distinct(context.current.keys().map(String::as_str)) else {
-            return Ok(None);
-        };
-        if context.examples.is_empty() || keys.is_empty() {
+        if context.examples.is_empty() {
             return Ok(None);
         }
-        let Some(current) = values(&context.current) else {
+        let Some((mut keys, current)) = current_key(&context.current) else {
             return Ok(None);
         };
         let mut seen = HashSet::new();

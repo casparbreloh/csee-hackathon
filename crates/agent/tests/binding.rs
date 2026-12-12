@@ -630,3 +630,36 @@ async fn normalization_never_expands_permission_or_rewrites_an_edit() {
     assert_eq!(fields[0].before.as_deref(), Some("Cafe\u{301}"));
     assert_eq!(fields[0].value, "The\u{301}");
 }
+
+#[tokio::test]
+async fn an_unrelated_example_still_constrains_identity_and_freshness() {
+    let mut input = competing_groups("Glass");
+    input["current"]["facts"]["Code"] = json!("B");
+    let original = routine(input.clone());
+    let offer = original.preview(Matcher::Identity).await.unwrap().unwrap();
+    assert_eq!((offer.source_id(), offer.runs()), ("R1", 1));
+    assert_eq!(offer.changes_at(&original).unwrap().len(), 2);
+    input["examples"][1]["changes"][1]["target"]["to"] = json!("Archive");
+    assert!(offer.changes_at(&routine(input.clone())).is_none());
+    for facts in [
+        json!({"Code":"b","Type":"Clay\u{200b}"}),
+        json!({"Code":"b","Other":"Clay"}),
+    ] {
+        input["examples"][1]["facts"] = facts;
+        assert!(preview(input.clone()).await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn identical_facts_need_distinct_visible_names() {
+    for facts in [
+        json!({}),
+        json!({"É":"A","E\u{301}":"B"}),
+        json!({"Type\u{200b}":"Glass"}),
+    ] {
+        let mut input = linked();
+        input["current"]["facts"] = facts.clone();
+        input["examples"][0]["facts"] = facts;
+        assert!(preview(input).await.is_none());
+    }
+}

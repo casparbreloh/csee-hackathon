@@ -1,7 +1,7 @@
 use crate::{
     Cell, Change, DecisionError, ExampleFacts, Facts, Field, MatchContext, Matcher, Target, Usage,
     decision::{NFC, safe_text, unique, visible, visible_key},
-    matching::{comparable, read_facts},
+    matching::{comparable, current_key, read_facts},
     plan::{edits, object, objects},
 };
 use serde::Deserialize;
@@ -155,19 +155,31 @@ impl Preview<'_> {
     }
 }
 
+impl Supported {
+    fn unique_labels(&self) -> bool {
+        match self {
+            Self::Cells { columns, .. } => {
+                unique(columns.iter().map(|c| visible_key(&c.label).to_lowercase()))
+            }
+            Self::Text { fields, .. } => unique(
+                fields
+                    .iter()
+                    .map(|f| visible_key(&f.label).trim_end_matches(':').to_lowercase()),
+            ),
+            Self::File { .. } => true,
+        }
+    }
+}
+
 impl Example {
     fn fields<'b, T>(
         &self,
         current: &Facts,
         slots: &[Input],
         prior: impl ExactSizeIterator<Item = (&'b String, &'b String, &'b Option<String>, bool)>,
-        label_key: fn(&str) -> &str,
         make: impl Fn(Field) -> T,
     ) -> Option<(Vec<T>, String)> {
-        let labels = slots
-            .iter()
-            .map(|s| label_key(&visible_key(&s.label)).to_lowercase());
-        if slots.len() != prior.len() || !unique(labels) {
+        if slots.len() != prior.len() {
             return None;
         }
         let mut output = Vec::with_capacity(slots.len());
@@ -233,7 +245,6 @@ impl Example {
                     values
                         .iter()
                         .map(|c| (&c.column, &c.value, &c.before, c.guessed)),
-                    |column| column,
                     |field| Cell {
                         column: field.label,
                         value: field.value,
@@ -258,7 +269,6 @@ impl Example {
                     fields,
                     old.iter()
                         .map(|f| (&f.label, &f.value, &f.before, f.guessed)),
-                    |label| label.trim_end_matches(':'),
                     |field| field,
                 )?;
                 (Target::Text { fields }, summary)
@@ -380,15 +390,27 @@ impl Routine {
             || slots.first().is_none_or(|s| s.handle != snapshot.focused)
             || !unique(slots.iter().map(|s| &s.handle))
             || !unique(slots.iter().map(|s| &s.app))
+            || slots.iter().any(|s| !s.target.unique_labels())
             || !unique(examples.iter().map(|e| &e.item).chain([&snapshot.item]))
         {
             return Ok(None);
         }
+        let exact = if matches!(matcher, Matcher::Identity) {
+            let Some((_, key)) = current_key(&snapshot.facts) else {
+                return Ok(None);
+            };
+            Some(key)
+        } else {
+            None
+        };
         let mut groups = BTreeMap::new();
         for example in examples {
             let Some(key) = comparable(&example.facts, &snapshot.facts) else {
                 return Ok(None);
             };
+            if exact.as_ref().is_some_and(|current| current != &key) {
+                continue;
+            }
             let next = example.bind(self);
             match groups.entry(key) {
                 Entry::Vacant(slot) => {
@@ -405,6 +427,9 @@ impl Routine {
                     }
                 }
             }
+        }
+        if let Some(key) = exact {
+            return Ok(groups.remove(&key).and_then(|(_, preview)| preview));
         }
         let (examples, mut previews): (Vec<_>, Vec<_>) = groups
             .into_values()
