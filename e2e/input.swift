@@ -19,6 +19,54 @@ func key(_ code: CGKeyCode) {
     CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)?.post(tap: .cghidEventTap)
 }
 
+func chord(_ code: CGKeyCode, _ held: [(CGKeyCode, CGEventFlags)]) {
+    var flags = CGEventFlags()
+    for (modifier, flag) in held {
+        flags.insert(flag)
+        let down = CGEvent(keyboardEventSource: source, virtualKey: modifier, keyDown: true)
+        down?.flags = flags
+        down?.post(tap: .cghidEventTap)
+        usleep(20_000)
+    }
+    for pressed in [true, false] {
+        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: pressed)
+        event?.flags = flags
+        event?.post(tap: .cghidEventTap)
+        usleep(40_000)
+    }
+    for (modifier, flag) in held.reversed() {
+        flags.remove(flag)
+        let up = CGEvent(keyboardEventSource: source, virtualKey: modifier, keyDown: false)
+        up?.flags = flags
+        up?.post(tap: .cghidEventTap)
+        usleep(20_000)
+    }
+}
+
+func type(_ text: String) {
+    for unit in text.utf16 {
+        var character = unit
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+            event?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &character)
+            event?.post(tap: .cghidEventTap)
+            usleep(down ? 20_000 : 30_000)
+        }
+    }
+}
+
+func modifiers(_ names: ArraySlice<String>) -> [(CGKeyCode, CGEventFlags)] {
+    names.map { name in
+        switch name {
+        case "cmd": return (55, .maskCommand)
+        case "opt": return (58, .maskAlternate)
+        case "shift": return (56, .maskShift)
+        case "ctrl": return (59, .maskControl)
+        default: usage()
+        }
+    }
+}
+
 func display(_ x: Double, _ y: Double) {
     var found = [CGDirectDisplayID](repeating: 0, count: 1)
     var foundCount: UInt32 = 0
@@ -35,7 +83,7 @@ func display(_ x: Double, _ y: Double) {
 }
 
 func usage() -> Never {
-    FileHandle.standardError.write("usage: input click X Y | tab | esc | display X Y\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: input click X Y | tab | esc | return | type TEXT | key CODE [cmd|opt|shift|ctrl]... | display X Y\n".data(using: .utf8)!)
     exit(2)
 }
 
@@ -50,6 +98,11 @@ case "click":
     click(x, y)
 case "tab": key(48)
 case "esc": key(53)
+case "return": key(36)
+case "type" where args.count > 2: type(args[2])
+case "key" where args.count > 2:
+    guard let code = CGKeyCode(args[2]) else { usage() }
+    chord(code, modifiers(args.dropFirst(3)))
 case "display":
     let (x, y) = point()
     display(x, y)

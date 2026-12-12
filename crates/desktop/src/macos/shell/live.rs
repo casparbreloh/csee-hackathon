@@ -10,7 +10,7 @@ use super::{
 };
 use carry_agent::{
     Adapter, Change, OfferExit, Receipt, Target,
-    live::{Coordinator, Declined, Desk, LiveConfig, Offered},
+    live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Offered},
     table::Sheet,
     text::{Form, Slot},
 };
@@ -19,7 +19,10 @@ use carry_desktop::{
     preview::{CHANGED, UNREAD, items},
     shell::{Wake, progress},
 };
-use carry_observation::live_source::{LiveSource, SourceStatus};
+use carry_observation::{
+    changes::{ChangeConfig, Edit},
+    live_source::{LiveSource, SourceStatus},
+};
 use objc2::MainThreadMarker;
 use std::{
     env,
@@ -139,11 +142,18 @@ pub(super) fn open(config: &str) -> Result<Live> {
     for id in config.workflow_ids() {
         println!("Watching workflow {id}");
     }
+    let learns = config.learns();
     let (watch, coordinator) = config.into_parts();
     let root = env::var_os("CARRY_FILE_ROOT")
         .or_else(|| env::var_os("HOME"))
         .map(PathBuf::from)
         .ok_or("Set CARRY_FILE_ROOT to the folder that holds the workflow's files")?;
+    let watch = if learns {
+        println!("Learning from repeated edits");
+        watch.with_changes(ChangeConfig::new().with_file_root(&root))
+    } else {
+        watch
+    };
     let watch = watch.on_trigger(|| {
         wake::mark("trigger queued");
         wake::post(Wake::Trigger);
@@ -161,6 +171,14 @@ pub(super) fn open(config: &str) -> Result<Live> {
     })
 }
 
+fn kind(edit: &Edit) -> &'static str {
+    match edit {
+        Edit::Cell { .. } => "cells",
+        Edit::Field { .. } => "text",
+        Edit::FileMove { .. } => "file",
+    }
+}
+
 impl Live {
     fn drain(&mut self) {
         while let Some(trigger) = self.source.try_recv() {
@@ -170,6 +188,28 @@ impl Live {
             wake::took("observe", began.elapsed());
             if kept {
                 println!("Trigger: {workflow}");
+            }
+        }
+        while let Some(change) = self.source.try_recv_change() {
+            let (app, kind) = (&change.app.name, kind(&change.change));
+            match self.coordinator.notice(&change) {
+                Noticed::Recorded => println!(
+                    "Learn: recorded {kind} edit in {app} · {} in history",
+                    self.coordinator.history().len()
+                ),
+                Noticed::Own => {
+                    println!("Learn: Carry's own {kind} write in {app} is not an example")
+                }
+                Noticed::Rejected => println!("Learn: skipped a {kind} edit in {app}"),
+            }
+        }
+        while let Some(presence) = self.source.try_recv_presence() {
+            self.desk.stage = "arrive";
+            let began = Instant::now();
+            let landed = self.coordinator.arrive(&presence, &mut self.desk);
+            wake::took("arrive", began.elapsed());
+            if landed {
+                println!("Learn: landed on a new item in {}", presence.app.name);
             }
         }
     }
@@ -225,12 +265,15 @@ impl Watch for Live {
     fn rearm(&mut self) {
         self.source.resume();
         while self.source.try_recv().is_some() {}
+        while self.source.try_recv_change().is_some() {}
+        while self.source.try_recv_presence().is_some() {}
         self.coordinator.interrupt();
     }
 
     fn pause(&mut self) {
         self.source.pause();
         self.coordinator.interrupt();
+        self.coordinator.forget();
     }
 
     fn note(&self) -> Option<String> {
@@ -262,7 +305,9 @@ impl Watch for Live {
                 let built = |change: &Change| {
                     adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
                 };
-                let (result, trace) = self.coordinator.accept(offered, &mut self.desk, built);
+                let (result, trace) =
+                    self.coordinator
+                        .accept(offered, &mut self.desk, now_ms(), built);
                 let receipt = match result {
                     Ok(done) => {
                         for (change, result) in done.changes.iter().zip(&done.applied) {
