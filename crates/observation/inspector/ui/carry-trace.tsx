@@ -6,14 +6,15 @@ import { attemptOutcome, attemptTitle, elapsed, eventLabel, evidenceIds, field, 
 import { activeWatches, AttemptGraph, DetectionGraph, type Watch } from './carry-trace-graph';
 import { BrowseTraceInputs, EvidenceList, ObservationDetails } from './carry-trace-evidence';
 import { useCarryTrace } from './use-carry-trace';
+import type { Observation } from './observation';
 
 const colors: Record<Outcome, string> = { Held: 'yellow', Dropped: 'red', Shown: 'blue', Dismissed: 'gray', Verified: 'teal',
   Accepted: 'blue', Unverified: 'orange', 'In progress': 'gray' };
 
 type Selection = { kind: 'attempt'; id: number } | { kind: 'event'; id: number } | { kind: 'watch'; id: string };
 
-type EventDetailsProps = { event?: TraceEvent; inputs?: TraceInputs; onEvidence(id: string): void; onGraph(id: number): void };
-function EventDetails({ event, inputs, onEvidence, onGraph }: EventDetailsProps) {
+type EventDetailsProps = { event?: TraceEvent; observations?: ReadonlyMap<string, Observation>; onEvidence(id: string): void; onGraph(id: number): void };
+function EventDetails({ event, observations, onEvidence, onGraph }: EventDetailsProps) {
   const attempt = event?.attempt_id;
   return <aside className="carry-details" aria-label="Event details">
     {!event ? <div className="carry-placeholder"><IconBraces size={26} aria-hidden/><p>Select an item to inspect</p></div> : <>
@@ -29,7 +30,7 @@ function EventDetails({ event, inputs, onEvidence, onGraph }: EventDetailsProps)
           <div className="carry-field" key={key}><dt>{words(key)}</dt><dd>{field(value)}</dd></div>
         ))}
       </dl>
-      <EvidenceList ids={evidenceIds(event)} inputs={inputs} onEvidence={onEvidence}/>
+      <EvidenceList ids={evidenceIds(event)} observations={observations} onEvidence={onEvidence}/>
       {attempt != null && <Button className="mt-2" size="xs" variant="subtle" leftSection={<IconSitemap size={14}/>} onClick={() => onGraph(attempt)}>View attempt graph</Button>}
     </>}
   </aside>;
@@ -47,7 +48,7 @@ function TraceWarning({ children }: { children: string }) {
   return <p role="status" className="carry-warning"><IconAlertTriangle size={17} aria-hidden/>{children}</p>;
 }
 
-export function CarryTrace({ mode }: { mode: InspectorMode }) {
+export function CarryTrace({ mode, liveObservations }: { mode: InspectorMode; liveObservations: ReadonlyMap<string, Observation> }) {
   const feed = useCarryTrace(mode.mode);
   const [recording, setRecording] = useState<TraceRun>();
   const [attachment, setAttachment] = useState<{ runId: string; inputs: TraceInputs }>();
@@ -76,7 +77,8 @@ export function CarryTrace({ mode }: { mode: InspectorMode }) {
   const incomplete = recording ? !recording.complete : saved && !!feed.header && (feed.complete === false || disconnected);
   const gaps = events.some(event => event.fact.kind === 'gap') || (!recording && (feed.missing || (feed.complete && feed.lossless === false)));
   const filename = recording?.filename ?? (saved ? mode.filename : undefined);
-  const observation = evidence ? inputs?.observations.get(evidence) : undefined;
+  const observations = live ? liveObservations : inputs?.observations;
+  const observation = evidence ? observations?.get(evidence) : undefined;
   const source = saved ? filename ?? 'Saved run' : live ? 'Live run' : 'No live trace connected';
 
   function changeSource() {
@@ -178,9 +180,9 @@ export function CarryTrace({ mode }: { mode: InspectorMode }) {
             {attempts.size === 0 && <div className="carry-placeholder"><IconActivity size={24} aria-hidden/><h3>No attempts recorded</h3></div>}
           </section>
         </div>
-        {selectedWatch ? <DetectionGraph watch={selectedWatch} inputs={inputs} onEvidence={setEvidence}/>
-          : selectedAttempt ? <AttemptGraph attempt={selectedAttempt} inputs={inputs} onEvidence={setEvidence} onEvent={selectEvent}/>
-          : (timeline.length > 0 || watches.size > 0) && <EventDetails event={selectedEvent} inputs={inputs} onEvidence={setEvidence} onGraph={selectAttempt}/>}
+        {selectedWatch ? <DetectionGraph watch={selectedWatch} observations={observations} onEvidence={setEvidence}/>
+          : selectedAttempt ? <AttemptGraph attempt={selectedAttempt} observations={observations} onEvidence={setEvidence} onEvent={selectEvent}/>
+          : (timeline.length > 0 || watches.size > 0) && <EventDetails event={selectedEvent} observations={observations} onEvidence={setEvidence} onGraph={selectAttempt}/>}
       </div>
     </> : <div className="carry-workspace carry-placeholder">
       <IconActivity size={24} aria-hidden/>

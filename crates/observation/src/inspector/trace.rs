@@ -1,4 +1,7 @@
-use super::infra::{InspectorMode, encode, local_requests_only};
+use super::{
+    Inspector,
+    infra::{InspectorMode, encode, local_requests_only, observation_routes},
+};
 use async_stream::stream;
 use axum::{
     Json, Router,
@@ -19,7 +22,10 @@ use tower_http::services::ServeDir;
 
 #[derive(Clone)]
 pub enum TraceFeed {
-    Live(Subscription),
+    Live {
+        trace: Subscription,
+        inspector: Inspector,
+    },
     Saved {
         recording: Arc<Recording>,
         filename: Option<String>,
@@ -28,18 +34,23 @@ pub enum TraceFeed {
 
 impl TraceFeed {
     pub fn router(self, address: SocketAddr, assets: PathBuf) -> Router {
+        let observations = match &self {
+            Self::Live { inspector, .. } => observation_routes(inspector.clone(), None),
+            Self::Saved { .. } => Router::new(),
+        };
         Router::new()
             .route("/api/carry-trace", get(events))
             .route("/api/inspector-mode", get(mode))
-            .fallback_service(ServeDir::new(assets))
             .with_state(self)
+            .merge(observations)
+            .fallback_service(ServeDir::new(assets))
             .layer(middleware::from_fn_with_state(address, local_requests_only))
     }
 }
 
 async fn mode(State(feed): State<TraceFeed>) -> Json<InspectorMode> {
     Json(match feed {
-        TraceFeed::Live(_) => InspectorMode::LiveTrace,
+        TraceFeed::Live { .. } => InspectorMode::LiveTrace,
         TraceFeed::Saved { filename, .. } => InspectorMode::SavedTrace { filename },
     })
 }
@@ -47,7 +58,7 @@ async fn mode(State(feed): State<TraceFeed>) -> Json<InspectorMode> {
 async fn events(State(feed): State<TraceFeed>) -> Response {
     let events = stream! {
         match feed {
-            TraceFeed::Live(mut trace) => {
+            TraceFeed::Live { mut trace, .. } => {
                 yield Ok::<_, Infallible>(encode("header", trace.header()));
                 let mut tick = tokio::time::interval(Duration::from_millis(100));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

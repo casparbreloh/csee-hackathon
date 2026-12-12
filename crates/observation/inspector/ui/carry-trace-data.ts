@@ -1,5 +1,4 @@
-import { record } from './observation';
-import { isInputObservation, type InputObservation } from './carry-trace-observation';
+import { isObservation, record, type Observation } from './observation';
 
 export type InspectorMode = { mode: 'events' | 'live-trace' | 'saved-trace'; filename?: string };
 export type TraceHeader = { record: 'header'; version: 2; run_id: string; started_unix_us: number };
@@ -12,7 +11,7 @@ export type TraceEvent = {
 export type TraceRun = {
   header: TraceHeader; events: TraceEvent[]; complete: boolean; lossless: boolean; filename?: string;
 };
-export type TraceInputs = { observations: Map<string, InputObservation>; incomplete: boolean; filename: string };
+export type TraceInputs = { observations: Map<string, Observation>; incomplete: boolean; filename: string };
 export type TraceInputNode = { title: string; observation_id: string | null; seen: boolean };
 
 export function traceInputNodes(value: unknown): TraceInputNode[] {
@@ -85,7 +84,7 @@ export async function readTraceInputs(file: File, runId: string): Promise<TraceI
   if (!record(header) || header.record !== 'header' || header.version !== 1 || typeof header.run_id !== 'string')
     throw new Error('Expected a Carry inputs version 1 header.');
   if (header.run_id !== runId) throw new Error('Inputs belong to a different Carry run.');
-  const observations = new Map<string, InputObservation>();
+  const observations = new Map<string, Observation>();
   let complete = false;
   let missed = 0;
   for (let index = 1; index < lines.length - 1; index++) {
@@ -93,7 +92,7 @@ export async function readTraceInputs(file: File, runId: string): Promise<TraceI
     if (complete || !record(value)) throw new Error(`Invalid Carry input record at line ${index + 1}.`);
     if (value.record === 'input' && record(value.input)) {
       if (value.input.kind === 'observation') {
-        if (!isInputObservation(value.input.event)) throw new Error(`Invalid observation at line ${index + 1}.`);
+        if (!isObservation(value.input.event)) throw new Error(`Invalid observation at line ${index + 1}.`);
         const event = value.input.event;
         if (observations.has(event.event_id)) throw new Error(`Duplicate observation ID at line ${index + 1}.`);
         observations.set(event.event_id, event);

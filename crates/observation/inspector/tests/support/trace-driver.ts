@@ -63,6 +63,20 @@ export class TraceDriver {
     this.stream.write(`event: ${kind}\ndata: ${JSON.stringify(value)}\n\n`);
   }
   async openTraceTab() { await this.page.getByRole('tab', { name: 'Carry Trace' }).click(); }
+  async publishLiveEvidence() {
+    await this.inspector.waitForEventSubscription();
+    await this.inspector.publishSelection('fixture:8');
+  }
+  async shouldShowLiveEvidenceInEvents() {
+    await this.inspector.switchView('Events');
+    await this.inspector.shouldShowEvents(['fixture:8']);
+    await this.inspector.selectEvent('fixture:8');
+    await this.inspector.shouldShowDetails('fixture:8');
+  }
+  async dismissEvidence() {
+    await this.page.keyboard.press('Escape');
+    await expect(this.page.getByRole('dialog', { name: 'Evidence observation' })).toBeHidden();
+  }
   private async openFile(label: string, filename: string, body: string) {
     const chooser = this.page.waitForEvent('filechooser');
     await this.page.getByRole('button', { name: label, exact: true }).click();

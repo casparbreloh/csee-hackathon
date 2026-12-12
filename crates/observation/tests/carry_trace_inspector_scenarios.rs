@@ -2,15 +2,20 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use carry_observation::inspector::{Inspector, TraceFeed};
+use carry_observation::{
+    event_workflow::Workflow,
+    inspector::{Inspector, TraceFeed},
+    live_source::{LiveSource, SourceStatus, WatchConfig},
+    request_profiles::RequestProfiles,
+};
 use carry_trace::{
-    Cause, Collector, Fact,
+    Collector,
     recording::{Recorder, Recording},
 };
 use http_body_util::BodyExt;
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Cursor, Read, Write},
     net::{SocketAddr, TcpStream},
     process::{Child, Command, Stdio},
     sync::{Arc, mpsc},
@@ -32,9 +37,17 @@ async fn the_desktop_trace_router_serves_the_frontend_in_live_mode() {
     let collector = Collector::new(4);
     let assets = tempfile::tempdir().unwrap();
     fs::write(assets.path().join("index.html"), "Carry Inspector fixture").unwrap();
-    let router = TraceFeed::Live(collector.subscribe()).router(address(), assets.path().into());
+    let router = TraceFeed::Live {
+        trace: collector.subscribe(),
+        inspector: Inspector::new(),
+    }
+    .router(address(), assets.path().into());
 
     should_report_mode(router.clone(), serde_json::json!({"mode": "live-trace"})).await;
+    assert_eq!(
+        get(router.clone(), "/api/events").await.status(),
+        StatusCode::OK
+    );
     let page = get(router, "/").await;
     assert_eq!(page.status(), StatusCode::OK);
     assert_eq!(
@@ -44,28 +57,34 @@ async fn the_desktop_trace_router_serves_the_frontend_in_live_mode() {
 }
 
 #[tokio::test]
-async fn trace_mode_metadata_rejects_another_host_or_origin() {
+async fn live_inspector_endpoints_reject_another_host_or_origin() {
     let collector = Collector::new(4);
     let assets = tempfile::tempdir().unwrap();
-    let router = TraceFeed::Live(collector.subscribe()).router(address(), assets.path().into());
+    let router = TraceFeed::Live {
+        trace: collector.subscribe(),
+        inspector: Inspector::new(),
+    }
+    .router(address(), assets.path().into());
 
-    for (host, origin) in [
-        ("example.invalid:8787", "http://127.0.0.1:8787"),
-        ("127.0.0.1:8787", "https://example.invalid"),
-    ] {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/inspector-mode")
-                    .header("host", host)
-                    .header("origin", origin)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    for path in ["/api/inspector-mode", "/api/events", "/api/carry-trace"] {
+        for (host, origin) in [
+            ("example.invalid:8787", "http://127.0.0.1:8787"),
+            ("127.0.0.1:8787", "https://example.invalid"),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header("host", host)
+                        .header("origin", origin)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
     }
 }
 
@@ -90,27 +109,31 @@ fn saved_trace_cli_streams_without_built_assets() {
 }
 
 #[tokio::test]
-async fn inspector_streams_the_hosts_match_without_starting_capture() {
-    let collector = Collector::new(4);
-    collector
-        .producer()
-        .attempt(Cause {
-            session_id: "fictional".into(),
-            cursor: 9,
-            observation_id: "finder-match".into(),
-            evidence_event_ids: ["numbers-selection".into(), "finder-match".into()],
-        })
-        .emit(
-            carry_trace::Emitter::Observation,
-            Fact::Matched {
-                workflow: "numbers-to-finder".into(),
-            },
-            None,
-        );
-
+async fn inspector_streams_one_capture_to_both_tabs_with_identical_evidence_ids() {
+    let collector = Collector::new(32);
+    let inspector = Inspector::new();
     let address = address();
     let assets = tempfile::tempdir().unwrap();
-    let router = TraceFeed::Live(collector.subscribe()).router(address, assets.path().into());
+    let router = TraceFeed::Live {
+        trace: collector.subscribe(),
+        inspector: inspector.clone(),
+    }
+    .router(address, assets.path().into());
+    let observations = get(router.clone(), "/api/events").await;
+    assert_eq!(observations.status(), StatusCode::OK);
+
+    let workflow = Workflow::from_json(include_str!("../workflows/numbers-finder.json")).unwrap();
+    let publisher = inspector.clone();
+    let config = WatchConfig::new(RequestProfiles::default())
+        .with_workflow(workflow)
+        .with_trace(collector.producer())
+        .on_observation(move |event| publisher.publish_captured(event));
+    let source = LiveSource::replay_observations(
+        config,
+        Cursor::new(include_bytes!("fixtures/purchase/live-loop-handoff.ndjson")),
+        Duration::ZERO,
+    );
+    assert_eq!(source.wait(Duration::from_secs(2)), SourceStatus::Finished);
     let response = router
         .clone()
         .oneshot(
@@ -136,19 +159,29 @@ async fn inspector_streams_the_hosts_match_without_starting_capture() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    let trace = receive_until(response, "\"kind\":\"matched\"").await;
+    let observations = receive_until(observations, "live-loop-handoff:6").await;
+    assert!(trace.contains("event: header"));
+    assert!(trace.contains("event: trace"));
+    assert!(trace.contains("numbers-to-finder"));
+    assert!(observations.contains("event: observation"));
+    for id in ["live-loop-handoff:3", "live-loop-handoff:6"] {
+        assert!(trace.contains(id) && observations.contains(id));
+    }
+}
+
+async fn receive_until(response: axum::response::Response, marker: &str) -> String {
     let mut body = response.into_body();
     let mut received = String::new();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while !received.contains("finder-match") {
+        while !received.contains(marker) {
             let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
             received.push_str(std::str::from_utf8(&data).unwrap());
         }
     })
     .await
     .unwrap();
-    assert!(received.contains("event: header"));
-    assert!(received.contains("event: trace"));
-    assert!(received.contains("numbers-to-finder"));
+    received
 }
 
 #[tokio::test]

@@ -62,20 +62,23 @@ pub(super) fn router(
     assets: PathBuf,
     capture: Option<CaptureOptions>,
 ) -> Router {
-    let state = StreamState {
-        inspector,
-        capture,
-        start: Arc::new(Once::new()),
-    };
-    Router::new()
-        .route("/api/events", get(events))
+    observation_routes(inspector, capture)
         .route(
             "/api/inspector-mode",
             get(async || Json(InspectorMode::Events)),
         )
         .fallback_service(ServeDir::new(assets))
-        .with_state(state)
         .layer(middleware::from_fn_with_state(address, local_requests_only))
+}
+
+pub(super) fn observation_routes(inspector: Inspector, capture: Option<CaptureOptions>) -> Router {
+    Router::new()
+        .route("/api/events", get(events))
+        .with_state(StreamState {
+            inspector,
+            capture,
+            start: Arc::new(Once::new()),
+        })
 }
 
 pub(super) async fn local_requests_only(

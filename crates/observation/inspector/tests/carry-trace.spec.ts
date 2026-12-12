@@ -54,6 +54,23 @@ test('updates the live outcome only after every effect is verified and survives 
   await trace.shouldShowMatchDetails();
 });
 
+test('switches between live Events and Carry Trace with the same observation IDs', async () => {
+  await trace.open('live-trace');
+  await trace.shouldShowConnected();
+  await trace.publishLiveEvidence();
+  trace.startAttempt();
+
+  await trace.selectAttempt();
+  await trace.shouldShowWorkflowGraph();
+  await trace.inspectEvidence();
+  await trace.shouldShowOriginalObservation();
+  await trace.dismissEvidence();
+  await trace.shouldShowLiveEvidenceInEvents();
+
+  await trace.openTraceTab();
+  await trace.shouldShowMatchDetails();
+});
+
 test('follows evidence from the matching local inputs file', async () => {
   await trace.open();
   await trace.openTraceTab();

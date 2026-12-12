@@ -202,13 +202,21 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         wake::post(Wake::Trigger);
     });
     let (trace, inputs) = TraceHost::open(collector)?;
-    let watch = match inputs.clone() {
-        Some(inputs) => watch.on_observation(move |event| {
-            inputs.record(Input::Observation {
-                event: Box::new(event.clone()),
-            })
-        }),
-        None => watch,
+    let observations = trace.observations().cloned();
+    let input_sink = inputs.clone();
+    let watch = if observations.is_some() || input_sink.is_some() {
+        watch.on_observation(move |event| {
+            if let Some(inspector) = &observations {
+                inspector.publish_captured(event);
+            }
+            if let Some(inputs) = &input_sink {
+                inputs.record(Input::Observation {
+                    event: Box::new(event.clone()),
+                });
+            }
+        })
+    } else {
+        watch
     };
     Ok(Live {
         trace,
@@ -485,6 +493,9 @@ impl Watch for Live {
 
     async fn due(&mut self) -> Result<Option<Staged>> {
         if let SourceStatus::Failed(reason) = self.source.status() {
+            if let Some(inspector) = self.trace.observations() {
+                inspector.capture_failed(reason.clone());
+            }
             return Err(format!("Capture stopped: {reason}").into());
         }
         self.drain();

@@ -99,6 +99,12 @@ impl Inspector {
         super::infra::router(self.clone(), address, assets, capture)
     }
 
+    pub fn publish_captured(&self, observation: &Observation) {
+        if self.purchase_mode() || self.events.receiver_count() > 0 {
+            self.publish(observation.clone());
+        }
+    }
+
     pub fn publish(&self, observation: Observation) {
         let mut purchase = self
             .purchase

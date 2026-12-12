@@ -124,6 +124,10 @@ export class InspectorDriver {
     await this.page.getByRole('tablist', { name: 'Inspector views' }).getByRole('tab', { name, exact: true }).click();
   }
 
+  async waitForEventSubscription() {
+    await expect.poll(() => this.subscriptions).toBeGreaterThan(0);
+  }
+
   async publishSelection(id: string, selection: Record<string, unknown> = requestSelection.selection, windowTitle: string | null = requestSelection.window_title) {
     this.emit(fixture(id, { ...requestSelection, selection, window_title: windowTitle }));
     await this.waitForDispatch(id);

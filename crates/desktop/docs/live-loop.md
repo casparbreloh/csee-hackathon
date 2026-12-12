@@ -36,7 +36,7 @@ CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- -
 
 ### Live Trace Inspector
 
-- Set `CARRY_TRACE_INSPECTOR_PORT` to serve the running Desktop trace on loopback. Open `/` for the Inspector or `/api/carry-trace` for the SSE stream. The Inspector does not start separate capture.
+- Set `CARRY_TRACE_INSPECTOR_PORT` to serve both live **Events** and **Carry Trace** in one loopback Inspector. The `/api/events` and `/api/carry-trace` streams share Carry’s existing capture; no second capture starts. **Events** can include private app content, so use fictional data and do not forward the port.
 - `CARRY_TRACE_INSPECTOR_ASSETS` overrides the build checkout’s `crates/observation/inspector/dist`. Point it only at the built frontend directory, not a directory with recordings or other private files. Without built assets, the stream still works and `/` can return 404.
 
 ## Routine templates

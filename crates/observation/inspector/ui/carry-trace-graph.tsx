@@ -1,8 +1,8 @@
 import { Fragment, type ReactNode } from 'react';
 import { IconArrowDown } from '@tabler/icons-react';
-import { inputApp } from './carry-trace-observation';
+import { appName, type Observation } from './observation';
 import { attemptTitle, eventLabel, evidenceIds, inputLabel, nextInputLabel, traceInputNodes,
-  type Attempt, type TraceEvent, type TraceInputNode, type TraceInputs } from './carry-trace-data';
+  type Attempt, type TraceEvent, type TraceInputNode } from './carry-trace-data';
 import { EvidenceList } from './carry-trace-evidence';
 
 function FlowNode({ title, children, recorded }: { title: string; children?: ReactNode; recorded: boolean }) {
@@ -24,22 +24,22 @@ const stages = [
   { title: 'Apply and verify', kind: ['effect', 'execution_finished'] },
 ];
 
-export function AttemptGraph({ attempt, inputs, onEvidence, onEvent }: {
-  attempt: Attempt; inputs?: TraceInputs; onEvidence(id: string): void; onEvent(sequence: number): void;
+export function AttemptGraph({ attempt, observations, onEvidence, onEvent }: {
+  attempt: Attempt; observations?: ReadonlyMap<string, Observation>; onEvidence(id: string): void; onEvent(sequence: number): void;
 }) {
   const origin = attemptTitle(attempt);
   const ids = [...new Set(attempt.events.flatMap(evidenceIds))];
   const observedInputs = attempt.events.filter(event => event.fact.kind === 'inputs').flatMap(event => traceInputNodes(event.fact.inputs));
   const evidence: TraceInputNode[] = observedInputs.length ? observedInputs : ids.map(id => {
-    const observation = inputs?.observations.get(id);
-    return { title: (observation && inputApp(observation)) || 'Evidence observation', seen: true, observation_id: id };
+    const observation = observations?.get(id);
+    return { title: (observation && appName(observation)) || 'Evidence observation', seen: true, observation_id: id };
   });
   return <aside className="carry-details carry-graph" aria-label={`Graph for attempt ${attempt.id}`}>
     <p className="mb-1 text-xs text-muted">Attempt {attempt.id}</p>
     <h2 className="mb-3 text-[13px] font-semibold">{origin}</h2>
     {evidence.length ? <>
       <div className="carry-inputs" aria-label="Detection evidence">
-        {evidence.map((input, index) => <InputNode key={index} input={input} inputs={inputs} onEvidence={onEvidence}/>)}
+        {evidence.map((input, index) => <InputNode key={index} input={input} observations={observations} onEvidence={onEvidence}/>)}
       </div>
       {evidence.length > 1 && <div className="carry-merge" aria-hidden="true"/>}
       <Edge recorded/>
@@ -62,9 +62,9 @@ export type Watch = {
   inputs: TraceInputNode[]; next: string;
 };
 
-function InputNode({ input, inputs, onEvidence }: { input: TraceInputNode; inputs?: TraceInputs; onEvidence(id: string): void }) {
+function InputNode({ input, observations, onEvidence }: { input: TraceInputNode; observations?: ReadonlyMap<string, Observation>; onEvidence(id: string): void }) {
   return <FlowNode title={inputLabel(input.title)} recorded={input.seen}>
-    {input.observation_id ? <EvidenceList ids={[input.observation_id]} inputs={inputs} onEvidence={onEvidence}/>
+    {input.observation_id ? <EvidenceList ids={[input.observation_id]} observations={observations} onEvidence={onEvidence}/>
       : <p className="text-muted">{input.seen ? 'Observed' : 'Waiting'}</p>}
   </FlowNode>;
 }
@@ -82,12 +82,12 @@ export function activeWatches(events: TraceEvent[]) {
   return watches;
 }
 
-export function DetectionGraph({ watch, inputs, onEvidence }: { watch: Watch; inputs?: TraceInputs; onEvidence(id: string): void }) {
+export function DetectionGraph({ watch, observations, onEvidence }: { watch: Watch; observations?: ReadonlyMap<string, Observation>; onEvidence(id: string): void }) {
   return <aside className="carry-details carry-graph" aria-label={`Detection graph for ${watch.title}`}>
     <p className="mb-1 text-xs text-muted">{watch.source === 'workflow' ? 'Configured workflow' : 'Learning'}</p>
     <h2 className="mb-3 text-[13px] font-semibold">{watch.title}</h2>
     <div className="carry-inputs" aria-label="Detector inputs">
-      {watch.inputs.map((input, index) => <InputNode key={index} input={input} inputs={inputs} onEvidence={onEvidence}/>)}
+      {watch.inputs.map((input, index) => <InputNode key={index} input={input} observations={observations} onEvidence={onEvidence}/>)}
     </div>
     {watch.inputs.length > 1 && <div className="carry-merge" aria-hidden="true"/>}
     <Edge recorded={false}/>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Badge, Button, MantineProvider, Tabs, createTheme } from '@mantine/core';
 import { CarryTrace } from './carry-trace';
@@ -12,8 +12,7 @@ import { emptyFilters, useInspector } from './use-inspector';
 import { WorkflowTimeline } from './workflow-timeline';
 import './styles.css';
 
-function ObservationInspector() {
-  const state = useInspector();
+function ObservationInspector({ state }: { state: ReturnType<typeof useInspector> }) {
   const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null);
   const apps = state.events.flatMap(({ observation }) => { const name = appName(observation); return name ? [name] : []; });
   const kinds = state.events.map(({ observation }) => observation.kind);
@@ -49,6 +48,9 @@ function ObservationInspector() {
 
 function Inspector() {
   const mode = useInspectorMode();
+  const eventsAvailable = !!mode && mode.mode !== 'saved-trace';
+  const state = useInspector(eventsAvailable);
+  const observations = useMemo(() => new Map(state.events.map(({ observation }) => [observation.event_id, observation])), [state.events]);
   return <>
     <a className="sr-only focus:not-sr-only" href="#inspector">Skip to event inspector</a>
     <main id="inspector" className="mx-auto min-h-screen max-w-450 px-4 pt-4 pb-8 text-ink lg:px-9">
@@ -58,9 +60,9 @@ function Inspector() {
           <Tabs.Tab value="events">Events</Tabs.Tab><Tabs.Tab value="trace">Carry Trace</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="events">
-          {mode.mode === 'events' ? <ObservationInspector/> : <p className="mt-4 rounded-md border border-line bg-white p-3 text-sm">Observation capture is not available in this Inspector session.</p>}
+          {eventsAvailable ? <ObservationInspector state={state}/> : <p className="mt-4 rounded-md border border-line bg-white p-3 text-sm">Observation capture is not available in this Inspector session.</p>}
         </Tabs.Panel>
-        <Tabs.Panel value="trace"><CarryTrace mode={mode}/></Tabs.Panel>
+        <Tabs.Panel value="trace"><CarryTrace mode={mode} liveObservations={observations}/></Tabs.Panel>
       </Tabs>}
     </main>
   </>;

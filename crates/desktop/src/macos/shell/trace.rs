@@ -2,7 +2,7 @@ use super::Result;
 use carry_agent::live::DecisionCheckpoint;
 use carry_observation::{
     capture::Observation,
-    inspector::{TraceFeed, default_assets},
+    inspector::{Inspector, TraceFeed, default_assets},
 };
 use carry_trace::{
     Collector,
@@ -22,6 +22,7 @@ pub(super) struct TraceHost {
     recorder: Option<Recorder>,
     replay: Option<InputRecorder<Input>>,
     inspector: Option<Runtime>,
+    observations: Option<Inspector>,
 }
 
 #[derive(Serialize)]
@@ -92,11 +93,16 @@ impl TraceHost {
         } else {
             (None, None)
         };
-        let inspector = if let Some(listener) = listener {
+        let (inspector, observations) = if let Some(listener) = listener {
             let address = listener.local_addr()?;
             let assets = env::var_os("CARRY_TRACE_INSPECTOR_ASSETS")
                 .map_or_else(default_assets, PathBuf::from);
-            let router = TraceFeed::Live(collector.subscribe()).router(address, assets);
+            let observations = Inspector::new();
+            let router = TraceFeed::Live {
+                trace: collector.subscribe(),
+                inspector: observations.clone(),
+            }
+            .router(address, assets);
             println!("Carry Inspector stream: http://{address}/api/carry-trace");
             println!("Carry Inspector: http://{address}/");
             listener.set_nonblocking(true)?;
@@ -114,9 +120,9 @@ impl TraceHost {
                     eprintln!("Carry Inspector stopped: {error}");
                 }
             });
-            Some(runtime)
+            (Some(runtime), Some(observations))
         } else {
-            None
+            (None, None)
         };
         Ok((
             Self {
@@ -124,9 +130,14 @@ impl TraceHost {
                 recorder,
                 replay,
                 inspector,
+                observations,
             },
             inputs,
         ))
+    }
+
+    pub(super) fn observations(&self) -> Option<&Inspector> {
+        self.observations.as_ref()
     }
 
     pub(super) fn finish(&mut self, healthy: bool) -> Result<()> {
