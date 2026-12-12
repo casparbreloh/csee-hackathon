@@ -7,6 +7,7 @@
 | Item | Use |
 | --- | --- |
 | `WatchConfig::new(profiles).with_workflow(workflow)` | Add workflows; `with_decisions(workflow, mode)` adds one with a decision mode. Workflows run independently over the same frames. |
+| `WatchConfig::on_trigger(wake)` | Optional. The worker calls `wake` right after it queues each trigger. Callers that own an event loop use it to wake up and `try_recv` at once instead of polling. `wake` runs on the worker thread; keep it short. |
 | `LiveSource::capture(config, request_permission)` | Starts opt-in scoped capture on a worker thread. Mail sampling is on only if a workflow waits for `mail.request_id`. |
 | `LiveSource::replay_observations(config, reader, interval)` | Replays Observation NDJSON or an [Inspector recording](inspector.md#record-and-replay) from its capture context. |
 | `LiveSource::replay_signals(config, reader, interval)` | Replays `SignalFrame` NDJSON, for example signals from [app profiles](app-profiles.md). |
@@ -15,7 +16,7 @@
 | `progress()` | One `WorkflowProgress` per workflow: `state` (`watching`, `pending`, `held`, `candidate`) and the latest steps with labels, signal names and evidence IDs. |
 | `Watch` | The synchronous core behind the source, for callers that own the event loop (the Inspector). |
 
-`try_recv` never blocks, so a main-thread poller such as the menu-bar shell's `Watch::due` can call it on each tick. `LiveSource` is `Send`; own it on the thread that polls it.
+`try_recv` never blocks, so a main-thread loop such as the menu-bar shell's `Watch::due` can call it whenever `on_trigger` wakes it. `LiveSource` is `Send`; own it on the thread that polls it.
 
 A `Trigger` contains:
 
