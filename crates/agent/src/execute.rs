@@ -121,7 +121,7 @@ impl Trace {
             Some(Applied::Outcome(outcome)) => Some(*outcome),
             _ => None,
         };
-        self.feedback = Feedback::Accepted(Execution {
+        self.feedback = Feedback::Executed(Execution {
             start,
             duration: timer.elapsed(),
             outcome,

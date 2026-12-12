@@ -68,10 +68,12 @@ A perfect run has eight correct decisions and **three verified moves out of five
 
 Set `LANGFUSE_BASE_URL` to your project’s HTTPS origin, plus `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the process environment. Omit all three to disable export. Only loopback endpoints allow plain HTTP. Keep keys out of fixture files.
 
-The desktop and replay example export after the interaction. An export failure leaves the decision and verification result intact. The evaluation runner reports export errors separately. Look up a trace ID from the JSON output in Langfuse. Inspect the agent span, its model generation and, on acceptance, the move and readback span. The evaluation environment separates simulated actions from desktop feedback.
+The desktop and replay example export after the interaction. An export failure leaves the decision and verification result intact. The evaluation runner reports export errors separately. Look up a trace ID from the JSON output in Langfuse. Inspect the agent span and any model generation or execution spans. The evaluation environment separates simulated actions from desktop feedback.
 
 - `decision_correct` counts errors as failures. `wrong_offer` measures incorrect offers among offers. `unwanted_interruption` counts both questions and offers on quiet cases. The summary counts every expected Wait in `quiet_cases`, even when the model fails.
-- `accepted` records a pick or dismissal. `verified_completion` and `context_changed` apply to accepted offers. `outcome_correct` compares the actual outcome to the expected one on simulated accepts.
+- Tab scores `accepted=1` and Esc scores `accepted=0`. A visible offer that expires sets `timed_out=true` on the agent output. Timeout, focus loss and unrelated input leave acceptance unscored.
+- If the Tab recheck finds a changed sheet or file, the agent reports `context_changed` with `context_changed=1` and `verified_completion=0`. Nothing ran, so there is no `move-and-verify` span. A change detected inside `move_if_current` produces the same scores with the actual call recorded.
+- `outcome_correct` compares the actual outcome to the expected one on simulated accepts.
 - `verified_completion` is 1 only when at least one effect ran and all effects verified. An empty acceptance reports `no_effects`.
 - The `move-and-verify` tool span records `move_if_current_calls` and `read_request_calls`, including failures and confirmations. Each method’s `_ms` field sums elapsed milliseconds and is absent for zero calls. The ordered `effects` metadata repeats these fields per desk, with zero calls for skipped desks.
 - `latency_ms` measures model decisions before interaction or export, including wrong decisions. Failed or skipped calls have a null row latency and no latency score. The summary reports `latency_samples` and their `mean_latency_ms`, which is null for zero samples. Generation spans include model and available token counts.

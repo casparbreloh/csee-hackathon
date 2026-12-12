@@ -8,8 +8,8 @@ use self::{
     suggestion::{Area, Card, Pick},
 };
 use carry_agent::{
-    Change, Context, Decision, DecisionError, Demonstration, Proposal, PurchaseDesk, Request,
-    Trace, model_name, openai_client,
+    Change, Context, Decision, DecisionError, Demonstration, OfferExit, Proposal, PurchaseDesk,
+    Request, Trace, model_name, openai_client,
 };
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
@@ -267,13 +267,19 @@ fn present<E: Eq, D: Demo<E>>(
         }
         None => suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?,
     };
-    if pick != Some(Pick::Primary) {
-        trace.dismiss();
-        return Ok(());
-    }
-    if refresh()?.is_none() {
-        let cancelled = Card::receipt("Something changed. Nothing was done.", false);
-        suggestion::show(anchor, &cancelled, 2.5, mtm);
+    let exit = match pick {
+        Pick::Primary if refresh()?.is_some() => None,
+        Pick::Primary => {
+            let cancelled = Card::receipt("Something changed. Nothing was done.", false);
+            suggestion::show(anchor, &cancelled, 2.5, mtm);
+            Some(OfferExit::ContextChanged)
+        }
+        Pick::Dismissed => Some(OfferExit::Dismissed),
+        Pick::TimedOut => Some(OfferExit::TimedOut),
+        Pick::Interrupted | Pick::Alternative => return Ok(()),
+    };
+    if let Some(exit) = exit {
+        trace.end_offer(exit);
         return Ok(());
     }
     let mut desks: Vec<&mut dyn PurchaseDesk<Error = Box<dyn Error>>> = vec![desk];

@@ -10,8 +10,8 @@ pub use credentials::{openai_client, project_openai_config};
 pub use execute::Applied;
 pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Change, Plan, Proposal, Question};
-pub use trace::Trace;
 use trace::Usage;
+pub use trace::{OfferExit, Trace};
 
 pub use decision::{Context, DecisionError, Demonstration};
 pub use matching::{ExampleFacts, Facts, MatchContext, Matcher};
