@@ -230,7 +230,7 @@ async fn unsafe_or_ambiguous_evidence_stays_quiet() {
 }
 
 #[tokio::test]
-async fn only_the_last_tab_applies_the_whole_preview_and_records_one_trace() {
+async fn one_tab_applies_the_whole_preview_and_records_one_trace() {
     use carry::Key;
     let changes = vec![
         lane(),
@@ -240,11 +240,11 @@ async fn only_the_last_tab_applies_the_whole_preview_and_records_one_trace() {
         },
     ];
     for (key, outcome, accepted) in [
-        (Key::Tab(0), "superseded", None),
-        (Key::Tab(1), "superseded", None),
-        (Key::Tab(3), "superseded", None),
+        (Key::Hidden, "superseded", None),
+        (Key::Moved, "superseded", None),
+        (Key::Expired, "expired", None),
         (Key::Escape, "dismissed", Some(0)),
-        (Key::Tab(2), "verified", Some(1)),
+        (Key::Tab, "verified", Some(1)),
     ] {
         let desk = Desk::new();
         let mut agent = Agent::default();
@@ -254,14 +254,14 @@ async fn only_the_last_tab_applies_the_whole_preview_and_records_one_trace() {
         else {
             panic!()
         };
-        let trace = review
-            .present(|_, before, proposed, _| {
-                assert!(desk.0.borrow().fields.values().all(String::is_empty));
-                assert_eq!(before, &*desk.0.borrow());
-                assert_eq!(proposed, changes);
-                key
-            })
-            .json();
+        let trace = review.present(|_, before, proposed, _| {
+            assert!(desk.0.borrow().fields.values().all(String::is_empty));
+            assert_eq!(before, &*desk.0.borrow());
+            assert_eq!(proposed, changes);
+            key
+        });
+        assert_eq!(trace.verified(), outcome == "verified");
+        let trace = trace.json();
         assert_eq!(trace["outcome"], outcome);
         assert_eq!(trace["scores"]["accepted"].as_u64(), accepted);
         assert!(trace["model"].is_null());
@@ -326,6 +326,7 @@ async fn write_and_readback_must_both_succeed_before_the_next_step_or_learning()
         let receipt = review.show().accept();
         assert!(!receipt.blocked());
         assert!(!receipt.verified());
+        assert!(!receipt.trace().verified());
         assert!(agent.remember(&receipt).is_err());
         assert_eq!(
             desk.0.borrow().fields["Lane"],
@@ -493,7 +494,7 @@ async fn a_pause_between_fields_is_one_demonstration_and_a_changed_field_invalid
             .borrow_mut()
             .fields
             .insert("Lane".into(), "Somewhere else".into());
-        carry::Key::Tab(2)
+        carry::Key::Tab
     });
     assert_eq!(trace.json()["outcome"], "context_changed");
     assert_eq!(trace.json()["write"]["calls"], 0);

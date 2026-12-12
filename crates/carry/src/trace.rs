@@ -86,6 +86,10 @@ impl Trace {
         }
     }
 
+    pub fn verified(&self) -> bool {
+        self.outcome == Outcome::Verified
+    }
+
     pub fn model_called(&self) -> bool {
         self.model.is_some()
     }

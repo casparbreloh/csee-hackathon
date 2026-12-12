@@ -30,10 +30,11 @@ struct Binding {
     entry: RefEntry,
     bounds: Option<Rect>,
     edit: Edit,
+    focused: bool,
 }
 
 enum Edit {
-    Empty { focused: bool },
+    Empty,
     Manual([u8; 32]),
     Other,
 }
@@ -232,16 +233,14 @@ fn live(
 
 impl Surface for Desktop {
     fn focused(&self) -> Option<&str> {
-        let mut active = self
-            .bound
-            .iter()
-            .filter(|(_, field)| matches!(field.edit, Edit::Empty { focused: true }));
+        let mut active = self.bound.iter().filter(|(_, field)| field.focused);
         let (name, _) = active.next()?;
         active.next().is_none().then_some(name)
     }
 
     fn can_present(&self, changes: &[crate::Change]) -> bool {
-        matches!(changes, [one] if self.focused() == Some(one.field.as_str()))
+        matches!(changes, [one] if self.focused() == Some(one.field.as_str()) &&
+            self.bound.get(&one.field).is_some_and(|field| matches!(field.edit, Edit::Empty)))
     }
 
     fn demonstrated(&self, field: &str) -> bool {
@@ -357,6 +356,7 @@ impl Surface for Desktop {
                     Binding {
                         entry: entry.clone(),
                         edit: Edit::Other,
+                        focused: false,
                         bounds,
                     },
                     value,
@@ -368,10 +368,8 @@ impl Surface for Desktop {
             };
             binding.bounds = bounds;
             binding.edit = match binding.edit {
-                _ if value.is_empty() => Edit::Empty {
-                    focused: foreground && focused,
-                },
-                Edit::Empty { focused: was } if foreground && (was || focused) => {
+                _ if value.is_empty() => Edit::Empty,
+                Edit::Empty if foreground && (binding.focused || focused) => {
                     Edit::Manual(Sha256::digest(&value).into())
                 }
                 Edit::Manual(last) => {
@@ -384,6 +382,7 @@ impl Surface for Desktop {
                 }
                 _ => Edit::Other,
             };
+            binding.focused = foreground && focused;
             bound.insert(name.to_owned(), binding);
             fields.insert(name.to_owned(), value);
         }

@@ -1,5 +1,4 @@
 function hint({suggest,timeout}, slots, current) {
-  let index=0
   const active=document.activeElement
   if (active!==slots.get(suggest[0].field)) return "hidden"
 
@@ -20,11 +19,16 @@ function hint({suggest,timeout}, slots, current) {
     const ghost=document.createElement("div")
     ghost.style.cssText="position:fixed;box-sizing:border-box;overflow:hidden;color:#959db5;white-space:pre-wrap;overflow-wrap:anywhere;user-select:none"
     const x=box.x+parseFloat(css.borderLeftWidth)+parseFloat(css.paddingLeft)
+    const right=box.right-parseFloat(css.borderRightWidth)-parseFloat(css.paddingRight)
+    const top=box.top+parseFloat(css.borderTopWidth)+parseFloat(css.paddingTop)
+    const bottom=box.bottom-parseFloat(css.borderBottomWidth)-parseFloat(css.paddingBottom)
     const line=parseFloat(css.lineHeight) || parseFloat(css.fontSize)*1.25
     const single=slot.tagName==="INPUT"
-    const y=single?box.y+(box.height-line)/2:box.y+parseFloat(css.paddingTop)+parseFloat(css.borderTopWidth)
-    Object.assign(ghost.style,{left:x+"px",top:y+"px",width:box.right-x-parseFloat(css.paddingRight)+"px",
-      font:css.font,lineHeight:line+"px",letterSpacing:css.letterSpacing,whiteSpace:single?"pre":"pre-wrap"})
+    const y=single?(top+bottom-line)/2:top
+    Object.assign(ghost.style,{left:x+"px",top:y+"px",width:right-x+"px",
+      direction:css.direction,textAlign:css.textAlign,textIndent:css.textIndent,
+      font:css.font,lineHeight:line+"px",letterSpacing:css.letterSpacing,wordSpacing:css.wordSpacing,
+      whiteSpace:single?"pre":"pre-wrap"})
     const text=document.createElement("span")
     text.textContent=value
     ghost.append(text)
@@ -37,8 +41,11 @@ function hint({suggest,timeout}, slots, current) {
     style.remove()
     rows.forEach(({slot})=>slot.removeAttribute("data-carry-blank"))
   }
-  for(const {box,slot,ghost} of rows){
-    if(ghost.scrollWidth>ghost.clientWidth+1 || ghost.getBoundingClientRect().bottom>box.bottom+1){
+  for(const {box,slot,ghost,text} of rows){
+    const bounds=text.getBoundingClientRect()
+    const area=ghost.getBoundingClientRect()
+    if(bounds.left<Math.max(0,area.left) || bounds.right>Math.min(innerWidth,area.right) ||
+       bounds.top<0 || bounds.bottom>innerHeight || area.bottom>box.bottom+1){
       clear()
       return "hidden"
     }
@@ -46,12 +53,17 @@ function hint({suggest,timeout}, slots, current) {
   }
   document.head.append(style)
   const point=()=>{
-    const {box,text,slot}=rows[index]
+    const {box,text,slot}=rows[0]
     const end=Array.from(text.getClientRects()).at(-1)
     if(!end) return false
-    marker.style.left=Math.max(2,Math.min(innerWidth-marker.offsetWidth-5,end.right+3))+"px"
-    marker.style.top=Math.min(innerHeight-marker.offsetHeight-3,
-      slot.tagName==="TEXTAREA"?box.bottom-7:end.bottom-4)+"px"
+    const left=Math.max(2,Math.min(innerWidth-marker.offsetWidth-5,end.right+3))
+    const limit=innerHeight-marker.offsetHeight-3
+    let top=Math.min(limit,slot.tagName==="TEXTAREA"?box.bottom-7:end.bottom-4)
+    if(left<end.right && top<end.bottom)
+      top=end.bottom+2<=limit?end.bottom+2:end.top-marker.offsetHeight-2
+    if(top<0 || top>limit || left+marker.offsetWidth>innerWidth) return false
+    marker.style.left=left+"px"
+    marker.style.top=top+"px"
     return true
   }
   if(!point()){clear();return "hidden"}
@@ -73,13 +85,12 @@ function hint({suggest,timeout}, slots, current) {
       observer.observe(node,{subtree:true,childList:true,characterData:true,attributes:true})
     }
     const timer=setTimeout(()=>finish("expired"),timeout)
-    const check=setInterval(()=>{
-      if(!host.isConnected || rows.some(({slot,box})=>{
-        const current=slot.getBoundingClientRect()
-        return !slot.isConnected || slot.value || current.x!==box.x || current.y!==box.y ||
-          current.width!==box.width || current.height!==box.height
-      })) finish("moved")
-    },90)
+    const moved=()=>!host.checkVisibility({opacityProperty:true,visibilityProperty:true}) || rows.some(({slot,box})=>{
+      const rect=slot.getBoundingClientRect()
+      return !slot.isConnected || slot.value || rect.x!==box.x || rect.y!==box.y ||
+        rect.width!==box.width || rect.height!==box.height
+    })
+    const check=setInterval(()=>{if(moved()) finish("moved")},90)
     const listen=(type,handle)=>window.addEventListener(type,handle,{capture:true,signal:controller.signal})
     for(const type of ["input","pointerdown","pagehide","scroll","resize","focusin","blur","compositionstart"])
       listen(type,()=>finish("moved"))
@@ -88,12 +99,11 @@ function hint({suggest,timeout}, slots, current) {
       if(event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
          event.isComposing || event.defaultPrevented || document.activeElement!==active ||
          !["Tab","Escape"].includes(event.key)) return finish("moved")
-      if(!current()) return finish("moved")
+      if(moved() || !current()) return finish("moved")
       event.preventDefault()
       event.stopImmediatePropagation()
       if(event.key==="Escape") return finish("escape")
-      if(++index===rows.length) return finish({tab:index})
-      if(!point()) finish("moved")
+      finish("tab")
     })
   })
 }
