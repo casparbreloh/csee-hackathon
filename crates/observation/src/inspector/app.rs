@@ -50,9 +50,13 @@ impl Inspector {
         }
     }
 
-    pub fn purchase() -> Self {
+    pub fn for_capture(options: &CaptureOptions) -> Self {
         Self {
-            purchase: Some(Arc::default()),
+            purchase: options.purchase_selections.then(|| {
+                Arc::new(Mutex::new(PurchaseDiagnostics::new(
+                    options.request_profiles.clone(),
+                )))
+            }),
             ..Self::new()
         }
     }

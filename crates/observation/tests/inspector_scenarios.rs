@@ -44,6 +44,34 @@ fn purchase_mode_delivers_the_match_with_its_original_observation_and_evidence()
 }
 
 #[test]
+fn purchase_mode_matches_the_renamed_numbers_window_from_the_startup_profile() {
+    let mut inspector =
+        InspectorDriver::start_purchase_with_numbers_title("Carry Renamed Requests");
+    inspector.connect();
+    inspector.publish_purchase_with_numbers_title("Carry Renamed Requests");
+
+    inspector.should_report_capture_running();
+    inspector.should_announce_purchase_mode();
+    inspector.should_report_only_purchase_diagnostics(&[(
+        6,
+        "triggered",
+        None,
+        &["purchase-match:3", "purchase-match:6"],
+    )]);
+}
+
+#[test]
+fn bundled_profile_does_not_match_the_renamed_numbers_window() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.connect();
+    inspector.publish_purchase_with_numbers_title("Carry Renamed Requests");
+
+    inspector.should_report_capture_running();
+    inspector.should_announce_purchase_mode();
+    inspector.should_report_only_purchase_diagnostics(&[]);
+}
+
+#[test]
 fn purchase_mode_emits_changed_holds_but_not_repeated_reasons() {
     let mut inspector = InspectorDriver::start_purchase();
     inspector.connect();

@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use crate::capture::domain::NativeEvent;
+use crate::{capture::domain::NativeEvent, request_profiles::RequestProfiles};
 
 const MAX_EVENT_BYTES: u64 = 1024 * 1024;
 
@@ -15,6 +15,7 @@ pub struct CaptureOptions {
     pub permission_check_only: bool,
     pub purchase_selections: bool,
     pub mail_numbers: bool,
+    pub request_profiles: RequestProfiles,
 }
 
 pub(crate) struct MacosSource {
@@ -48,7 +49,9 @@ impl MacosSource {
             command.arg("--mail-numbers");
         }
         if (options.purchase_selections || options.mail_numbers) && !options.permission_check_only {
-            command.args(["--request-profiles", crate::request_profiles::BUNDLED]);
+            command
+                .arg("--request-profiles")
+                .arg(options.request_profiles.native_json());
         }
         if let Some(duration) = options.duration {
             command.args(["--duration-seconds", &duration.as_secs_f64().to_string()]);

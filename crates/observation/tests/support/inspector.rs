@@ -5,8 +5,9 @@ use axum::{
     http::{Request, StatusCode},
 };
 use carry_observation::{
-    capture::{CaptureSession, Change, NativeEvent, Observation, Selection},
+    capture::{CaptureOptions, CaptureSession, Change, NativeEvent, Observation, Selection},
     inspector::Inspector,
+    request_profiles::RequestProfiles,
 };
 use http_body_util::BodyExt;
 use std::{net::SocketAddr, time::Duration};
@@ -35,7 +36,26 @@ impl InspectorDriver {
     }
 
     pub fn start_purchase() -> Self {
-        Self::with_publisher(Inspector::purchase())
+        Self::start_purchase_with_profiles(RequestProfiles::default())
+    }
+
+    pub fn start_purchase_with_numbers_title(title: &str) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profiles.json");
+        let profiles = include_str!("../../profiles/purchase.v1.json")
+            .replace("Carry Observation Requests", title);
+        std::fs::write(&path, profiles).unwrap();
+        let startup_profiles = RequestProfiles::load(&path).unwrap();
+        drop(directory);
+        Self::start_purchase_with_profiles(startup_profiles)
+    }
+
+    fn start_purchase_with_profiles(request_profiles: RequestProfiles) -> Self {
+        Self::with_publisher(Inspector::for_capture(&CaptureOptions {
+            purchase_selections: true,
+            request_profiles,
+            ..CaptureOptions::default()
+        }))
     }
 
     fn with_publisher(publisher: Inspector) -> Self {
@@ -284,6 +304,12 @@ impl InspectorDriver {
         self.publish_replay(purchase_observations(include_str!(
             "../fixtures/purchase/match.ndjson"
         )));
+    }
+
+    pub fn publish_purchase_with_numbers_title(&mut self, title: &str) {
+        let events = include_str!("../fixtures/purchase/match.ndjson")
+            .replace("Carry Observation Requests", title);
+        self.publish_replay(purchase_observations(&events));
     }
 
     pub fn publish_mismatching_purchase_with_repeated_reason(&mut self) {
