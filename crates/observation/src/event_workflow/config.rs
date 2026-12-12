@@ -1,6 +1,12 @@
-use std::{collections::HashSet, io, num::NonZeroU64};
+use std::{
+    collections::{BTreeMap, HashSet},
+    io,
+    num::NonZeroU64,
+};
 
 use serde::Deserialize;
+
+use crate::decision_step::DecisionStep;
 
 use super::SignalValue;
 
@@ -17,9 +23,20 @@ pub struct Workflow {
 #[derive(Debug)]
 pub(super) struct Gate {
     pub signal: String,
-    pub equals: SignalValue,
-    pub on_match: Path,
-    pub otherwise: Path,
+    pub check: GateCheck,
+}
+
+#[derive(Debug)]
+pub(super) enum GateCheck {
+    Branch {
+        equals: SignalValue,
+        on_match: Path,
+        otherwise: Path,
+    },
+    Decide {
+        decision: DecisionStep,
+        paths: BTreeMap<String, Path>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -53,6 +70,10 @@ enum Step {
         on_match: Path,
         otherwise: Path,
     },
+    Decide {
+        decision: DecisionStep,
+        paths: BTreeMap<String, Path>,
+    },
     MatchItemId,
     Emit,
 }
@@ -85,7 +106,7 @@ impl Workflow {
         ] = file.steps.as_slice()
         else {
             return Err(invalid(
-                "steps must be wait, bind_item_id, expire, optional wait/branch pairs, wait, match_item_id, emit",
+                "steps must be wait, bind_item_id, expire, optional wait/branch or wait/decide pairs, wait, match_item_id, emit",
             ));
         };
         let window_ms =
@@ -98,39 +119,64 @@ impl Workflow {
                 return Err(invalid("wait signal names must be nonempty and distinct"));
             }
         }
+        let gate_step_count = middle.len();
+        let bind_signal = bind_signal.clone();
+        let match_signal = match_signal.clone();
+        let mut middle = file.steps.into_iter().skip(3).take(gate_step_count);
         let mut gates = Vec::new();
-        for pair in middle.chunks(2) {
-            let [
-                Wait { signal },
-                Branch {
+        while let Some(step) = middle.next() {
+            let Wait { signal } = step else {
+                return Err(invalid("each intermediate gate must start with wait"));
+            };
+            let check = match middle.next() {
+                Some(Branch {
+                    equals,
+                    on_match,
+                    otherwise,
+                }) if equals != SignalValue::Unknown(()) => GateCheck::Branch {
                     equals,
                     on_match,
                     otherwise,
                 },
-            ] = pair
-            else {
-                return Err(invalid(
-                    "each intermediate wait must be followed by a branch",
-                ));
+                Some(Branch { .. }) => return Err(invalid("branch cannot compare against null")),
+                Some(Decide { decision, paths }) => {
+                    if decision.branches().len() != paths.len()
+                        || !decision
+                            .branches()
+                            .iter()
+                            .all(|branch| paths.contains_key(branch))
+                    {
+                        return Err(invalid(
+                            "decision paths must map every declared branch and no others",
+                        ));
+                    }
+                    if !decision.requires(&signal) {
+                        return Err(invalid("decision must require its wait signal"));
+                    }
+                    GateCheck::Decide { decision, paths }
+                }
+                _ => {
+                    return Err(invalid(
+                        "each intermediate wait must be followed by branch or decide",
+                    ));
+                }
             };
-            if *equals == SignalValue::Unknown(()) {
-                return Err(invalid("branch cannot compare against null"));
-            }
-            gates.push(Gate {
-                signal: signal.clone(),
-                equals: equals.clone(),
-                on_match: *on_match,
-                otherwise: *otherwise,
-            });
+            gates.push(Gate { signal, check });
         }
         Ok(Self {
             id: file.workflow_id,
             version: file.workflow_version,
-            bind_signal: bind_signal.clone(),
+            bind_signal,
             window_ms,
             gates,
-            match_signal: match_signal.clone(),
+            match_signal,
         })
+    }
+
+    pub(crate) fn has_decisions(&self) -> bool {
+        self.gates
+            .iter()
+            .any(|gate| matches!(gate.check, GateCheck::Decide { .. }))
     }
 
     pub(crate) fn require_signals(&self, bind: &str, matching: &str) -> io::Result<()> {

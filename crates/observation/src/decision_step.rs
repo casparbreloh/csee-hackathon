@@ -3,19 +3,23 @@ use std::{collections::BTreeSet, future::Future, pin::Pin, time::Duration};
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
 
+mod openai;
+
+pub use openai::OpenAiDecisionProvider;
+
 const MAX_ITEMS: usize = 8;
 const MAX_ID_BYTES: usize = 128;
 const MAX_VALUE_BYTES: usize = 1024;
 const MAX_RESPONSE_BYTES: usize = 4096;
 const MAX_TIMEOUT_MS: u64 = 5000;
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(try_from = "StepConfig")]
 pub struct DecisionStep {
     config: StepConfig,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StepConfig {
     branches: Vec<String>,
@@ -78,7 +82,7 @@ pub struct ProviderUnavailable;
 pub type ProviderReply<'a> =
     Pin<Box<dyn Future<Output = Result<String, ProviderUnavailable>> + Send + 'a>>;
 
-pub trait DecisionProvider: Sync {
+pub trait DecisionProvider: Send + Sync {
     fn decide<'a>(&'a self, request: &'a DecisionRequest) -> ProviderReply<'a>;
 }
 
@@ -128,6 +132,17 @@ enum ModelReply {
 }
 
 impl DecisionStep {
+    pub(crate) fn branches(&self) -> &[String] {
+        &self.config.branches
+    }
+
+    pub(crate) fn requires(&self, signal: &str) -> bool {
+        self.config
+            .required_signals
+            .iter()
+            .any(|name| name == signal)
+    }
+
     pub async fn evaluate(
         &self,
         evidence: &[Evidence],

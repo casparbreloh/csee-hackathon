@@ -1,0 +1,9 @@
+[package]
+name = "carry-model"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dotenvy = "0.15"
+rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }

@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "workflow_id": "ambiguous-archive",
+  "workflow_version": 1,
+  "steps": [
+    { "op": "wait", "signal": "reminders.request_id" },
+    { "op": "bind_item_id" },
+    { "op": "expire", "window_ms": 30000 },
+    { "op": "wait", "signal": "reminders.note" },
+    {
+      "op": "decide",
+      "decision": {
+        "branches": ["ready_for_archive", "needs_review"],
+        "required_signals": ["reminders.note", "reminders.reply"],
+        "timeout_ms": 5000
+      },
+      "paths": { "ready_for_archive": "continue", "needs_review": "hold" }
+    },
+    { "op": "wait", "signal": "archive.request_id" },
+    { "op": "match_item_id" },
+    { "op": "emit" }
+  ]
+}

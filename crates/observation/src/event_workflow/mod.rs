@@ -5,7 +5,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::capture::{AppIdentity, Observation};
+use crate::{
+    capture::{AppIdentity, Observation},
+    decision_step::{DecisionOutcome, DecisionProvider, DecisionRecord, Evidence, EvidenceValue},
+};
+
+use self::config::{GateCheck, Path};
 
 mod config;
 
@@ -28,6 +33,22 @@ pub struct NamedSignal {
     pub source_app: AppIdentity,
     pub observation_id: String,
     pub observed_at_ms: u64,
+}
+
+impl From<&NamedSignal> for Evidence {
+    fn from(signal: &NamedSignal) -> Self {
+        let value = match &signal.value {
+            SignalValue::Text(text) => Some(EvidenceValue::Text(text.clone())),
+            SignalValue::Integer(value) => Some(EvidenceValue::Integer(*value)),
+            SignalValue::Boolean(value) => Some(EvidenceValue::Boolean(*value)),
+            SignalValue::Unknown(()) => None,
+        };
+        Self {
+            id: signal.observation_id.clone(),
+            signal: signal.name.clone(),
+            value,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -79,6 +100,15 @@ pub struct WorkflowEngine {
     workflow: Workflow,
     stream: Stream,
     pending: Option<Binding>,
+    decisions: DecisionMode,
+}
+
+#[derive(Default)]
+pub enum DecisionMode {
+    #[default]
+    Disabled,
+    Recorded(DecisionRecord),
+    Live(Box<dyn DecisionProvider>),
 }
 
 #[derive(Default)]
@@ -116,10 +146,16 @@ impl WorkflowEngine {
             workflow,
             stream: Stream::default(),
             pending: None,
+            decisions: DecisionMode::Disabled,
         }
     }
 
-    pub fn ingest(&mut self, frame: &SignalFrame) -> io::Result<Option<TriggerCandidate>> {
+    pub fn with_decisions(mut self, decisions: DecisionMode) -> Self {
+        self.decisions = decisions;
+        self
+    }
+
+    pub async fn ingest(&mut self, frame: &SignalFrame) -> io::Result<Option<TriggerCandidate>> {
         let event = &frame.event;
         let mut signals = HashMap::new();
         if frame.signals.iter().any(|signal| {
@@ -144,14 +180,33 @@ impl WorkflowEngine {
             self.push(event, name, value);
         }
         while let Some(binding) = self.binding() {
-            let expected = self
-                .workflow
-                .gates
-                .get(binding.gate)
-                .map_or(&self.workflow.match_signal, |gate| &gate.signal);
+            let gate = self.workflow.gates.get(binding.gate);
+            let expected = gate.map_or(&self.workflow.match_signal, |gate| &gate.signal);
             let Some((name, value)) = signals.get_key_value(expected.as_str()) else {
                 break;
             };
+            if let Some(GateCheck::Decide { decision, paths }) = gate.map(|gate| &gate.check) {
+                let evidence: Vec<_> = frame
+                    .signals
+                    .iter()
+                    .filter(|signal| decision.requires(&signal.name))
+                    .map(Evidence::from)
+                    .collect();
+                let outcome = match &self.decisions {
+                    DecisionMode::Disabled => decision.evaluate(&evidence, None).await,
+                    DecisionMode::Recorded(record) => decision.replay(&evidence, record),
+                    DecisionMode::Live(provider) => {
+                        decision.evaluate(&evidence, Some(provider.as_ref())).await
+                    }
+                };
+                if matches!(outcome, DecisionOutcome::Selected { branch, .. } if paths.get(&branch) == Some(&Path::Continue))
+                {
+                    self.pending.as_mut().unwrap().gate += 1;
+                    continue;
+                }
+                self.clear_binding();
+                break;
+            }
             match self.push(event, name, value) {
                 Check::Triggered(candidate) => return Ok(Some(candidate)),
                 Check::Progressed => {}
@@ -240,17 +295,25 @@ impl WorkflowEngine {
             return Check::Ignored;
         };
         if let Some(gate) = self.workflow.gates.get(binding.gate) {
+            let GateCheck::Branch {
+                equals,
+                on_match,
+                otherwise,
+            } = &gate.check
+            else {
+                return Check::Ignored;
+            };
             if name != gate.signal {
                 return Check::Ignored;
             }
             let path = if *value == SignalValue::Unknown(()) {
-                config::Path::Hold
-            } else if *value == gate.equals {
-                gate.on_match
+                Path::Hold
+            } else if value == equals {
+                *on_match
             } else {
-                gate.otherwise
+                *otherwise
             };
-            if path == config::Path::Continue {
+            if path == Path::Continue {
                 binding.gate += 1;
                 return Check::Progressed;
             }

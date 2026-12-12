@@ -1,4 +1,10 @@
-use carry_observation::purchase_trigger::replay;
+use carry_observation::{
+    decision_step::OpenAiDecisionProvider,
+    event_workflow::{DecisionMode, SignalFrame, Workflow, WorkflowEngine},
+    purchase_trigger::replay,
+};
+use rig_core::providers::openai::OpenAIConfig;
+use rig_http::test_utils::RecordingHttpClient;
 use serde_json::{Value, json};
 
 const STAGED: &str = include_str!("../workflows/staged-archive.json");
@@ -126,11 +132,145 @@ fn unsupported_steps_are_rejected_before_reading_input() {
     replay.should_reject_workflow("run_script");
 }
 
+const AMBIGUOUS: &str = include_str!("../workflows/ambiguous-archive.json");
+const AMBIGUOUS_TRACE: &str = include_str!("fixtures/workflows/ambiguous-archive.ndjson");
+const RECORD: &str = include_str!("fixtures/workflows/ambiguous-archive.record.json");
+
+#[test]
+fn a_configured_decision_replays_through_to_a_candidate_without_a_live_provider() {
+    let mut replay = SignalReplay::from_trace(AMBIGUOUS, AMBIGUOUS_TRACE);
+    replay.use_decision_record(RECORD);
+
+    replay.should_emit(
+        "ambiguous-archive",
+        ["archive-demo:1", "archive-demo:3"],
+        31000,
+    );
+}
+
+#[test]
+fn an_ambiguous_workflow_is_silent_by_default() {
+    SignalReplay::from_trace(AMBIGUOUS, AMBIGUOUS_TRACE).should_hold();
+}
+
+#[test]
+fn only_the_configured_path_decides_whether_a_selected_branch_continues() {
+    let mut replay = SignalReplay::from_trace(AMBIGUOUS, AMBIGUOUS_TRACE);
+    replay.use_decision_record(RECORD);
+    replay.edit_workflow(|workflow| {
+        workflow["steps"][4]["paths"]["ready_for_archive"] = json!("hold")
+    });
+
+    replay.should_hold();
+}
+
+#[test]
+fn a_record_citing_the_future_match_cannot_emit_a_candidate() {
+    let mut replay = SignalReplay::from_trace(AMBIGUOUS, AMBIGUOUS_TRACE);
+    let mut record: Value = serde_json::from_str(RECORD).unwrap();
+    record["response"] = json!(
+        r#"{"kind":"select","branch":"ready_for_archive","evidence_ids":["archive-demo:3"]}"#
+    );
+    replay.use_decision_record(&record.to_string());
+
+    replay.should_hold();
+}
+
+#[test]
+fn a_later_frame_cannot_supply_missing_decision_evidence_to_the_pending_item() {
+    let mut frames: Vec<Value> = AMBIGUOUS_TRACE
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut reply = frames[1]["signals"].as_array_mut().unwrap().remove(0);
+    reply["observation_id"] = frames[2]["event"]["event_id"].clone();
+    reply["observed_at_ms"] = frames[2]["event"]["observed_at_ms"].clone();
+    frames[2]["signals"].as_array_mut().unwrap().push(reply);
+    let trace = frames
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut replay = SignalReplay::from_trace(AMBIGUOUS, &trace);
+    replay.use_decision_record(RECORD);
+
+    replay.should_hold();
+}
+
+#[tokio::test]
+async fn the_openai_adapter_sends_only_current_evidence_and_cannot_emit_a_candidate_by_itself() {
+    let decision =
+        r#"{"kind":"select","branch":"ready_for_archive","evidence_ids":["archive-demo:2"]}"#;
+    let http = RecordingHttpClient::new(json!({
+        "id": "resp_fixture", "model": "fixture-model", "status": "completed",
+        "output": [{"type":"message", "id":"msg_fixture", "role":"assistant", "status":"completed",
+            "content":[{"type":"output_text","text":decision,"annotations":[]}]}]
+    }).to_string());
+    let mut engine = WorkflowEngine::new(Workflow::from_json(AMBIGUOUS).unwrap()).with_decisions(
+        DecisionMode::Live(Box::new(OpenAiDecisionProvider::new(
+            OpenAIConfig::new("fixture-key").connect(http.clone()),
+            "fixture-model".into(),
+        ))),
+    );
+    let mut frames = AMBIGUOUS_TRACE
+        .lines()
+        .map(|line| serde_json::from_str::<SignalFrame>(line).unwrap());
+    assert!(
+        engine
+            .ingest(&frames.next().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        engine
+            .ingest(&frames.next().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let candidate = engine
+        .ingest(&frames.next().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        candidate.evidence_event_ids,
+        ["archive-demo:1", "archive-demo:3"]
+    );
+    let requests = http.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["model"], "fixture-model");
+    assert!(
+        body.get("tools")
+            .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty))
+    );
+    let body = body.to_string();
+    assert!(body.contains("Reviewed and filed"));
+    assert!(!body.contains("archive-demo:3"));
+    assert!(!body.contains("reminders.request_id"));
+}
+
+#[test]
+fn every_decision_branch_must_have_a_configured_path() {
+    let mut replay = SignalReplay::from_trace(AMBIGUOUS, AMBIGUOUS_TRACE);
+    replay.edit_workflow(|workflow| {
+        workflow["steps"][4]["paths"] = json!({"ready_for_archive":"continue"})
+    });
+    replay.corrupt_input();
+
+    replay.should_reject_workflow("decision paths");
+}
+
 struct SignalReplay {
     dir: tempfile::TempDir,
     workflow: Value,
     input: String,
     sequence: u64,
+    decision_record: Option<std::path::PathBuf>,
 }
 
 impl SignalReplay {
@@ -140,6 +280,7 @@ impl SignalReplay {
             workflow: serde_json::from_str(workflow).unwrap(),
             input: String::new(),
             sequence: 0,
+            decision_record: None,
         }
     }
 
@@ -209,20 +350,25 @@ impl SignalReplay {
         self.input = "not NDJSON\n".into();
     }
 
+    fn use_decision_record(&mut self, record: &str) {
+        let path = self.dir.path().join("decision.json");
+        std::fs::write(&path, record).unwrap();
+        self.decision_record = Some(path);
+    }
+
     fn run(&self) -> Result<Vec<u8>, String> {
         let path = self.dir.path().join("workflow.json");
         std::fs::write(&path, self.workflow.to_string()).unwrap();
+        let mut args = vec![
+            "--signals".into(),
+            "--workflow".into(),
+            path.into_os_string(),
+        ];
+        if let Some(record) = &self.decision_record {
+            args.extend(["--decision-record".into(), record.clone().into_os_string()]);
+        }
         let mut output = Vec::new();
-        replay::run(
-            [
-                "--signals".into(),
-                "--workflow".into(),
-                path.into_os_string(),
-            ],
-            self.input.as_bytes(),
-            &mut output,
-        )
-        .map_err(|error| error.to_string())?;
+        replay::run(args, self.input.as_bytes(), &mut output).map_err(|error| error.to_string())?;
         Ok(output)
     }
 

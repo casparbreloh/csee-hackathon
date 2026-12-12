@@ -1,11 +1,10 @@
-mod credentials;
 mod decision;
 mod execute;
 mod langfuse;
 mod plan;
 mod trace;
 
-pub use credentials::{openai_client, project_openai_config};
+pub use carry_model::{OpenAI, model_name, openai_client, project_openai_config};
 pub use execute::Applied;
 pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Change, Plan, Proposal, Question};
@@ -13,7 +12,6 @@ pub use trace::Trace;
 use trace::Usage;
 
 pub use decision::{Context, DecisionError, Demonstration};
-pub use rig_core::providers::openai::OpenAI;
 use serde::{Deserialize, Serialize};
 
 pub async fn decide(
@@ -22,14 +20,6 @@ pub async fn decide(
     context: &Context,
 ) -> Result<Decision, DecisionError> {
     decision::decide_inner(client, model, context, &mut None).await
-}
-
-pub fn model_name() -> String {
-    let configured = std::env::var("CARRY_MODEL").unwrap_or_default();
-    match configured.trim() {
-        "" => "gpt-6-luna".into(),
-        name => name.into(),
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
