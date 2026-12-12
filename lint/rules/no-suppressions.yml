@@ -1,0 +1,33 @@
+id: no-suppressions
+language: rust
+severity: error
+message: Fix the code instead of silencing the lint.
+note: |
+  An allow or expect attribute is an escape hatch the next agent will copy.
+  Fix what the lint found. If the lint is wrong for the whole workspace,
+  change [workspace.lints] in Cargo.toml in a PR a human reviews.
+ignores:
+  - crates/*/tests/**
+utils:
+  after-pound:
+    any:
+      - follows:
+          regex: ^#$
+      - follows:
+          regex: ^!$
+          follows:
+            regex: ^#$
+rule:
+  any:
+    - all:
+        - any:
+            - kind: attribute_item
+            - kind: inner_attribute_item
+        - has:
+            stopBy: end
+            kind: identifier
+            regex: ^(allow|expect)$
+    - all:
+        - kind: token_tree
+        - regex: ^\[\s*(allow|expect|cfg_attr\s*\(.*\b(allow|expect))\s*\(
+        - matches: after-pound

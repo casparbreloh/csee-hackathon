@@ -10,10 +10,12 @@ If `csee-board` is available, check `general` first. Read or start the task thre
 
 Rust is comment-free, doc comments included. The [`no-comments`](lint/rules/no-comments.yml) ast-grep rule enforces it. Explain in Markdown.
 
+Fix lints instead of silencing them. The [`no-suppressions`](lint/rules/no-suppressions.yml) rule rejects `allow` and `expect` attributes outside `tests/`, and [`no-ignored-tests`](lint/rules/no-ignored-tests.yml) rejects `#[ignore]`. [`lint/scan`](lint/scan) runs every rule over the files Git tracks, so ignore files cannot hide code.
+
 ### Testing
 
 - **Use TDD for features and fixes.** Write or extend a scenario first. Confirm it fails for the expected reason. Make the smallest change that passes, then refactor while keeping tests green.
-- **No unit tests.** The [`no-unit-tests`](lint/rules/no-unit-tests.yml) ast-grep rule rejects test attributes under `src/`; its ignores list may only shrink. Test observable behavior through public boundaries. Prefer integration tests. Put Rust scenarios in `tests/`. Reserve E2E for critical workflows. Preserve coverage when migrating legacy tests.
+- **No unit tests.** The [`no-unit-tests`](lint/rules/no-unit-tests.yml) ast-grep rule rejects test attributes outside `tests/`; its ignores list may only shrink. Test observable behavior through public boundaries. Prefer integration tests. Put Rust scenarios in `tests/`. Reserve E2E for critical workflows. Preserve coverage when migrating legacy tests.
 - Each case must catch a distinct failure. Keep tests isolated, deterministic and offline. Use fictional data and bounded waits.
 
 ## Verification
@@ -22,8 +24,7 @@ Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust c
 
 ```sh
 cargo fmt --all --check
-npx --yes --package @ast-grep/cli@0.51.3 ast-grep test --skip-snapshot-tests
-npx --yes --package @ast-grep/cli@0.51.3 ast-grep scan
+lint/scan
 cargo clippy --locked --workspace --all-targets --all-features
 cargo test --locked --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
