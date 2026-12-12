@@ -311,6 +311,7 @@ check "hold right ⌥: speech offers two changes" $? "$(grep -E '^(Heard|Talk|Of
 mark
 press esc
 wait_next '^Dismissed$' 10
+select_range D10:D11
 ask "hmm, whatever"
 wait_next '^Island: missed · not understood$' 10
 check "an unclear request says I heard … but don't know what to do" $? "$(grep -E '^(Chat|Talk|Carry)' "$LOG" | tail -2)"

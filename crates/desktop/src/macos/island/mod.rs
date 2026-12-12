@@ -40,6 +40,7 @@ const WIDE: f64 = 400.;
 const HEAD: f64 = 32.;
 const SCROLL: f64 = 260.;
 const SPACE: f64 = 10.;
+const SCROLLER: f64 = 18.;
 const COMPACT_WIDTH: f64 = 196.;
 const COMPACT_HEIGHT: f64 = 30.;
 const LISTENING: (f64, f64) = (340., 58.);
@@ -513,7 +514,12 @@ impl Panel {
 
     fn talk(&mut self, shown: &Shown, mtm: MainThreadMarker) -> Retained<NSView> {
         let inner = WIDE - 2. * PAD;
-        let (doc, full) = self.turns(shown, inner, mtm);
+        let mark = self.rows.len();
+        let (mut doc, mut full) = self.turns(shown, inner, mtm);
+        if full > SCROLL {
+            self.rows.truncate(mark);
+            (doc, full) = self.turns(shown, inner - SCROLLER, mtm);
+        }
         let seen = full.min(SCROLL);
         let gap = if full > 0. { 8. } else { 0. };
         let height = HEAD + seen + gap + footer(shown) + 8.;
