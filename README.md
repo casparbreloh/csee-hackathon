@@ -71,6 +71,8 @@ CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- -
 
 With [learning enabled](crates/desktop/docs/live-loop.md#learned-routines), repeat the same edit on two different rows, forms or files. Move to a third matching item. Carry can show a [Tab marker](crates/desktop/docs/marker.md) without a written workflow. **Tab** rechecks the item and applies the change. **Esc** dismisses it. Carry ignores matching echoes of its own writes for 60 seconds. Pausing clears the examples.
 
+Carry also keeps a small [memory](crates/agent/README.md#memory) of rules in `~/Library/Application Support/Carry/memory.json` (set `CARRY_MEMORY` to move it). A correction you accept, "remember: new vendors go to Vendor review" typed in the [island](crates/desktop/docs/island.md) or said, and a learned offer you accept become rules that survive a restart. **Carry remembers** in the menu lists them, with ✕ to forget one.
+
 The sample also watches the purchase workflows. Use `--shell --live crates/desktop/live/purchase.json` to watch just those workflows. See the [fictional learning scenarios](e2e/README.md#what-learn-proves) for setup.
 
 ### Numbers

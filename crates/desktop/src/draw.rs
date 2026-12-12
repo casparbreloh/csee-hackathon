@@ -3,6 +3,12 @@ use carry_agent::request::Focus;
 
 pub type Point = (f64, f64);
 
+pub const DRAW_KEY: &str = "CarryDraw";
+
+pub fn enabled(stored: Option<&str>) -> bool {
+    stored.is_some_and(|value| matches!(value.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 const CLOSE_MIN: f64 = 30.;
 const CLOSE_SHARE: f64 = 0.35;
 const FLAT: f64 = 8.;
