@@ -77,10 +77,13 @@ The model answers with strict structured output: `{"steps": [{"act": …, "expec
 | `{"type": "…"}` | Type into the focused element |
 | `{"key": "return"}` | `return`, `tab`, `delete`, `space` or an arrow. Escape is absent because Esc is the user's stop key. |
 | `{"write": 0}` | Apply expected change 0 through its adapter (only when the prompt lists it with `write: true`) |
+| `{"file": {"from": "Inbox/Scan-01.pdf", "to": "Invoices/INV-4101.pdf"}}` | Rename or move one file inside the folder of copies (VM jobs only) |
 | `{"click": {"x": 600, "y": 240}}` | Pixel fallback, in window pixels |
 | `{"done": true}` | Finished |
 
 **Adapter writes.** `write` runs the change through the shared `execute()`: precheck, apply, read-back. A `set` whose element label matches a field of a writable text change, with the same value, is also routed there as a one-field `Change`, so it's verified the same way. A `set` with a different value goes to the GUI. The turn's actuator is then `adapter`.
+
+**File action.** In a VM job the hands get a `filing::Root` on the folder of copies. `file` takes two paths relative to it and runs `Root::relocate`: the precheck opens every folder without following symlinks, requires a regular source file and a free destination name in an existing folder, and fingerprints the file. The apply is one `renameat` with `NOREPLACE`. The read-back requires the same inode at the destination, nothing left at the source, and the same fingerprint. Anything else is a refusal the model sees, and nothing is created or overwritten. The turn's actuator is `adapter`. Without a folder of copies `file` is refused. `tests/relocate.rs` covers it offline. Finder renames and moves need drag or modifier chords, which the hands don't have, so the model files through this action instead of Finder keys.
 
 **Pixel fallback.** A click inside a marked element acts on that element, like `press` (or `focus` for a text field). Only a click on unmarked pixels (a spreadsheet canvas, an app without Accessibility) takes the hit-test ladder below.
 
@@ -125,6 +128,7 @@ Every action passes `Hands::admit(act, frame, change)` in `Operator::act`, befor
 | `set`, `type` | `Type { role, label, secure }` of the mark or of the focused element | the frame's app |
 | `key` | `Keys { combo }`, for example `return` | the frame's app |
 | `open` | `Keys { "" }`, so only the allowlist applies | the app being opened |
+| `file` | `Keys { "" }` | Finder |
 | `write` | `Keys { "" }` | the expected change's app |
 | `focus`, `select_row`, `scroll` | allowlist only | the frame's app |
 
