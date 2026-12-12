@@ -21,6 +21,7 @@ NUMBERS_BOUNDS=(420 60 780 800)
 FINDER_BOUNDS=(1220 60 880 480)
 STAGE=(400 28 1720 852)
 PACE=${DEMO_PACE:-0}
+RECORD_SECONDS=${DEMO_RECORD_SECONDS:-100}
 
 source_dir() {
     local candidate
@@ -96,10 +97,20 @@ stage_shot() {
 
 stage_record() {
     [ "$MODE" = record ] || return 0
-    screencapture -x -v -V "${E2E_RECORD_SECONDS:-150}" \
+    screencapture -x -v -V "$RECORD_SECONDS" \
         -R"${STAGE[0]},${STAGE[1]},${STAGE[2]},${STAGE[3]}" "$RUN_DIR/demo.mov" > /dev/null 2>&1 &
     REC_PID=$!
+    RECORD_START=$(now)
     nap 1.5
+}
+
+stage_saved() {
+    [ -n "$REC_PID" ] || return 0
+    while kill -0 "$REC_PID" 2>/dev/null && ! over "$RECORD_START" $((RECORD_SECONDS + 20)); do nap 0.5; done
+    wait "$REC_PID" 2>/dev/null
+    REC_PID=
+    [ -s "$RUN_DIR/demo.mov" ]
+    check "recording saved" $? "$(ls -l "$RUN_DIR/demo.mov" 2>&1)"
 }
 
 no_writes_since() {
@@ -270,7 +281,7 @@ while IFS=$'\t' read -r id row kind category size queue owner folder; do
 done < "$DEMO/open.tsv"
 
 nap 1
-record_stop
+stage_saved
 for folder in "${FOLDERS[@]}"; do
     info "files in $folder" "$(ls "$DEMO/$folder" | grep -c '\.txt$')"
 done
