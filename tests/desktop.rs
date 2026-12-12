@@ -3,7 +3,7 @@ use carry::adapters::Desktop;
 #[test]
 fn native_requires_an_explicit_app_name() {
     for invalid in ["", "   ", "\nNotes", "Desk\0App", "Notes\rOther", "1234"] {
-        assert!(Desktop::new(invalid).is_err());
+        assert!(Desktop::observe(invalid, "Ticket", &["Kind".into()]).is_err());
     }
 }
 
@@ -324,8 +324,26 @@ async fn only_headless_set_value_is_sent_and_both_writes_read_back_on_the_origin
 }
 
 #[tokio::test]
-async fn changed_evidence_or_an_unknown_target_blocks_dispatch() {
-    let mutations: [fn(&mut Form); 9] = [
+async fn unknown_or_read_only_targets_are_never_offered() {
+    let desk = Desk::new();
+    desk.0.lock().unwrap().fields[2] = field("Lane", "", "focused");
+    let mut native = desk.observe();
+    let mut agent = Agent::default();
+    for field in ["Ticket", "Kind", "unknown"] {
+        let change = Change {
+            field: field.into(),
+            ..lane()
+        };
+        assert!(matches!(
+            agent.consider(&mut native, Cue::Fill(vec![change])).await,
+            Decision::Quiet(_)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn changed_evidence_or_focus_blocks_dispatch() {
+    let mutations: [fn(&mut Form); 12] = [
         |f| f.window.push('B'),
         |f| f.document.push('B'),
         |f| f.fields[0].value = Known("P-8".into()),
@@ -335,25 +353,24 @@ async fn changed_evidence_or_an_unknown_target_blocks_dispatch() {
         |f| f.fields[2].value = Absent,
         |f| f.incomplete = true,
         |f| f.other_live_token = true,
+        |f| f.background = true,
+        |f| f.fields[2] = field("Lane", "", ""),
+        |f| {
+            f.fields[2] = field("Lane", "", "");
+            f.fields[3] = field("Body", "", "focused");
+        },
     ];
     for mutate in mutations {
         let desk = Desk::new();
         desk.0.lock().unwrap().fields[2] = field("Lane", "", "focused");
         let mut native = desk.observe();
         let mut agent = Agent::default();
-        for field in ["Ticket", "Kind", "unknown"] {
-            let change = Change {
-                field: field.into(),
-                ..lane()
-            };
-            assert!(matches!(
-                agent.consider(&mut native, Cue::Fill(vec![change])).await,
-                Decision::Quiet(_)
-            ));
-        }
         let shown = offer(&mut agent, &mut native, lane()).await;
         mutate(&mut desk.0.lock().unwrap());
-        assert!(!shown.accept().verified());
+        let receipt = shown.accept();
+        assert!(!receipt.verified());
+        assert!(receipt.blocked());
+        assert_eq!(receipt.trace().json()["outcome"], "context_changed");
         assert!(desk.0.lock().unwrap().writes.is_empty());
     }
 }
@@ -551,10 +568,10 @@ fn manual_evidence_does_not_transfer_to_a_different_unfocused_value() {
 fn hints_follow_live_bounds_and_unique_empty_focus_without_changing_the_revision() {
     let desk = Desk::new();
     let mut native = desk.observe();
-    assert!(!native.foreground());
+    assert!(native.foreground_pid().is_none());
     assert_eq!(native.bounds("Lane"), None);
     let before = native.read().unwrap();
-    assert!(native.foreground());
+    assert!(native.foreground_pid().is_some());
     assert_eq!(native.focused(), None);
     assert_eq!(native.bounds("Lane"), Some((10., 10., 120., 30.)));
     assert_eq!(native.bounds("Kind"), None);
@@ -576,48 +593,12 @@ fn hints_follow_live_bounds_and_unique_empty_focus_without_changing_the_revision
     assert!(native.focused().is_none());
     desk.0.lock().unwrap().background = true;
     native.read().unwrap();
-    assert!(!native.foreground());
+    assert!(native.foreground_pid().is_none());
     assert!(native.focused().is_none());
     desk.0.lock().unwrap().incomplete = true;
     assert!(native.read().is_err());
     assert_eq!(native.bounds("Lane"), None);
-    assert!(!native.foreground());
-}
-
-#[tokio::test]
-async fn foreground_and_focus_must_survive_until_the_native_write() {
-    for background in [true, false] {
-        let desk = Desk::new();
-        desk.0.lock().unwrap().fields[2] = field("Lane", "", "focused");
-        let mut native = desk.observe();
-        let mut agent = Agent::default();
-        let shown = offer(&mut agent, &mut native, lane()).await;
-        {
-            let mut form = desk.0.lock().unwrap();
-            if background {
-                form.background = true
-            } else {
-                form.fields[2] = field("Lane", "", "");
-                form.fields[3] = field("Body", "", "focused")
-            }
-        }
-        assert!(!shown.accept().verified());
-        assert!(desk.0.lock().unwrap().writes.is_empty());
-    }
-}
-
-#[tokio::test]
-async fn losing_focus_to_an_untracked_control_blocks_tab_before_dispatch() {
-    let desk = Desk::new();
-    desk.0.lock().unwrap().fields[2] = field("Lane", "", "focused");
-    let mut native = desk.observe();
-    let mut agent = Agent::default();
-    let shown = offer(&mut agent, &mut native, lane()).await;
-    desk.0.lock().unwrap().fields[2] = field("Lane", "", "");
-    let receipt = shown.accept();
-    assert!(desk.0.lock().unwrap().writes.is_empty());
-    assert!(receipt.blocked());
-    assert_eq!(receipt.trace().json()["outcome"], "context_changed");
+    assert!(native.foreground_pid().is_none());
 }
 
 #[tokio::test(start_paused = true)]

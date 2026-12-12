@@ -307,8 +307,6 @@ async fn exact_conflict_seen_items_missing_authority_and_filled_targets_never_wa
     for (id, description, queue) in [
         ("Hidden 3", "Disputed", "Review"),
         ("Hidden 4", "Disputed", "Archive"),
-        ("Hidden 5", "Already known", "Local"),
-        ("Hidden 6", "Already known", "Local"),
     ] {
         teach(&mut m, id, description, queue)
     }
@@ -317,7 +315,7 @@ async fn exact_conflict_seen_items_missing_authority_and_filled_targets_never_wa
         ("case1", "Disputed", false),
         ("Hidden 1", "Unfamiliar", false),
         ("case3", "Unfamiliar", true),
-        ("case4", "Already known", false),
+        ("case4", "Card was charged twice", false),
     ] {
         let page = Page::new();
         {
@@ -329,10 +327,11 @@ async fn exact_conflict_seen_items_missing_authority_and_filled_targets_never_wa
             }
         }
         let decision = agent.consider(page, Cue::Focus).await;
-        assert_eq!(
-            matches!(decision, Decision::Offer(_)),
-            word == "Already known"
-        );
+        match &decision {
+            Decision::Offer(review) if id == "case4" => assert_eq!(review.runs(), 2),
+            Decision::Quiet(_) if id != "case4" => {}
+            _ => panic!("unexpected local decision on {id}"),
+        }
         assert!(!decision.into_trace().model_called());
     }
     assert!(calls.lock().unwrap().is_empty())
@@ -359,23 +358,6 @@ async fn unsupported_corrections_remain_visible_to_the_model_but_cannot_be_appli
             .contains("locked password")
     );
     assert!(page.0.lock().unwrap().fields["Queue"].is_empty());
-}
-
-#[tokio::test]
-async fn identical_words_and_paraphrases_reuse_the_same_support_threshold() {
-    let (model, calls) = serve(reply(r#"{"choice":1}"#), None).await;
-    let page = Page::new();
-    page.0
-        .lock()
-        .unwrap()
-        .facts
-        .insert("Issue".into(), "Card was charged twice".into());
-    let mut agent = Agent::new(prior()).with_model(model);
-    let Decision::Offer(offer) = agent.consider(page.clone(), Cue::Focus).await else {
-        panic!()
-    };
-    assert_eq!(offer.runs(), 2);
-    assert!(calls.lock().unwrap().is_empty())
 }
 
 #[tokio::test]
