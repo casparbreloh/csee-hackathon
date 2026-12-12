@@ -1,7 +1,9 @@
 mod background;
+mod demonstrations;
 mod draw;
 mod finder;
 mod island;
+mod keyframes;
 mod numbers;
 mod offer;
 mod operator;
@@ -98,6 +100,8 @@ enum Mode {
     Live(String),
     Background(String),
     Hear(String),
+    Record(u64),
+    Demonstrations { log: bool },
 }
 
 struct Settled {
@@ -121,7 +125,9 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
   --background <task.json> [--dry-run] Run a task in the warm VM, then offer the result
   --background-apply <job dir>       Apply a verified result after a terminal confirmation
   --background-discard <job dir>     Delete a job and its output
-  --background-job <job dir>         Run a job inside the VM (used by --background)";
+  --background-job <job dir>         Run a job inside the VM (used by --background)
+  --record-demonstrations <seconds>  Record your own steps with keyframes, locally
+  --demonstrations [--log]           Print recorded cases as step plans or an event log";
 
 pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -153,6 +159,9 @@ pub(super) async fn run() -> Result<()> {
         ["--background-discard", dir] => return background::discard(dir),
         ["--background", task] => Mode::Background(task.into()),
         ["--hear", path] => Mode::Hear(path.into()),
+        ["--record-demonstrations", seconds] => Mode::Record(seconds.parse().map_err(|_| USAGE)?),
+        ["--demonstrations"] => Mode::Demonstrations { log: false },
+        ["--demonstrations", "--log"] => Mode::Demonstrations { log: true },
         ["--shell", ref paths @ ..] if !paths.is_empty() => {
             Mode::Shell(paths.iter().map(|path| (*path).to_owned()).collect())
         }
@@ -180,6 +189,8 @@ pub(super) async fn run() -> Result<()> {
         Mode::Live(config) => shell::live(&config, mtm).await,
         Mode::Background(task) => background::offer_once(&task, mtm),
         Mode::Hear(path) => talk::hear(path.as_ref()),
+        Mode::Record(seconds) => demonstrations::record(seconds),
+        Mode::Demonstrations { log } => demonstrations::show(log),
         Mode::Numbers | Mode::Both => {
             let mut more: Vec<Box<dyn Surface>> = vec![];
             if matches!(mode, Mode::Both) {
