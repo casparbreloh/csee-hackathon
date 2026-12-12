@@ -1,6 +1,8 @@
+mod demonstrations;
 mod draw;
 mod finder;
 mod island;
+mod keyframes;
 mod numbers;
 mod offer;
 mod operator;
@@ -96,6 +98,8 @@ enum Mode {
     Shell(Vec<String>),
     Live(String),
     Hear(String),
+    Record(u64),
+    Demonstrations { log: bool },
 }
 
 struct Settled {
@@ -115,7 +119,9 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
   --probe-d6 | --text-probe          Check marker placement
   --hear <audio>                     Transcribe a recording with the talk engine
   --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>
-  --operator <scenario.json> [--real-mouse]  Operate an app without an adapter";
+  --operator <scenario.json> [--real-mouse]  Operate an app without an adapter
+  --record-demonstrations <seconds>  Record your own steps with keyframes, locally
+  --demonstrations [--log]           Print recorded cases as step plans or an event log";
 
 pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -142,6 +148,9 @@ pub(super) async fn run() -> Result<()> {
         },
         ["--shell", "--live", config] => Mode::Live(config.into()),
         ["--hear", path] => Mode::Hear(path.into()),
+        ["--record-demonstrations", seconds] => Mode::Record(seconds.parse().map_err(|_| USAGE)?),
+        ["--demonstrations"] => Mode::Demonstrations { log: false },
+        ["--demonstrations", "--log"] => Mode::Demonstrations { log: true },
         ["--shell", ref paths @ ..] if !paths.is_empty() => {
             Mode::Shell(paths.iter().map(|path| (*path).to_owned()).collect())
         }
@@ -168,6 +177,8 @@ pub(super) async fn run() -> Result<()> {
         Mode::Shell(paths) => shell::scenarios(&paths, mtm).await,
         Mode::Live(config) => shell::live(&config, mtm).await,
         Mode::Hear(path) => talk::hear(path.as_ref()),
+        Mode::Record(seconds) => demonstrations::record(seconds),
+        Mode::Demonstrations { log } => demonstrations::show(log),
         Mode::Numbers | Mode::Both => {
             let mut more: Vec<Box<dyn Surface>> = vec![];
             if matches!(mode, Mode::Both) {
