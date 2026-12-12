@@ -107,6 +107,32 @@ impl Desk for Native {
         grid
     }
 
+    fn recount_table(
+        &mut self,
+        document: &str,
+        table: &str,
+        item: &str,
+    ) -> Option<Vec<Vec<String>>> {
+        let grid = read(self.stage, "recount table", "Numbers", || {
+            Numbers::recount_grid(document, table, item)
+        })
+        .ok();
+        let grid = grid.filter(|grid| {
+            if self.stage != "fresh" {
+                return true;
+            }
+            self.board = Numbers::in_document(document);
+            self.locator
+                .read(&mut self.board, table)
+                .is_ok_and(|layout| layout == *grid)
+        });
+        self.record("Numbers", || Read::Table {
+            name: table.into(),
+            rows: grid.clone(),
+        });
+        grid
+    }
+
     fn fields(&mut self, app: &str) -> Result<Vec<Slot>> {
         let fields = read(self.stage, "fields", app, || {
             Accessibility::of(Some(app))?.slots()
@@ -415,9 +441,12 @@ impl Live {
                 candidate.changes(),
                 candidate.explicit(),
                 bundle,
-                |change| match field {
-                    Some(field) => for_field(change, field),
-                    None => adapter(change),
+                |change| match (field, candidate.recount_document()) {
+                    (Some(field), _) => for_field(change, field),
+                    (None, Some(document)) => {
+                        Ok(Box::new(Numbers::in_document(document)) as Box<dyn Kind>)
+                    }
+                    (None, None) => adapter(change),
                 },
                 |target, change| {
                     let areas = target.locate(change)?;
@@ -882,7 +911,9 @@ impl Watch for Live {
                 return Ok(None);
             };
             offered.presentation(Presentation::Shown);
-            shown.talking();
+            if offered.can_correct() {
+                shown.talking();
+            }
             for row in items(offered.changes(), |_| true).unwrap_or_default() {
                 println!("Offer · {row}");
             }

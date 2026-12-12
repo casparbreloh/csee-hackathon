@@ -2,6 +2,7 @@ mod binding;
 mod decision;
 mod execute;
 pub mod gate;
+mod inventory;
 mod langfuse;
 pub mod learn;
 pub mod live;
