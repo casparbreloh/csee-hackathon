@@ -83,7 +83,8 @@ fn template(routine: &Value) -> io::Result<RoutineTemplate> {
 
 impl Task {
     pub fn load(path: &Path) -> io::Result<Self> {
-        let base = path.parent().unwrap_or(Path::new("."));
+        let path = &std::path::absolute(path)?;
+        let base = path.parent().unwrap_or(Path::new("/"));
         let mut task: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
         let absolute = |path: &mut Option<PathBuf>| {

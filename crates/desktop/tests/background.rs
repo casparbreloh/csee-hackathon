@@ -203,6 +203,33 @@ fn sheet(path: &Path) -> Result<Vec<Vec<String>>> {
 }
 
 #[test]
+fn a_task_named_by_a_relative_path_records_absolute_originals() -> Result {
+    let desk = desk()?;
+    let mut task = serde_json::from_slice::<serde_json::Value>(&fs::read(&desk.task)?)?;
+    task["document"] = "Requests.numbers".into();
+    task["folder"] = "Scans".into();
+    fs::write(&desk.task, serde_json::to_vec(&task)?)?;
+    let up = std::env::current_dir()?
+        .components()
+        .skip(1)
+        .map(|_| "..")
+        .collect::<PathBuf>();
+    let relative = up.join(desk.task.strip_prefix("/")?);
+    assert!(relative.is_relative());
+    let job = Layout::new(&desk.root).create(&Task::load(&relative)?, "job-1")?;
+    let read = job.read()?;
+    let document = read.document.ok_or("no document")?;
+    let folder = read.folder.ok_or("no folder")?;
+    assert!(document.path.is_absolute(), "{}", document.path.display());
+    assert!(folder.path.is_absolute(), "{}", folder.path.display());
+    assert_eq!(
+        (document.path.canonicalize()?, folder.path.canonicalize()?),
+        (desk.document.canonicalize()?, desk.folder.canonicalize()?)
+    );
+    Ok(())
+}
+
+#[test]
 fn a_job_is_laid_out_with_its_task_and_copies_of_the_originals() -> Result {
     let desk = desk()?;
     let job = create(&desk)?;

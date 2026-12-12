@@ -13,7 +13,7 @@ The menu-bar shell has **Run in background…**, which takes a task file. While 
 
 ## Task
 
-Paths are relative to the task file. `work` runs in order.
+Paths are relative to the task file. The job records each original by its absolute path, so Tab, the menu and `--background-apply` work from any directory. `work` runs in order.
 
 ```json
 {
@@ -66,7 +66,7 @@ The guest may write to its copies without Tab, because they are sandbox copies.
 
 `background::apply(&ready, confirm)` is the code behind Tab, the menu item and `--background-apply`:
 
-1. **Stale check.** Each original must have the same identity (device and inode) and the same SHA-256 content hash as when the copy was taken. A folder hash covers names, kinds and contents and ignores `.DS_Store`. A plain file's hash is `shasum -a 256`. Each output must still match the hash in `result.json`. If anything differs, the answer is `Stale`: the marker turns amber and nothing is written. Confirmation is not asked.
+1. **Stale check.** Each original must have the same identity (device, inode and birth time, because ext4 reuses an inode right after a delete) and the same SHA-256 content hash as when the copy was taken. A folder hash covers names, kinds and contents and ignores `.DS_Store`. A plain file's hash is `shasum -a 256`. Each output must still match the hash in `result.json`. If anything differs, the answer is `Stale`: the marker turns amber and nothing is written. Confirmation is not asked.
 2. **Confirm.** Declining writes nothing.
 3. **Document.** The output is copied next to the original as `.<name>.carry-<id>`. The original is checked again, then swapped in atomically with `renameatx_np(RENAME_SWAP)`, which works for files and packages. The old version is deleted.
 4. **Folder.** The file moves are replayed on the original folder through `filing::Root` and the executor, with its own precheck, guarded write and read-back.
@@ -91,5 +91,5 @@ The lock has the same `mkdir` + `owner` protocol as [`e2e/vmlib.sh`](../../../e2
 
 ## Verify
 
-- [Scenarios](../tests/background.rs) use temp dirs, a TSV stand-in for Numbers and a fake VM runner. They cover the job layout, refused tasks, progress parsing, the guest run on copies, result → offer, no offer for a failed job, Tab on unchanged originals with read-back, amber with no write after an edit, a same-bytes replacement or a moved file, declining, Discard, the shell's background line, and that a VM without the share restarts only while the lock is held. A warm VM is reused without the lock, and another holder blocks a restart.
+- [Scenarios](../tests/background.rs) use temp dirs, a TSV stand-in for Numbers and a fake VM runner. They cover the job layout, absolute originals from a relative task path, refused tasks, progress parsing, the guest run on copies, result → offer, no offer for a failed job, Tab on unchanged originals with read-back, amber with no write after an edit, a same-bytes replacement or a moved file, declining, Discard, the shell's background line, and that a VM without the share restarts only while the lock is held. A warm VM is reused without the lock, and another holder blocks a restart.
 - Live: run `--background <task> --dry-run` against `carry-play`, then `--background-apply` with `y` on stdin, and read back the original in the guest's Numbers.
