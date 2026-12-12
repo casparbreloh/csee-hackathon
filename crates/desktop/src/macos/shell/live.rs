@@ -17,7 +17,7 @@ use carry_agent::{
     Change, OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
     memory::Memory,
-    request::{Focus, Said, parse},
+    request::{Focus, Said, asks, parse},
     table::Sheet,
     text::{Form, Slot},
 };
@@ -506,6 +506,10 @@ impl Live {
                 self.talk.quiet_reply(Some(reply), mtm);
                 return;
             }
+            if asks(text) {
+                self.asking |= self.talk.question(&mut self.coordinator, text);
+                return;
+            }
             println!("Talk: nothing is selected");
             self.talk.miss(Miss::Unselected, mtm);
             return;
@@ -924,7 +928,9 @@ impl Watch for Live {
                     continue;
                 };
                 let Some(Some(next)) = self.settled().await else {
-                    self.coordinator.reply();
+                    if let Some(reply) = self.coordinator.reply() {
+                        self.talk.quiet_reply(Some(reply), mtm);
+                    }
                     println!("Carry stays quiet");
                     shown.ready(mtm);
                     continue;

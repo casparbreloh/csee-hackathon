@@ -84,6 +84,7 @@ pub struct Memory {
 pub(crate) enum Recalled {
     Changes(Vec<Change>, Vec<Rule>),
     Quiet,
+    Unmatched(Rule),
     Nothing,
 }
 
@@ -396,13 +397,19 @@ impl Memory {
             .any(|kept| matches!(&kept.rule, Rule::Form { app: a, .. } if a == app))
     }
 
-    pub(crate) fn recall<D: Desk>(&self, app: &str, at: &Spot, desk: &mut D) -> Recalled {
+    pub(crate) fn recall<D: Desk>(
+        &self,
+        app: &str,
+        at: &Spot,
+        examples: &[&str],
+        desk: &mut D,
+    ) -> Recalled {
         if !self.covers(app, at) {
             return Recalled::Nothing;
         }
         match at {
             Spot::Row { table, row_key, .. } => match desk.table(app, table) {
-                Ok(grid) => self.row(app, table, &grid, row_key),
+                Ok(grid) => self.row(app, table, &grid, row_key, examples),
                 Err(_) => Recalled::Quiet,
             },
             Spot::File { folder, name } => self.file(app, folder, name, desk),
@@ -410,7 +417,14 @@ impl Memory {
         }
     }
 
-    fn row(&self, app: &str, table: &str, grid: &[Vec<String>], key: &str) -> Recalled {
+    fn row(
+        &self,
+        app: &str,
+        table: &str,
+        grid: &[Vec<String>],
+        key: &str,
+        examples: &[&str],
+    ) -> Recalled {
         let Some((header, rows)) = grid.split_first() else {
             return Recalled::Quiet;
         };
@@ -437,7 +451,7 @@ impl Memory {
             })
             .collect();
         if applicable.is_empty() {
-            return Recalled::Nothing;
+            return self.unmatched(app, table, header, rows, row, examples);
         }
         let mut values = Vec::new();
         let mut used = Vec::new();
@@ -621,6 +635,47 @@ impl Memory {
             }],
             used,
         )
+    }
+
+    fn unmatched(
+        &self,
+        app: &str,
+        table: &str,
+        header: &[String],
+        rows: &[Vec<String>],
+        row: &[String],
+        examples: &[&str],
+    ) -> Recalled {
+        let fact = |cells: &[String], column: &str| {
+            position(header, column)
+                .and_then(|at| cells.get(at))
+                .map(|cell| cell.trim().to_owned())
+        };
+        self.rules
+            .iter()
+            .find(|kept| match &kept.rule {
+                Rule::Cells {
+                    app: a,
+                    table: t,
+                    when,
+                    ..
+                } if a == app && t == table => {
+                    let here = fact(row, &when.column);
+                    examples.iter().any(|item| {
+                        rows.iter()
+                            .find(|cells| cells.first().map(String::as_str) == Some(*item))
+                            .is_none_or(|other| {
+                                fact(other, &when.column).is_none_or(|there| {
+                                    here.as_deref().is_none_or(|here| !same(&there, here))
+                                })
+                            })
+                    })
+                }
+                _ => false,
+            })
+            .map_or(Recalled::Nothing, |kept| {
+                Recalled::Unmatched(kept.rule.clone())
+            })
     }
 
     pub(crate) fn reads(&self, change: &Change) -> Option<(String, String)> {
