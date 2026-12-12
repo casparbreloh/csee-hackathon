@@ -94,8 +94,23 @@ fn one_tab_accepts_the_whole_form_at_the_visible_marker() {
     let handoff = Handoff::new(Some(markers[active]), origin, &[SCREEN]).unwrap();
     assert_eq!(
         handoff.destination(AfterTab::Follow, true, origin, &[SCREEN]),
-        Some(markers[0])
+        Some(markers[2])
     );
+}
+
+#[test]
+fn the_pointer_follows_the_bottom_right_edit_even_when_rows_arrive_out_of_order() {
+    let positions = [
+        area(300., 200., 100., 22.),
+        area(200., 200., 100., 22.),
+        area(400., 130., 100., 22.),
+    ];
+    for expected in [0, 1, 2] {
+        let mut rows = positions;
+        rows.rotate_right(expected);
+        assert_eq!(carry_desktop::marker::last_marker(rows), Some(expected));
+        assert_eq!(active_marker(&form(), &rows.map(Some)), Some(expected));
+    }
 }
 
 #[test]
@@ -129,13 +144,16 @@ fn a_row_keeps_its_last_cell_and_explicit_all_rows_control() {
 }
 
 #[test]
-fn dismissing_or_interrupting_a_form_releases_the_key_and_cancels_acceptance() {
+fn escape_dismisses_only_the_offer_and_other_input_reaches_the_app() {
     for (input, response) in [
         (Input::Dismiss, Pick::Dismissed),
         (Input::Interrupt, Pick::Interrupted),
     ] {
         let mut keys = Keys::new(false, || None);
-        assert!(!keys.intercept(input, Duration::ZERO));
+        assert_eq!(
+            keys.intercept(input, Duration::ZERO),
+            input == Input::Dismiss
+        );
         assert!(!keys.intercept(Input::TabDown, Duration::from_millis(10)));
         assert_eq!(keys.poll(Duration::from_millis(30)), Some(response));
     }

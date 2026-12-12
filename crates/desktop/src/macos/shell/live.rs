@@ -24,6 +24,7 @@ use carry_agent::{
 use carry_desktop::{
     island::{Asked, Miss, answer, clarify, forgotten, recalls, remembered, remembers},
     locate::Locator,
+    marker::last_marker,
     preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, progress},
     talk::{Key, form::FocusedField},
@@ -636,12 +637,14 @@ fn talk_focus(field: Option<&FocusedField>) -> Option<Focus> {
 }
 
 fn drawn(changes: &[Change], placed: &[Vec<Option<Area>>], mtm: MainThreadMarker) -> Option<Offer> {
-    let mut rows = changes.iter().zip(placed);
-    let (change, areas) = rows.next()?;
-    let (mut shown, active) = ghosts(change, areas, mtm)?;
-    for (change, areas) in rows {
+    if changes.len() != placed.len() {
+        return None;
+    }
+    let mut shown = Vec::new();
+    for (change, areas) in changes.iter().zip(placed) {
         shown.extend(ghosts(change, areas, mtm)?.0);
     }
+    let active = last_marker(placed.iter().flatten().flatten().copied())?;
     Offer::new(shown, active, mtm)
 }
 

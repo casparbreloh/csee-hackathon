@@ -24,7 +24,7 @@ Carry only offers a form or row when it can draw a ghost for each edit. Memory p
 
 ## Keys
 
-- **Tab** accepts the preview with one plain press. The marker stays on the first field of a form. Carry rechecks every field before writing and reads back the result. In a live request, one tap also accepts an explicitly requested group of rows.
+- **Tab** accepts the preview with one plain press. The pointer sits at the end of the bottommost suggestion. On the same row it follows the rightmost edit. Carry rechecks every field before writing and reads back the result. In a live request, one tap also accepts an explicitly requested group of rows.
 - **Esc** dismisses without writing. Typing, clicking, changing apps or losing the visible marker interrupts the offer. Modified and repeated Tab events never approve it.
 - **⌘↵** accepts every row of a multi-row scenario when all rows are visible. Plain Tab keeps the primary row and its linked changes.
 

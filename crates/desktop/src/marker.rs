@@ -289,17 +289,24 @@ pub enum Pick {
     Interrupted,
 }
 
+pub fn last_marker(areas: impl IntoIterator<Item = Rect>) -> Option<usize> {
+    areas
+        .into_iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)))
+        .map(|(index, _)| index)
+}
+
 pub fn active_marker(target: &Target, areas: &[Option<Rect>]) -> Option<usize> {
-    if areas.iter().any(Option::is_none) {
+    let count = match target {
+        Target::Text { fields } => fields.len(),
+        Target::Cells { values, .. } => values.len(),
+        Target::File { .. } => 1,
+    };
+    if areas.len() != count || areas.iter().any(Option::is_none) {
         return None;
     }
-    let shown = areas.len();
-    match target {
-        Target::Text { fields } if shown > 0 && shown == fields.len() => Some(0),
-        Target::Cells { values, .. } if shown == values.len() => shown.checked_sub(1),
-        Target::File { .. } if shown == 1 => Some(0),
-        _ => None,
-    }
+    last_marker(areas.iter().flatten().copied())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -375,6 +382,6 @@ impl<F: FnMut() -> Option<OfferExit>> Keys<F> {
             Input::Interrupt => Pick::Interrupted,
         };
         self.response = Some(pick);
-        matches!(pick, Pick::Primary | Pick::All)
+        matches!(pick, Pick::Primary | Pick::All | Pick::Dismissed)
     }
 }
