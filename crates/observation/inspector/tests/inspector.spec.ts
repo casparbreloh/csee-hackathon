@@ -18,6 +18,18 @@ test('new events use delivery order and do not move the selection', async () => 
   await inspector.shouldCopyExactObservationJson('fixture:1');
 });
 
+test('switching to Carry Trace and back keeps the observation filters and selection', async () => {
+  await inspector.openWithFilterFixtures();
+  await inspector.searchFor('INV-118');
+  await inspector.selectEvent('fixture:4');
+
+  await inspector.switchView('Carry Trace');
+  await inspector.switchView('Events');
+
+  await inspector.shouldShowEvents(['fixture:4', 'fixture:3', 'fixture:2']);
+  await inspector.shouldShowDetails('fixture:4');
+});
+
 test('combined filters hide unmatched events and reset restores the buffer', async () => {
   await inspector.openWithFilterFixtures();
   await inspector.selectEvent('fixture:4');

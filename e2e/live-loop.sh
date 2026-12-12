@@ -77,6 +77,7 @@ quiet_for() {
     [ "$(count_of '^Trigger: ')" = "$triggers" ] && [ "$(count_of '^Offer shown')" = "$offers" ]
 }
 
+command -v jq > /dev/null || { echo "Install jq to check the Carry recording." >&2; exit 2; }
 e2e_start "live-loop-$MODE"
 numbers_close_all
 osascript -e "tell application \"Finder\" to close (every Finder window whose name contains \"Carry Observation\")" > /dev/null 2>&1
@@ -106,6 +107,22 @@ nap 1
 numbers_window
 
 export CARRY_FILE_ROOT=$DEMO
+export CARRY_TRACE_RECORDING=$RUN_DIR/carry.ndjson
+export CARRY_REPLAY_INPUTS=$RUN_DIR/inputs.ndjson
+
+BIN_SHA=$(shasum -a 256 < "$E2E_BIN") || die "could not hash Carry binary"
+CONFIG_REFS=$(jq -er '.profiles, (.workflows[] | .workflow, .routine)' "$CONFIG") || die "could not read live config"
+CONFIG_FILES=$(
+    cd "$(dirname "$CONFIG")" || exit 1
+    while IFS= read -r path; do
+        jq -nc --arg path "$path" --slurpfile config "$path" '{path: $path, contents: $config[0]}' || exit 1
+    done <<< "$CONFIG_REFS"
+) || die "could not snapshot live configuration"
+printf '%s\n' "$CONFIG_FILES" | jq -s \
+    --arg revision "$(git -C "$E2E_ROOT" rev-parse HEAD)" \
+    --arg binary_sha256 "${BIN_SHA%% *}" --slurpfile config "$CONFIG" \
+    '{checkout_revision: $revision, binary_sha256: $binary_sha256, live_config: $config[0], config_files: .}' \
+    > "$RUN_DIR/run.json" || die "could not write run metadata"
 app_start --shell --live "$CONFIG"
 wait_for '^Status item at ' 15
 read -r ITEM_X ITEM_Y ITEM_W ITEM_H <<< "$(system_events "get {position, size} of $(menu_path)" | tr -d ',')"
@@ -207,6 +224,37 @@ menu_open && menu_click 'Quit Carry'
 wait_for '^Quit$' 5
 check "Quit from the menu" $?
 app_finish 10
+jq -es '
+    [.[] | select(.record == "event") | .event] as $events |
+    ($events | map(select(.fact.kind == "presentation" and .fact.action == "tab"))) as $tabs |
+    ($events | map(select(.fact.kind == "presentation" and .fact.action == "esc"))) as $esc |
+    ($tabs[0].attempt_id) as $accepted |
+    ($events | map(select(.attempt_id == $accepted))) as $attempt |
+    (.[0].record == "header") and
+    (.[-1].record == "complete" and .[-1].last_sequence == $events[-1].sequence) and
+    ($events | all(.fact.kind != "gap")) and
+    ($tabs | length == 1) and ($esc | length == 2) and
+    ($attempt[0].fact.kind == "matched" and $attempt[0].fact.workflow == "numbers-to-finder") and
+    ($attempt | any(.fact.kind == "presentation" and .fact.action == "shown" and .sequence < $tabs[0].sequence)) and
+    ($attempt | map(select(.fact.kind == "effect" and .fact.stage == "read_back")) |
+        group_by(.fact.index) | map(last | [.fact.index, .fact.result]) == [[0, "passed"], [1, "passed"]]) and
+    ($events | all(.fact.kind != "effect" or .attempt_id == $accepted))
+' "$CARRY_TRACE_RECORDING" > /dev/null
+check "recording joins match, shown, Tab and read-backs; Esc has no effects; Quit completes" $?
+jq -es --slurpfile trace "$CARRY_TRACE_RECORDING" '
+    (map(select(.record == "input") | .input)) as $inputs |
+    ($inputs | map(select(.kind == "decision") | .checkpoint)) as $decisions |
+    (.[0].record == "header" and .[0].run_id == $trace[0].run_id) and
+    (.[-1].record == "complete" and .[-1].missed == 0) and
+    ($inputs | any(.kind == "observation")) and
+    ($inputs | any(.kind == "desk")) and
+    ([$trace[] | select(.event.fact.kind == "prepared") | .event] |
+        length > 0 and all(. as $event | $decisions | any(
+            .attempt_id == $event.attempt_id and .agent_trace_id == $event.agent_trace_id and
+            (.context | type) == "object" and .outcome.kind == "offer"
+        )))
+' "$RUN_DIR/inputs.ndjson" > /dev/null
+check "input recording joins observations, Desk reads and decisions to the same run" $?
 numbers_close_all
 
 finish

@@ -11,6 +11,7 @@ use super::{
     },
     Watch,
     talk::{Talking, describe},
+    trace::{Field, Input, Read, TraceHost},
     wake,
 };
 use carry_agent::{
@@ -31,8 +32,9 @@ use carry_desktop::{
 use carry_observation::{
     changes::{ChangeConfig, ChangeEvent, Edit, Presence},
     demonstrations::Recorder,
-    live_source::{LiveSource, SourceStatus},
+    live_source::{Captured, LiveSource, SourceStatus},
 };
+use carry_trace::{Presentation, replay_inputs::InputSink};
 use objc2::MainThreadMarker;
 use std::{
     env,
@@ -47,6 +49,7 @@ const SAFETY: Duration = Duration::from_secs(3);
 struct Native {
     root: PathBuf,
     stage: &'static str,
+    inputs: Option<InputSink<Input>>,
     locator: Locator,
     board: Numbers,
 }
@@ -55,14 +58,19 @@ fn read<T>(stage: &str, kind: &str, app: &str, work: impl FnOnce() -> Result<T>)
     wake::timed(format_args!("{stage} read {kind} · {app}"), work)
 }
 
-impl Desk for Native {
-    type Error = Box<dyn Error>;
-
-    fn frontmost(&mut self, app: &str) -> bool {
-        ui::in_front(app)
+impl Native {
+    fn record(&self, app: &str, read: impl FnOnce() -> Read) {
+        if let Some(inputs) = &self.inputs {
+            inputs.record(Input::Desk {
+                at_ms: now_ms(),
+                stage: self.stage,
+                app: app.into(),
+                read: read(),
+            });
+        }
     }
 
-    fn table(&mut self, app: &str, table: &str) -> Result<Vec<Vec<String>>> {
+    fn grid(&mut self, app: &str, table: &str) -> Result<Vec<Vec<String>>> {
         if !app.eq_ignore_ascii_case("Numbers") {
             return Err(format!("Carry reads tables only in Numbers, not {app}").into());
         }
@@ -79,18 +87,55 @@ impl Desk for Native {
         Numbers::front().warm(table);
         grid
     }
+}
+
+impl Desk for Native {
+    type Error = Box<dyn Error>;
+
+    fn frontmost(&mut self, app: &str) -> bool {
+        let result = ui::in_front(app);
+        self.record(app, || Read::Frontmost { result });
+        result
+    }
+
+    fn table(&mut self, app: &str, table: &str) -> Result<Vec<Vec<String>>> {
+        let grid = self.grid(app, table);
+        self.record(app, || Read::Table {
+            name: table.into(),
+            rows: grid.as_ref().ok().cloned(),
+        });
+        grid
+    }
 
     fn fields(&mut self, app: &str) -> Result<Vec<Slot>> {
-        read(self.stage, "fields", app, || {
+        let fields = read(self.stage, "fields", app, || {
             Accessibility::of(Some(app))?.slots()
-        })
+        });
+        self.record(app, || Read::Fields {
+            slots: fields.as_ref().ok().map(|slots| {
+                slots
+                    .iter()
+                    .map(|slot| Field {
+                        label: slot.label.clone(),
+                        value: (!slot.secure).then(|| slot.value.clone()),
+                        secure: slot.secure,
+                    })
+                    .collect()
+            }),
+        });
+        fields
     }
 
     fn folder(&mut self, app: &str, folder: &str) -> Result<Vec<String>> {
         let root = self.root.clone();
-        read(self.stage, "folder", app, || {
+        let entries = read(self.stage, "folder", app, || {
             listed(root, app, folder, false)
-        })
+        });
+        self.record(app, || Read::Folder {
+            name: folder.into(),
+            entries: entries.as_ref().ok().cloned(),
+        });
+        entries
     }
 
     fn folders(&mut self, app: &str, folder: &str) -> Result<Vec<String>> {
@@ -143,8 +188,9 @@ fn listed(root: PathBuf, app: &str, folder: &str, folders: bool) -> Result<Vec<S
 }
 
 pub(super) struct Live {
+    trace: TraceHost,
     source: LiveSource,
-    deferred: Vec<Presence>,
+    deferred: Vec<Captured<Presence>>,
     coordinator: Coordinator,
     desk: Native,
     prepared: bool,
@@ -194,17 +240,38 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
     } else {
         watch
     };
-    let watch = watch.on_trigger(|| {
+    let collector = carry_trace::Collector::new(2048);
+    let coordinator = coordinator.with_trace(collector.producer());
+    let watch = watch.with_trace(collector.producer()).on_trigger(|| {
         wake::mark("trigger queued");
         wake::post(Wake::Trigger);
     });
+    let (trace, inputs) = TraceHost::open(collector)?;
+    let observations = trace.observations().cloned();
+    let input_sink = inputs.clone();
+    let watch = if observations.is_some() || input_sink.is_some() {
+        watch.on_observation(move |event| {
+            if let Some(inspector) = &observations {
+                inspector.publish_captured(event);
+            }
+            if let Some(inputs) = &input_sink {
+                inputs.record(Input::Observation {
+                    event: Box::new(event.clone()),
+                });
+            }
+        })
+    } else {
+        watch
+    };
     Ok(Live {
+        trace,
         source: LiveSource::capture(watch, false)?,
         deferred: Vec::new(),
         coordinator,
         desk: Native {
             root,
             stage: "",
+            inputs,
             locator: Locator::default(),
             board: Numbers::front(),
         },
@@ -230,10 +297,14 @@ fn triggers(source: &LiveSource, coordinator: &mut Coordinator) {
     }
 }
 
-fn sync(source: &LiveSource, deferred: &mut Vec<Presence>, coordinator: &mut Coordinator) -> u64 {
+fn sync(
+    source: &LiveSource,
+    deferred: &mut Vec<Captured<Presence>>,
+    coordinator: &mut Coordinator,
+) -> u64 {
     triggers(source, coordinator);
-    while let Some(presence) = source.try_recv_presence() {
-        coordinator.check_presence(&presence);
+    while let Some(presence) = source.try_recv_captured_presence() {
+        coordinator.check_presence(&presence.value);
         deferred.push(presence);
     }
     now_ms()
@@ -252,11 +323,11 @@ impl Live {
         triggers(&self.source, &mut self.coordinator);
         let mut own: Vec<ChangeEvent> = Vec::new();
         let mut seen: Vec<Presence> = Vec::new();
-        while let Some(change) = self.source.try_recv_change() {
-            let (app, kind) = (&change.app.name, kind(&change.change));
-            let noticed = self.coordinator.notice(&change);
-            if !matches!(noticed, Noticed::Own) {
-                own.push(change.clone());
+        while let Some(change) = self.source.try_recv_captured_change() {
+            let (app, kind) = (&change.value.app.name, kind(&change.value.change));
+            let noticed = self.coordinator.notice_captured(&change);
+            if self.recorder.is_some() && !matches!(noticed, Noticed::Own) {
+                own.push(change.value.clone());
             }
             match noticed {
                 Noticed::Recorded => println!(
@@ -269,20 +340,18 @@ impl Live {
                 Noticed::Rejected => println!("Learn: skipped a {kind} edit in {app}"),
             }
         }
-        for presence in self
-            .deferred
-            .drain(..)
-            .chain(std::iter::from_fn(|| self.source.try_recv_presence()))
-        {
+        for presence in self.deferred.drain(..).chain(std::iter::from_fn(|| {
+            self.source.try_recv_captured_presence()
+        })) {
             if self.recorder.is_some() {
-                seen.push(presence.clone());
+                seen.push(presence.value.clone());
             }
             self.desk.stage = "arrive";
             let began = Instant::now();
-            let landed = self.coordinator.arrive(&presence, &mut self.desk);
+            let landed = self.coordinator.arrive_captured(&presence, &mut self.desk);
             wake::took("arrive", began.elapsed());
             if landed {
-                println!("Learn: landed on a new item in {}", presence.app.name);
+                println!("Learn: landed on a new item in {}", presence.value.app.name);
             }
         }
         if let Some(recorder) = &mut self.recorder
@@ -309,7 +378,17 @@ impl Live {
         wake::took("due", began.elapsed());
         let began = Instant::now();
         let model = self.talk.model().filter(|_| ready.explicit());
-        let decided = Coordinator::decide(ready, model).await;
+        let decided = match &self.desk.inputs {
+            Some(inputs) => {
+                Coordinator::decide_recording(ready, model, |checkpoint| {
+                    inputs.record(Input::Decision {
+                        checkpoint: Box::new(checkpoint),
+                    });
+                })
+                .await
+            }
+            None => Coordinator::decide(ready, model).await,
+        };
         wake::took("decide", began.elapsed());
         self.drain();
         self.desk.stage = "fresh";
@@ -591,6 +670,9 @@ impl Watch for Live {
 
     async fn due(&mut self) -> Result<Option<Staged>> {
         if let SourceStatus::Failed(reason) = self.source.status() {
+            if let Some(inspector) = self.trace.observations() {
+                inspector.capture_failed(reason.clone());
+            }
             return Err(format!("Capture stopped: {reason}").into());
         }
         self.drain();
@@ -624,12 +706,12 @@ impl Watch for Live {
     }
 
     fn rearm(&mut self) {
-        self.source.resume();
         self.deferred.clear();
         while self.source.try_recv().is_some() {}
         while self.source.try_recv_change().is_some() {}
         while self.source.try_recv_presence().is_some() {}
         self.coordinator.interrupt();
+        self.source.resume();
     }
 
     fn pause(&mut self) {
@@ -637,6 +719,17 @@ impl Watch for Live {
         self.deferred.clear();
         self.coordinator.interrupt();
         self.coordinator.forget();
+    }
+
+    fn shutdown(&mut self) -> Result<()> {
+        self.source.stop();
+        self.coordinator.interrupt();
+        self.coordinator.forget();
+        let healthy = matches!(
+            self.source.status(),
+            SourceStatus::Stopped | SourceStatus::Finished
+        );
+        self.trace.finish(healthy)
     }
 
     fn note(&self) -> Option<String> {
@@ -740,6 +833,7 @@ impl Watch for Live {
                 areas,
             }) = self.placed(&candidate)
             else {
+                candidate.unavailable();
                 println!("Carry stays quiet");
                 self.quiet(mtm);
                 return Ok(None);
@@ -756,6 +850,7 @@ impl Watch for Live {
             };
             let first = offered.changes()[0].clone();
             let mut shown = drawn(offered.changes(), &areas, mtm);
+            offered.presentation(Presentation::Shown);
             shown.talking();
             for row in items(offered.changes(), |_| true).unwrap_or_default() {
                 println!("Offer · {row}");
@@ -775,7 +870,16 @@ impl Watch for Live {
                     self.coordinator.retirement(&offered, |coordinator| {
                         sync(&self.source, &mut self.deferred, coordinator)
                     })
-                })?;
+                });
+                let pick = match pick {
+                    Ok(pick) => pick,
+                    Err(error) => {
+                        offered.presentation(Presentation::Interrupted);
+                        shown.close();
+                        self.coordinator.end(offered, OfferExit::Superseded);
+                        return Err(error);
+                    }
+                };
                 if pick != Pick::Talk {
                     break 'offer (offered, targets, shown, summary, pick);
                 }
@@ -793,6 +897,7 @@ impl Watch for Live {
                     continue;
                 };
                 println!("Corrected");
+                offered.presentation(Presentation::Interrupted);
                 shown.close();
                 let trace = self.coordinator.end(offered, OfferExit::Dismissed);
                 if let Err(error) = trace.export_if_configured().await {
@@ -805,6 +910,7 @@ impl Watch for Live {
         };
         let (settled, trace) = match pick {
             Pick::Primary => {
+                offered.presentation(Presentation::Tab);
                 self.drain();
                 self.desk.stage = "tab";
                 let known = self.coordinator.memory().rules().to_vec();
@@ -850,18 +956,21 @@ impl Watch for Live {
                 )
             }
             Pick::Dismissed => {
+                offered.presentation(Presentation::Esc);
                 println!("Dismissed");
                 self.ended(explicit, None, mtm);
                 shown.close();
                 (None, self.coordinator.end(offered, OfferExit::Dismissed))
             }
             Pick::TimedOut => {
+                offered.presentation(Presentation::Expired);
                 println!("Timed out");
                 self.ended(explicit, None, mtm);
                 shown.close();
                 (None, self.coordinator.end(offered, OfferExit::TimedOut))
             }
             Pick::Interrupted | Pick::All | Pick::Talk => {
+                offered.presentation(Presentation::Interrupted);
                 println!("Interrupted");
                 self.ended(explicit, None, mtm);
                 shown.close();
