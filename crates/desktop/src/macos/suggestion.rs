@@ -18,6 +18,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Tone {
     Offer,
+    Preview,
     Ask,
     Done,
     Problem,
@@ -44,6 +45,7 @@ const WIDTH: f64 = 420.;
 const TITLE_CHARS: usize = 44;
 const LINE_CHARS: usize = 64;
 const TITLE_ROWS: usize = 2;
+const PREVIEW_ROWS: usize = 12;
 
 fn wrap(text: &str, limit: usize, rows: usize) -> Vec<String> {
     let mut wrapped: Vec<String> = Vec::new();
@@ -102,6 +104,80 @@ fn listed(change: &Change) -> String {
     format!("{mark}{} · {}", change.app, change.summary)
 }
 
+fn visible(text: &str) -> String {
+    let mut result = String::new();
+    for c in text.chars() {
+        if c.is_control()
+            || matches!(c, '\\' | '"' | '\u{ad}' | '\u{61c}' | '\u{200b}'
+            | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        {
+            result.extend(c.escape_debug());
+        } else {
+            result.push(c);
+        }
+    }
+    result
+}
+
+fn preview_items(changes: &[Change], fits: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut push = |line: String| {
+        let mut rest = line.as_str();
+        while !rest.is_empty() {
+            if rows.len() == PREVIEW_ROWS {
+                return None;
+            }
+            let mut end = rest
+                .char_indices()
+                .nth(LINE_CHARS + 1)
+                .map_or(rest.len(), |(i, _)| i);
+            while rest[..end].chars().count() > LINE_CHARS || !fits(&rest[..end]) {
+                end = rest[..end]
+                    .trim_end()
+                    .rmatch_indices(' ')
+                    .find(|(i, _)| !rest[..*i].ends_with('?'))
+                    .map_or_else(|| rest.floor_char_boundary(end / 2), |(i, _)| i + 1);
+                if end == 0 {
+                    return None;
+                }
+            }
+            rows.push(rest[..end].to_owned());
+            rest = &rest[end..];
+        }
+        Some(())
+    };
+    let edit = |at: &str, label: &str, value: &str, guessed: bool| {
+        let mark = if guessed { "? " } else { "" };
+        format!("{at} · {} → {mark}\"{}\"", visible(label), visible(value))
+    };
+    for change in changes {
+        let app = visible(&change.app);
+        match &change.target {
+            carry_agent::Target::Cells { table, row, values } if !values.is_empty() => {
+                let at = format!("{app} · {} · row \"{}\"", visible(table), visible(row));
+                for cell in values {
+                    push(edit(&at, &cell.column, &cell.value, cell.guessed))?;
+                }
+            }
+            carry_agent::Target::Text { fields } if !fields.is_empty() => {
+                for field in fields {
+                    push(edit(&app, &field.label, &field.value, field.guessed))?;
+                }
+            }
+            carry_agent::Target::File { name, from, to } => {
+                push(format!(
+                    "{app} · \"{}\" · \"{}\" → \"{}\"",
+                    visible(name),
+                    visible(from),
+                    visible(to)
+                ))?;
+            }
+            _ => push(format!("{app} · No edits"))?,
+        }
+    }
+    Some(rows)
+}
+
 fn applied_line<E: std::fmt::Display>(change: &Change, applied: &Applied<E>) -> String {
     let item = listed(change);
     match applied {
@@ -124,8 +200,9 @@ fn clip(text: &str, limit: usize) -> String {
 
 impl Card {
     pub(super) fn offer(plan: &Plan) -> Self {
-        let mut card = Self::preview(plan);
+        let mut card = Self::plan(plan, plan.changes.iter().map(listed).collect());
         card.badge = "Tab ⇥";
+        card.tone = Tone::Offer;
         card.lines.push(match &plan.alternative {
             Some(action) => format!("⌥⇥ {} instead · Esc dismiss", action.title()),
             None => "Esc dismiss".into(),
@@ -133,7 +210,7 @@ impl Card {
         card
     }
 
-    fn preview(plan: &Plan) -> Self {
+    fn plan(plan: &Plan, items: Vec<String>) -> Self {
         let runs = match plan.runs {
             0 => None,
             1 => Some("matched 1 past run".to_owned()),
@@ -146,10 +223,10 @@ impl Card {
         lines.extend(runs);
         Self {
             title: plan.action.title(),
-            items: plan.changes.iter().map(listed).collect(),
+            items,
             lines,
             badge: "Preview",
-            tone: Tone::Offer,
+            tone: Tone::Preview,
         }
     }
 
@@ -209,6 +286,18 @@ fn rgb(red: f64, green: f64, blue: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.)
 }
 
+fn text_field(text: &str, size: f64, mtm: MainThreadMarker) -> Retained<NSTextField> {
+    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
+    label
+}
+
+fn fits(text: &str, width: f64, size: f64, mtm: MainThreadMarker) -> bool {
+    let label = text_field(text, size, mtm);
+    label.sizeToFit();
+    label.frame().size.width <= width
+}
+
 fn label(
     view: &NSView,
     text: &str,
@@ -217,8 +306,7 @@ fn label(
     color: &NSColor,
     mtm: MainThreadMarker,
 ) {
-    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
+    let label = text_field(text, size, mtm);
     label.setTextColor(Some(color));
     label.setFrame(frame);
     view.addSubview(&label);
@@ -349,7 +437,7 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
     layer.setBorderWidth(1.);
     layer.setBorderColor(Some(&NSColor::darkGrayColor().CGColor()));
     let accent = match card.tone {
-        Tone::Offer | Tone::Done => rgb(0.52, 0.79, 1.),
+        Tone::Offer | Tone::Preview | Tone::Done => rgb(0.52, 0.79, 1.),
         Tone::Ask | Tone::Problem => rgb(0.98, 0.75, 0.3),
     };
     let muted = rgb(0.64, 0.67, 0.74);
@@ -391,9 +479,14 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
         .map(|item| (item, &bright))
         .chain(card.lines.iter().map(|line| (line, &muted)));
     for (i, (text, color)) in rows.enumerate() {
+        let text = if card.tone == Tone::Preview && i < card.items.len() {
+            text.clone()
+        } else {
+            clip(text, LINE_CHARS)
+        };
         label(
             &view,
-            &clip(text, LINE_CHARS),
+            &text,
             NSRect::new(
                 NSPoint::new(41., first - 18. * i as f64),
                 NSSize::new(WIDTH - 56., 17.),
@@ -524,12 +617,22 @@ pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
         Proposal::Wait {} => println!("Carry stays quiet"),
         Proposal::Ask(question) => show(anchor, &Card::ask(question), 6., mtm),
         Proposal::Offer(plan) => {
-            let mut card = Card::preview(plan);
+            let items = preview_items(&plan.changes, |row| fits(row, WIDTH - 56., 12., mtm));
+            let complete = items.is_some();
+            let mut card = Card::plan(
+                plan,
+                items.unwrap_or_else(|| vec!["Details don’t fit in this preview".into()]),
+            );
             if let Some(other) = &plan.alternative {
                 card.lines.push(format!("Or {}", other.title()));
             }
             show(anchor, &card, 6., mtm);
-            if let Some((target, chip)) = ghost_cell(plan, "Preview") {
+            if complete
+                && let Some((target, chip)) = ghost_cell(plan, "Preview")
+                && visible(&target.value) == target.value
+                && fits(&target.value, 226., 55. * 0.34, mtm)
+                && chip.iter().all(|line| visible(line) == *line)
+            {
                 let cell = Area {
                     x: anchor.x - 119.,
                     y: anchor.y,
