@@ -268,10 +268,11 @@ fn generalize(examples: &[Example], before: &crate::Observation, semantic: Optio
             let value = match source {
                 Value::Fixed(s) => s,
                 Value::Copy(k) => {
+                    let current = &before.facts[k];
                     let mut values = items.values().map(|(_, e)| &e.facts[k]);
                     let first = values.next();
-                    supported &= values.any(|v| Some(v) != first);
-                    &before.facts[k]
+                    supported &= first == Some(current) || values.any(|v| Some(v) != first);
+                    current
                 }
             };
             edits.push(Change {

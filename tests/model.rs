@@ -417,3 +417,64 @@ async fn recent_examples_are_selected_by_observation_order_without_using_item_na
         json!(["Latest", "Third", "Second"])
     );
 }
+
+#[tokio::test]
+async fn unavailable_suggestions_skip_the_model_and_can_be_reconsidered_when_focus_returns() {
+    struct Pane(Page, bool);
+    impl Surface for Pane {
+        fn read(&mut self) -> io::Result<Observation> {
+            self.0.read()
+        }
+
+        fn can_present(&self, changes: &[Change]) -> bool {
+            self.1 && matches!(changes, [one] if one.field == "Queue")
+        }
+
+        fn write(&mut self, _: carry::Approved<'_>) -> io::Result<()> {
+            panic!()
+        }
+    }
+    let (model, calls) = serve(reply(r#"{"choice":1}"#), None).await;
+    let mut agent = Agent::new(prior()).with_model(model);
+    let mut pane = Pane(Page::new(), false);
+    let silent = agent.consider(&mut pane, Cue::Focus).await.into_trace();
+    assert!(!silent.model_called());
+    assert!(calls.lock().unwrap().is_empty());
+    pane.1 = true;
+    assert!(matches!(
+        agent.consider(&mut pane, Cue::Focus).await,
+        Decision::Offer(_)
+    ));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn repeated_values_that_equal_the_category_remain_local_only_for_that_category() {
+    let mut m = Memory::default();
+    for item in ["A", "B"] {
+        teach(&mut m, item, "Receipt", "Hidden region");
+    }
+    let (model, calls) = serve(reply(r#"{"choice":1}"#), None).await;
+    let page = Page::new();
+    page.0
+        .lock()
+        .unwrap()
+        .facts
+        .insert("Issue".into(), "Receipt".into());
+    let mut agent = Agent::new(m).with_model(model);
+    let Decision::Offer(review) = agent.consider(page.clone(), Cue::Focus).await else {
+        panic!("exact category lost")
+    };
+    assert_eq!(review.changes()[0].value, "Hidden region");
+    assert!(!review.show().dismiss().model_called());
+    page.0
+        .lock()
+        .unwrap()
+        .facts
+        .insert("Region".into(), "Different".into());
+    assert!(matches!(
+        agent.consider(page, Cue::Focus).await,
+        Decision::Quiet(_)
+    ));
+    assert!(calls.lock().unwrap().is_empty());
+}

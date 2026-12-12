@@ -60,6 +60,9 @@ impl<'a> Approved<'a> {
 }
 
 pub trait Surface {
+    fn can_present(&self, _changes: &[Change]) -> bool {
+        true
+    }
     fn committed(&self) -> Option<&Observation> {
         None
     }
@@ -239,17 +242,25 @@ impl Agent {
                 let Ok(plan) = self.memory.plan(&before, label) else {
                     return failed();
                 };
-                if matches!(plan, Plan::Quiet) {
-                    return quiet();
-                }
-                self.recent.push_front(key);
-                self.recent.truncate(64);
+                let mut record = || {
+                    self.recent.push_front(key);
+                    self.recent.truncate(64);
+                };
                 match plan {
-                    Plan::Local(changes, runs) => (changes, runs),
+                    Plan::Local(changes, runs) if surface.can_present(&changes) => {
+                        record();
+                        (changes, runs)
+                    }
                     Plan::Select(mut options)
                         if let Some(model) = &self.model
                             && let Some(input) = before.facts.get(&model.fact) =>
                     {
+                        for option in &mut options {
+                            option.changes.take_if(|edits| !surface.can_present(edits));
+                        }
+                        if options.iter().all(|option| option.changes.is_none()) {
+                            return quiet();
+                        }
                         let begin = Instant::now();
                         let reply = model.select(&options, input).await;
                         let duration = begin.elapsed();
@@ -258,21 +269,25 @@ impl Agent {
                             trace
                         };
                         let Some(id) = reply.choice else {
-                            self.recent.pop_front();
                             return Decision::Failed(measured(report(Choice::Error, 0)));
                         };
                         if id == 0 {
+                            record();
                             return Decision::Quiet(measured(report(Choice::Wait, 0)));
                         }
-                        if surface.read().as_ref().ok() != Some(&before) {
+                        let winner = options.swap_remove(id - 1);
+                        let Some(edits) = winner.changes else {
+                            record();
+                            return Decision::Quiet(measured(report(Choice::Wait, 0)));
+                        };
+                        if surface.read().as_ref().ok() != Some(&before)
+                            || !surface.can_present(&edits)
+                        {
                             let mut trace = measured(report(Choice::Wait, 0));
                             trace.finish(Outcome::Superseded);
                             return Decision::Quiet(trace);
                         }
-                        let winner = options.swap_remove(id - 1);
-                        let Some(edits) = winner.changes else {
-                            return Decision::Quiet(measured(report(Choice::Wait, 0)));
-                        };
+                        record();
                         measurement = Some((duration, reply.input, reply.output));
                         (edits, winner.examples.len())
                     }
@@ -280,7 +295,7 @@ impl Agent {
                 }
             }
         };
-        if !before.permits(&changes) {
+        if !before.permits(&changes) || !surface.can_present(&changes) {
             return quiet();
         }
         let mut trace = report(Choice::Offer, changes.len());
@@ -328,6 +343,7 @@ impl<S: Surface> Shown<S> {
         self.0.active.strong_count() > 0
             && Instant::now() < self.0.deadline
             && self.0.surface.read().as_ref().ok() == Some(&self.0.before)
+            && self.0.surface.can_present(&self.0.changes)
             && self.0.active.strong_count() > 0
             && Instant::now() < self.0.deadline
     }
@@ -376,7 +392,9 @@ impl<S: Surface> Shown<S> {
         let before = &mut receipt.context;
         let start = Instant::now();
         let authorized = || active.strong_count() > 0 && Instant::now() < deadline;
-        let current = surface.read().as_ref().ok() == Some(before) && authorized();
+        let current = surface.read().as_ref().ok() == Some(before)
+            && surface.can_present(&receipt.changes)
+            && authorized();
         trace.record(Phase::Preflight, start.elapsed(), current);
         if !current {
             trace.finish(Outcome::ContextChanged);

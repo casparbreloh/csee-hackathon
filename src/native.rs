@@ -279,6 +279,10 @@ fn live(
 }
 
 impl Surface for Native {
+    fn can_present(&self, changes: &[crate::Change]) -> bool {
+        matches!(changes, [one] if self.focused() == Some(one.field.as_str()))
+    }
+
     fn demonstrated(&self, field: &str) -> bool {
         !self.context.is_empty()
             && self
@@ -441,19 +445,18 @@ impl Surface for Native {
     }
 
     fn write(&mut self, approved: crate::Approved<'_>) -> io::Result<()> {
-        let focused = self.focused().is_some();
         let before = approved.before();
         let field = approved.field();
         if self.revision != before.revision
-            || !self.bound.contains_key(field)
+            || self.focused() != Some(field)
             || self.read()? != *before
-            || !self.foreground
-            || (focused || self.focused().is_some()) && self.focused() != Some(field)
+            || self.focused() != Some(field)
         {
             return Err(ErrorKind::PermissionDenied.into());
         }
         let binding = self.bound.get_mut(field).ok_or(ErrorKind::NotFound)?;
-        if !live(&*self.desktop, &binding.entry, true)?.0.is_empty() {
+        let (value, focused, _) = live(&*self.desktop, &binding.entry, true)?;
+        if !focused || !value.is_empty() {
             return Err(ErrorKind::PermissionDenied.into());
         }
         let change = approved.authorize()?;

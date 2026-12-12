@@ -296,13 +296,17 @@ async fn only_headless_set_value_is_sent_and_both_writes_read_back_on_the_origin
     let desk = Desk::new();
     let mut native = desk.observe();
     let mut expected = native.read().unwrap();
-    for change in [
+    for (i, change) in [
         lane(),
         Change {
             field: "Body".into(),
             value: "Line one\nLine two".into(),
         },
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        desk.0.lock().unwrap().fields[i + 2].states = Known(vec!["focused".into()]);
         let mut agent = Agent::default();
         assert!(
             offer(&mut agent, &mut native, change.clone())
@@ -334,6 +338,7 @@ async fn changed_evidence_or_an_unknown_target_blocks_dispatch() {
     ];
     for mutate in mutations {
         let desk = Desk::new();
+        desk.0.lock().unwrap().fields[2] = field("Lane", "", "focused");
         let mut native = desk.observe();
         let mut agent = Agent::default();
         for field in ["Ticket", "Kind", "unknown"] {
@@ -452,6 +457,7 @@ async fn ordinary_edits_in_two_documents_lead_to_an_offer_on_the_third() {
 #[tokio::test]
 async fn rearranging_the_same_controls_does_not_change_their_identities() {
     let desk = Desk::new();
+    desk.0.lock().unwrap().fields[2] = field("Lane", "", "focused");
     let mut native = desk.observe();
     let before = native.read().unwrap();
     let mut agent = Agent::default();
@@ -584,4 +590,18 @@ async fn foreground_and_focus_must_survive_until_the_native_write() {
         assert!(!shown.accept().verified());
         assert!(desk.0.lock().unwrap().writes.is_empty());
     }
+}
+
+#[tokio::test]
+async fn losing_focus_to_an_untracked_control_blocks_tab_before_dispatch() {
+    let desk = Desk::new();
+    desk.0.lock().unwrap().fields[2] = field("Lane", "", "focused");
+    let mut native = desk.observe();
+    let mut agent = Agent::default();
+    let shown = offer(&mut agent, &mut native, lane()).await;
+    desk.0.lock().unwrap().fields[2] = field("Lane", "", "");
+    let receipt = shown.accept();
+    assert!(desk.0.lock().unwrap().writes.is_empty());
+    assert!(receipt.blocked());
+    assert_eq!(receipt.trace().json()["outcome"], "context_changed");
 }
