@@ -49,30 +49,6 @@ fn key(label: &str) -> String {
         .to_lowercase()
 }
 
-fn sensitive(name: &str) -> bool {
-    let name = text::visible_key(name).to_lowercase();
-    let compact: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
-    [
-        "password",
-        "passcode",
-        "passphrase",
-        "secret",
-        "token",
-        "payment",
-        "creditcard",
-        "cardnumber",
-        "securitycode",
-        "verificationcode",
-        "onetime",
-        "apikey",
-    ]
-    .iter()
-    .any(|term| compact.contains(term))
-        || name
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| matches!(word, "pin" | "otp" | "cvv" | "cvc" | "ssn"))
-}
-
 fn named(node: &AccessibilityNode) -> Option<&str> {
     [
         &node.identity.name,
@@ -143,11 +119,12 @@ fn collect<'a>(
                 node.identity.name.as_deref(),
                 node.identity.description.as_deref(),
                 node.presentation.descriptors.placeholder.as_deref(),
+                node.presentation.hint.as_deref(),
                 node.identity.native_id.as_ref().map(|id| id.value.as_str()),
             ]
             .into_iter()
             .flatten()
-            .any(sensitive)
+            .any(text::sensitive)
             && node.presentation.descriptors.subrole.as_deref() != Some("AXSecureTextField");
         fields
             .entry(key)

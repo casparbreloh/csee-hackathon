@@ -2,7 +2,7 @@
   const {origin,href,protocol} = location
   if (window !== top || !isSecureContext || !/^https?:$/.test(protocol) ||
       (request.origin && request.origin !== origin) || document.hidden) return null
-  const key = Symbol.for("carry.observed-fields.v2")
+  const key = Symbol.for("carry.observed-fields.v3")
   if (!window[key]) {
     const bound = new WeakMap()
     const state = window[key] = {bound, id:crypto.randomUUID(), changed:false}
@@ -30,7 +30,7 @@
   const {id,bound} = state
   if(!request.capture) {
     state.until=Date.now()+Math.max(5000,request.timeout||0)
-    state.config={origin,item:request.item,facts:request.facts}
+    state.config={origin,item:request.item,facts:request.facts,sensitive:request.sensitive}
   }
   if (request.wait) {
     if(state.changed) return true
@@ -66,7 +66,13 @@
     field.getAttribute("aria-labelledby")?.split(/\s+/).map(key=>document.getElementById(key)?.innerText).join(" ") ||
     field.labels?.[0]?.innerText || column(field.closest("td")) || field.placeholder || "").trim()
   const normalize = s => s.normalize().toLowerCase().replace(/:\s*$/, "").trim()
-  const sensitive = s => /pass(word|code)|secret|token|payment|credit card|security code|one.time|pin\b|cvv|ssn/i.test(s)
+  const sensitive = s => {
+    const words = s.normalize().replace(/\p{Default_Ignorable_Code_Point}/gu,"")
+      .replace(/([a-z])([A-Z])/g,"$1 $2").toLowerCase()
+    const compact = words.replace(/[^a-z0-9]/g,"")
+    return request.sensitive.parts.some(term=>compact.includes(term)) ||
+      words.split(/[^a-z]+/).some(word=>request.sensitive.words.includes(word))
+  }
   const fields = (row || document).querySelectorAll("input,textarea")
   const terms = row ? [] : document.querySelectorAll("dl dt")
   if (fields.length > 128 || terms.length > 32) return null
@@ -86,7 +92,9 @@
   }
   for (const field of fields) {
     const label=name(field)
-    if (!clean(label) || sensitive(label+" "+field.name+" "+field.id)) continue
+    if (!clean(label) || [label,field.name,field.id,field.placeholder,field.title,
+        field.getAttribute("aria-description"),column(field.closest("td")),
+        ...Array.from(field.labels||[],l=>l.innerText)].some(s=>s && sensitive(s))) continue
     const key=normalize(label)
     candidates.set(key,candidates.has(key)?null:{label,field})
   }

@@ -20,6 +20,15 @@ PAGE = b"""<!doctype html><meta charset="utf-8"><title>Print proofs</title>
 <label>Reply<textarea id="reply" oninput="window.inputs++"></textarea></label>
 <input aria-label="Subject">
 <input aria-label="Secret" type="password">
+<input aria-label="API key">
+<input aria-label="Confirm" name="otp">
+<input aria-label="Alternate" placeholder="Enter your passphrase">
+<input aria-label="Code from email" id="verification_code">
+<input aria-label="Details" name="card-number">
+<input aria-label="Account" title="CVC">
+<label>Security code<input aria-label="Code here"></label>
+<input aria-label="Sign in" id="accessPin">
+<input aria-label="Private" readonly placeholder="Enter API key" value="Fictional">
 <input aria-label="Code" autocomplete="one-time-code">
 <input aria-label="Hidden" hidden>
 <input aria-label="Masked" style="-webkit-text-security:disc">
@@ -95,7 +104,10 @@ def exercise(home, url):
         run("open", url)
         child = subprocess.Popen([BINARY, session], cwd=home, env=env, text=True,
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        assert send("read")["fields"] == {"Reply": "", "Subject": ""}
+        snapshot = send("read")
+        assert snapshot["fields"] == {"Reply": "", "Subject": ""}, list(snapshot["fields"])
+        assert snapshot["facts"] == {"Kind": "Proof"}
+        print("PASS  sensitive fields and read-only values are excluded")
         for row in [1, 2]:
             assert fresh(row) == "quiet"
             run("fill", "#reply", text)

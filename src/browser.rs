@@ -1,4 +1,4 @@
-use crate::{Change, Key, Observation, Surface};
+use crate::{Change, Key, Observation, Surface, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{io, process::Stdio, time::Duration};
@@ -152,6 +152,7 @@ impl Browser {
         input["focus"] = json!(self.approval.as_ref().map(|(anchor, _)| anchor));
         input["item"] = json!(self.item);
         input["facts"] = json!(self.facts);
+        input["sensitive"] = json!({"parts":text::SENSITIVE_PARTS, "words":text::SENSITIVE_WORDS});
         let timeout = Duration::from_millis(input["timeout"].as_u64().unwrap_or(0) + 4000);
         let run = || {
             let runtime = tokio::runtime::Builder::new_current_thread()

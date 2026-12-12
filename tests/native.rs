@@ -508,6 +508,10 @@ fn private_labels_and_placeholders_are_ineligible_even_on_plain_text_controls() 
             field("Passcode", "", ""),
             field("One-time PIN", "", ""),
             field("Access token", "", ""),
+            field("accessPin", "", ""),
+            field("otp2", "", ""),
+            field("CVV2", "", ""),
+            field("api_key", "", ""),
         ]);
         f.fields[2].ref_evidence.descriptors.placeholder = Some("Credit card number".into());
     }
