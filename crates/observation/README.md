@@ -10,4 +10,5 @@
 - [Historical Marble purchase replay](docs/marble-purchase.md): offline import with time-bounded replay and separate evaluation labels.
 - [Mail → Numbers request correlation](docs/mail-numbers.md): subject-only Mail capture and a matching selected request, without Finder.
 - [Request profiles](docs/request-profiles.md): shared selectors for the opt-in Mail, Numbers and Finder reads.
+- [Generic app profiles](docs/app-profiles.md): extract named signals from scoped Accessibility snapshots offline.
 - [Internals and live verification](docs/capture.md); [acceptance scenarios](tests/capture_scenarios.rs).
