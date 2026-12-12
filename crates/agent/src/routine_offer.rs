@@ -1,10 +1,11 @@
 use crate::{
     Adapter, Applied, Approval, Change, OfferExit, Receipt, Routine, Step, receipt::receipt,
+    trace::Resolution,
 };
 use std::fmt::Display;
 
 pub struct RoutineOffer {
-    pub(crate) feedback: Approval,
+    pub(crate) feedback: Resolution,
     pub(crate) routine: Routine,
     pub(crate) changes: Vec<Change>,
     pub(crate) runs: usize,
@@ -54,7 +55,11 @@ impl RoutineOffer {
     }
 
     pub fn end(self, exit: OfferExit) {
-        self.feedback.end(exit);
+        Approval {
+            feedback: self.feedback,
+            changes: &self.changes,
+        }
+        .end(exit);
     }
 
     pub fn accept<'s, E: 's>(
@@ -68,8 +73,12 @@ impl RoutineOffer {
             changes,
             ..
         } = self;
+        let approval = Approval {
+            feedback,
+            changes: &changes,
+        };
         if routine != *current {
-            feedback.end(OfferExit::ContextChanged);
+            approval.end(OfferExit::ContextChanged);
             return None;
         }
         let mut adapters: Vec<Box<dyn Adapter<Error = E> + 's>> = changes
@@ -83,7 +92,7 @@ impl RoutineOffer {
             .zip(&mut adapters)
             .map(|(change, adapter)| (change, &mut **adapter as &mut dyn Adapter<Error = E>))
             .collect();
-        let applied = feedback.accept_changes(&mut steps);
+        let applied = approval.accept_changes(&mut steps);
         drop(steps);
         Some(Executed { changes, applied })
     }

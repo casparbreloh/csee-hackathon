@@ -186,7 +186,7 @@ impl Trace {
             Err(error) => return (Err(error), trace),
         };
         let offer = bound.map(|(routine, changes, runs, source_id)| RoutineOffer {
-            feedback: trace.approval(),
+            feedback: trace.resolution(),
             routine,
             changes,
             runs,
