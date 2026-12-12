@@ -195,6 +195,7 @@ final class Collector {
     var generalCapture: Bool { !scopedCapture && changes == nil }
     var field: AXUIElement?
     var tableKey: String?
+    var numbersRefreshQueued = false
     var scripts: [String: NSAppleScript] = [:]
     var reportedScriptErrors: Set<Int> = []
     var fileStream: FSEventStreamRef?
@@ -276,6 +277,10 @@ final class Collector {
     }
 
     func notified(_ element: AXUIElement, _ name: String) {
+        if let app = currentApp, changes?.isNumbers(app) == true {
+            queueNumbersRefresh()
+            return
+        }
         if changes != nil, name == kAXValueChangedNotification as String {
             if let current = field, CFEqual(current, element) { fieldValueChanged() }
             return
@@ -301,7 +306,8 @@ final class Collector {
         if scopedCapture {
             refreshScopedCapture()
         }
-        guard generalCapture || watchesFields(app) else { return }
+        let watchesNumbers = changes?.isNumbers(app) == true
+        guard generalCapture || watchesFields(app) || watchesNumbers else { return }
         if AXIsProcessTrusted() != trusted { reportPermission() }
         guard trusted else { return }
         let element = AXUIElementCreateApplication(app.processIdentifier)
@@ -318,6 +324,16 @@ final class Collector {
         }
         observer = created
         let context = Unmanaged.passUnretained(self).toOpaque()
+        if watchesNumbers {
+            for name in [kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification,
+                         kAXSelectedCellsChangedNotification, kAXSelectedChildrenChangedNotification,
+                         kAXSelectedRowsChangedNotification] {
+                _ = AXObserverAddNotification(created, element, name as CFString, context)
+            }
+            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
+            queueNumbersRefresh()
+            return
+        }
         for name in [kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification] {
             let result = AXObserverAddNotification(created, element, name as CFString, context)
             guard result == .success || result == .notificationAlreadyRegistered else {
@@ -512,6 +528,16 @@ final class Collector {
             return nil
         }
         return reply.stringValue
+    }
+
+    func queueNumbersRefresh() {
+        guard !numbersRefreshQueued else { return }
+        numbersRefreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.numbersRefreshQueued = false
+            self.refreshNumbers()
+        }
     }
 
     func refreshNumbers() {

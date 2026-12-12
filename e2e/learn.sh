@@ -3,8 +3,8 @@ set -u
 
 MODE=${1:-run}
 case $MODE in
-    run) ;;
-    *) echo "usage: e2e/learn.sh [run]" >&2; exit 2 ;;
+    run|fast) ;;
+    *) echo "usage: e2e/learn.sh [run|fast]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=e2e/lib.sh
@@ -204,6 +204,26 @@ wait_for '^Status: watching' 10
 grep -q '^Learning from repeated edits$' "$LOG" && [ "$(count_of '^Watching workflow ')" = 2 ]
 check "live shell learns next to its workflows" $? "$(grep -E '^(Learning|Watching)' "$LOG" | paste -sd ';' -)" || finish
 nap 2
+
+if [ "$MODE" = fast ]; then
+    select_cell Workshop Repairs D2 || finish
+    "$E2E_INPUT" type B2 && "$E2E_INPUT" return && \
+        "$E2E_INPUT" type B5 && "$E2E_INPUT" return
+    check "two copy examples entered without a pause between rows" $? || finish
+    wait_count '^Learn: recorded cells edit in Numbers' 2 10
+    check "both quick edits were captured" $? "$(grep '^Learn:' "$LOG" | tail -3)" || finish
+    wait_count '^Offer shown: 1 changes' 1 10
+    check "third row shows an offer" $? || finish
+    grep '^Offer change: ' "$LOG" | tail -1 | grep -q '"row":"T-203".*"column":"Status","value":"B7"'
+    check "copy offer takes B7 from the new row" $? || finish
+    [ "$(cell_of Workshop Repairs D4)" = "missing value" ]
+    check "offer has not written the value" $? || finish
+    tab_until '^Numbers: ' 1
+    check "Tab verifies the learned edit" $? || finish
+    [ "$(cell_of Workshop Repairs D4)" = B7 ]
+    check "read back: T-203 Status is B7" $?
+    finish
+fi
 
 info "numbers case starts" "$(now)"
 select_cell Workshop Repairs D2
