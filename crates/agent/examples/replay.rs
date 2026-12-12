@@ -9,7 +9,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Err(error) = trace.export_if_configured().await {
         eprintln!("{error}");
     }
-    let decision = decision?;
+    let decision = decision.map_err(|error| error.to_string())?;
     println!("{}", serde_json::to_string(&decision)?);
     Ok(())
 }

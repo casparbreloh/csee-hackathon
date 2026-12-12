@@ -168,11 +168,11 @@ fn valid_question(question: &str, options: &[String]) -> bool {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecisionError {
-    #[error(transparent)]
-    Model(#[from] Box<rig_core::error::ProviderError>),
+    #[error("model request failed{detail}", detail = .0.map(|status| format!(" ({status})")).unwrap_or_default())]
+    Model(Option<reqwest::StatusCode>),
     #[error("invalid model response")]
     Json(serde_json::error::Category),
-    #[error("model did not complete the decision")]
+    #[error("incomplete model response")]
     Incomplete,
 }
 
@@ -230,7 +230,7 @@ pub(crate) async fn complete<T: DeserializeOwned + JsonSchema>(
         .completion(model)
         .call(request)
         .await
-        .map_err(Box::new)?;
+        .map_err(|error| DecisionError::Model(error.provider_response_status()))?;
     usage.input = reply.usage.input_tokens;
     usage.output = reply.usage.output_tokens;
     if reply.stop() != StopReason::Stop || !completed_answer(&reply.raw) {

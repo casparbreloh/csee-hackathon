@@ -1,4 +1,4 @@
-use super::{Action, Assessment, Evaluation, model_error};
+use super::{Action, Assessment, Evaluation};
 use carry_agent::{Change, Matcher, RoutineCase, Target, Trace};
 
 fn target(change: &Change) -> (&str, &Target) {
@@ -17,7 +17,7 @@ pub async fn replay(case: RoutineCase, matcher: Matcher<'_>) -> Evaluation {
     } else {
         Action::Preview
     };
-    let assessment = decision.map_err(model_error).map(|preview| {
+    let assessment = decision.map_err(|error| error.to_string()).map(|preview| {
         let actual = if preview.is_some() {
             Action::Preview
         } else {
