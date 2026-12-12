@@ -5,6 +5,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
+#[derive(Clone)]
 pub(crate) struct Area {
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -58,6 +59,10 @@ pub(crate) fn ghost(
         mtm,
     );
     ghost.orderFrontRegardless();
+    vec![ghost, note(cell, chip, mtm)]
+}
+
+pub(crate) fn note(above: &Area, chip: &[String], mtm: MainThreadMarker) -> Retained<NSPanel> {
     let width = chip
         .iter()
         .map(|line| line.chars().count())
@@ -66,10 +71,16 @@ pub(crate) fn ghost(
         * 6.6
         + 24.;
     let height = 12. + 17. * chip.len() as f64;
+    let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
+    let below = above.y + above.height + 6.;
     let area = Area {
-        x: cell.x,
-        y: cell.y + cell.height + 6.,
-        width: width.max(cell.width),
+        x: above.x,
+        y: if below + height > screen {
+            (above.y - height - 6.).max(0.)
+        } else {
+            below
+        },
+        width: width.max(above.width.min(420.)),
         height,
     };
     let note = overlay(&area, mtm);
@@ -99,5 +110,5 @@ pub(crate) fn ghost(
         );
     }
     note.orderFrontRegardless();
-    vec![ghost, note]
+    note
 }

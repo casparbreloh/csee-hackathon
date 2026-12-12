@@ -4,6 +4,7 @@ mod execute;
 mod langfuse;
 mod plan;
 mod receipt;
+pub mod text;
 mod trace;
 
 pub use credentials::{openai_client, project_openai_config};

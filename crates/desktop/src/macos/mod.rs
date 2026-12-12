@@ -1,5 +1,7 @@
 mod finder;
 mod numbers;
+mod offer;
+mod text;
 mod ui;
 
 use self::{
@@ -75,7 +77,9 @@ enum Mode {
     Numbers { card: bool },
     Both { card: bool },
     ProbeD6,
+    TextProbe,
     Preview(Proposal),
+    Offer(Proposal),
 }
 
 fn load_proposal(path: &str) -> Result<Proposal> {
@@ -96,10 +100,12 @@ pub(super) async fn run() -> Result<()> {
         ["--both"] => Mode::Both { card: false },
         ["--both", "--card"] => Mode::Both { card: true },
         ["--probe-d6"] => Mode::ProbeD6,
+        ["--text-probe"] => Mode::TextProbe,
         ["--preview", path] => Mode::Preview(load_proposal(path)?),
+        ["--offer", path] => Mode::Offer(load_proposal(path)?),
         _ => {
             return Err(
-                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --preview <scenario.json>]".into(),
+                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --offer <scenario.json>]".into(),
             );
         }
     };
@@ -112,8 +118,11 @@ pub(super) async fn run() -> Result<()> {
         ui::preview(proposal, mtm);
         return Ok(());
     }
-    if let Mode::ProbeD6 = mode {
-        return probe_d6(mtm);
+    match mode {
+        Mode::ProbeD6 => return probe_d6(mtm),
+        Mode::TextProbe => return text::probe(mtm),
+        Mode::Offer(proposal) => return offer::run(proposal, mtm).await,
+        _ => {}
     }
     let client = openai_client()?;
     match mode {

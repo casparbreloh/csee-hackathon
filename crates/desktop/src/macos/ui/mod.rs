@@ -2,12 +2,14 @@ mod draw;
 mod ghost;
 mod keys;
 mod preview;
+mod text;
 
 pub(crate) use self::{
     draw::{linger, show},
-    ghost::{Area, ghost},
-    keys::{accept, hold},
+    ghost::{Area, ghost, note},
+    keys::{accept, frontmost, hold},
     preview::preview,
+    text::ghost_text,
 };
 use carry_agent::{Applied, Change, Plan, Question, Target, receipt};
 
