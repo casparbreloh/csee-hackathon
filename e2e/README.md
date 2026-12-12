@@ -112,11 +112,11 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | --- | --- |
 | (a) correct | Two Queue cells typed as `Vendor review`. Return lands on the Renewal row L-504, and the learned routine suggests Vendor review. Holding Tab with "no, Purchasing" corrects it. Nothing is written or remembered before Tab. Tab verifies, the log shows `Memory: remembered Category Renewal → Queue Purchasing · Correct`, and the file holds the rule. The Renewal row L-502 is then offered Purchasing from memory. Tab writes it and counts one use. |
 | (b) restart | Quit and start again with the same file: `Memory: 1 rules`, and the Renewal row L-505 is offered Purchasing. Tab writes it. |
-| (c) remember | With a New vendor row selected, typed "remember: new vendors go to Vendor review" shows `Remember New vendor → Vendor review` in the island. Nothing is stored before Tab. Tab stores it, the island says `✓ Carry remembers`, and no cell changes. The New vendor row L-507 is then offered Vendor review. Esc writes nothing. |
+| (c) remember | With a New vendor row selected, typed "remember: new vendors go to Vendor review" shows `Remember this rule` and the rule in the island. Nothing is stored before Tab. Tab stores it, the island says `✓ Carry remembers`, and no cell changes. The New vendor row L-507 is then offered Vendor review. Esc writes nothing. |
 | (d) forget | "what do you remember?" lists both rules and `Forget all` in the island. The menu's **Carry remembers** submenu lists both with ✕. ✕ on the New vendor rule removes it from the file, and the New vendor row L-506 gets no offer. |
-| (e) files | `L-601.txt` and `L-602.txt` selected in Finder, typed "move these to Vendor review": two file moves, the island answers `Move L-601.txt to Vendor review and 1 more`, and nothing moves before Tab. Tab verifies both. The read-back finds both in Vendor review with their content, and the unselected `L-603.txt` still in Intake. |
+| (e) files | `L-601.txt` and `L-602.txt` selected in Finder, typed "move these to Vendor review": two file moves, the island answers `Move 2 files to Vendor review`, and nothing moves before Tab. Tab verifies both. The read-back finds both in Vendor review with their content, and the unselected `L-603.txt` still in Intake. |
 
-Screenshots: `island-remember.png`, `island-remembered.png`, `island-remembers.png`, `menu-remembers.png`, `island-files-answer.png`, `files-before.png` and `files-after.png`, each cropped to the island, the menu or the Finder window.
+Screenshots: `island-remember.png`, `island-remembered.png`, `island-remembers.png`, `menu-remembers.png`, `island-files-answer.png`, `files-before.png`, `files-after.png` and `files-vendor-review.png`, each cropped to the island, the menu or the Finder window.
 
 ## What `suggest` proves
 

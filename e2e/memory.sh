@@ -259,7 +259,7 @@ select_range D8
 nap 2
 mark
 ask "remember: new vendors go to Vendor review"
-wait_next "^Island: answer · Remember New vendor → Vendor review$" 15
+wait_next '^Island: answer · Remember this rule$' 15
 check "(c) the island shows the parsed rule" $? "$(grep -E '^(Chat|Talk|Island|Carry)' "$LOG" | tail -3 | paste -sd ';' -)" || finish
 wait_next '^Remember shown: ' 5
 island_shot remember
@@ -346,8 +346,8 @@ grep '^Offer change: ' "$LOG" | tail -2 | grep -c '"from":"Intake","to":"Vendor 
     && grep '^Offer change: ' "$LOG" | tail -2 | grep -q '"name":"L-601.txt"' \
     && grep '^Offer change: ' "$LOG" | tail -2 | grep -q '"name":"L-602.txt"'
 check "(e) the moves are L-601 and L-602 from Intake to Vendor review" $? "$(grep '^Offer change: ' "$LOG" | tail -2 | paste -sd ';' -)"
-wait_next '^Island: answer · Move L-601.txt to Vendor review and 1 more$' 5
-check "(e) the island answers Move L-601.txt to Vendor review and 1 more" $?
+wait_next '^Island: answer · Move 2 files to Vendor review$' 5
+check "(e) the island answers Move 2 files to Vendor review" $?
 island_shot files-answer
 read -r FX FY FW FH <<< "$(system_events 'tell process "Finder" to get {position, size} of front window' | tr -d ',')"
 [ -n "${FH:-}" ] && region_shot files-before "$FX" "$FY" "$FW" "$FH"
@@ -357,8 +357,14 @@ mark
 press tab
 wait_next '^Both changes verified$' 20
 check "(e) Tab verifies both moves" $? "$(grep -E 'verified|Something|Couldn' "$LOG" | tail -1)"
-nap 1
+nap 3
 [ -n "${FH:-}" ] && region_shot files-after "$FX" "$FY" "$FW" "$FH"
+osascript -e 'on run {dir}' -e 'tell application "Finder"' -e 'open (POSIX file dir as alias)' \
+    -e 'set current view of front window to list view' \
+    -e 'set bounds of front window to {560, 260, 1280, 660}' -e 'end tell' -e 'end run' "$DEMO/Vendor review" > /dev/null 2>&1
+nap 2
+read -r VX VY VW VH <<< "$(system_events 'tell process "Finder" to get {position, size} of front window' | tr -d ',')"
+[ -n "${VH:-}" ] && region_shot files-vendor-review "$VX" "$VY" "$VW" "$VH"
 [ -f "$DEMO/Vendor review/L-601.txt" ] && [ -f "$DEMO/Vendor review/L-602.txt" ] \
     && [ ! -f "$DEMO/$INTAKE/L-601.txt" ] && [ ! -f "$DEMO/$INTAKE/L-602.txt" ] && [ -f "$DEMO/$INTAKE/L-603.txt" ]
 check "(e) read back: both moved, the unselected L-603 stays" $? "$(ls "$DEMO/$INTAKE" | paste -sd, -) | $(ls "$DEMO/Vendor review" | paste -sd, -)"

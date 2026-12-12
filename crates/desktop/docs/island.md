@@ -42,7 +42,7 @@ Near-black `#111317`, radius 14, a 0.5 pt white hairline at 14%, white text and 
 
 ## Remember and forget
 
-- **Remember.** "remember: new vendors go to Vendor review", typed or spoken with a row selected, shows `Remember New vendor → Vendor review` and `Category → Queue · <table> · Numbers` in the answer state, with a bare marker. Tab stores the rule and shows `✓ Carry remembers`. Esc stores nothing. `island::remembered` writes the lines.
+- **Remember.** "remember: new vendors go to Vendor review", typed or spoken with a row selected, shows `Remember this rule` and `Category New vendor → Queue Vendor review` in the answer state, with a bare marker. Tab stores the rule and shows `✓ Carry remembers`. Esc stores nothing. `island::remembered` writes the lines.
 - **List.** "what do you remember?" (also `carry remembers`, `show memory`, `forget …`) shows the question state: `Carry remembers · pick one to forget`, each rule as `✕ <rule>`, and `Forget all` last. A click or 1–9 forgets. `island::recalls`, `island::remembers` and `island::forgotten` hold the wording and the choice.
 
 ## Chat and questions

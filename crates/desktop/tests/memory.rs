@@ -1,10 +1,11 @@
 use carry_agent::{
+    Change, Target,
     memory::{Rule, When},
     request::Focus,
 };
 use carry_desktop::{
     draw,
-    island::{FORGET_ALL, recalls, remembered, remembers},
+    island::{FORGET_ALL, answer, recalls, remembered, remembers},
     talk::files,
 };
 use std::path::Path;
@@ -27,9 +28,30 @@ fn the_island_shows_a_parsed_rule_in_plain_words() {
     assert_eq!(
         remembered(&renewal()),
         [
-            "Remember Renewal → Purchasing".to_owned(),
-            "Category → Queue · Lantern requests · Numbers".to_owned(),
+            "Remember this rule".to_owned(),
+            "Category Renewal → Queue Purchasing".to_owned(),
         ]
+    );
+}
+
+#[test]
+fn moving_several_selected_files_answers_with_a_count() {
+    let moved = |name: &str| Change {
+        app: "Finder".into(),
+        summary: format!("Move {name} to Vendor review"),
+        target: Target::File {
+            name: name.into(),
+            from: "Intake".into(),
+            to: "Vendor review".into(),
+        },
+    };
+    assert_eq!(
+        answer(&[moved("L-601.txt"), moved("L-602.txt")]),
+        ["Move 2 files to Vendor review", "Intake · Finder"]
+    );
+    assert_eq!(
+        answer(&[moved("L-601.txt")]),
+        ["Move L-601.txt to Vendor review", "Finder"]
     );
 }
 

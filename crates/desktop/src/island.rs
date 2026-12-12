@@ -266,6 +266,23 @@ pub fn answer(changes: &[Change]) -> Vec<String> {
             ];
         }
     }
+    let moves = changes
+        .iter()
+        .map(|change| match &change.target {
+            Target::File { from, to, .. } => Some((from, to)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>();
+    if let Some(moves) = moves
+        && let [(from, to), rest @ ..] = &moves[..]
+        && !rest.is_empty()
+        && rest.iter().all(|(f, t)| f == from && t == to)
+    {
+        return vec![
+            format!("Move {} files to {to}", moves.len()),
+            format!("{from} · {app}"),
+        ];
+    }
     let line = match &first.target {
         Target::Text { fields } => match &fields[..] {
             [field] => format!("Fill {} with {}", field.label, field.value),
@@ -282,34 +299,11 @@ pub fn answer(changes: &[Change]) -> Vec<String> {
 }
 
 pub fn remembered(rule: &Rule) -> Vec<String> {
-    match rule {
-        Rule::Cells {
-            app,
-            table,
-            when,
-            column,
-            value,
-        } => vec![
-            format!("Remember {} → {value}", when.value),
-            format!("{} → {column} · {table} · {app}", when.column),
-        ],
-        Rule::Never {
-            app,
-            table,
-            column,
-            value,
-            ..
-        } => vec![
-            format!("Never suggest {value}"),
-            format!("{column} · {table} · {app}"),
-        ],
-        Rule::Form { app, label, value } => {
-            vec![format!("Remember {label} → {value}"), app.clone()]
-        }
-        Rule::File { app, from, to } => {
-            vec![format!("Remember {from} → {to}"), format!("Files · {app}")]
-        }
-    }
+    let first = match rule {
+        Rule::Never { .. } => "Never suggest this",
+        _ => "Remember this rule",
+    };
+    vec![first.to_owned(), rule.describe()]
 }
 
 pub fn recalls(text: &str) -> bool {
