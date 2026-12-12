@@ -146,11 +146,7 @@ impl Preview<'_> {
     pub(crate) fn kinds(&self) -> Vec<&'static str> {
         self.changes
             .iter()
-            .map(|change| match change.target {
-                Target::Cells { .. } => "cells",
-                Target::Text { .. } => "text",
-                Target::File { .. } => "file",
-            })
+            .map(|change| change.target.kind())
             .collect()
     }
 }

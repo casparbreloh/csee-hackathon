@@ -783,3 +783,68 @@ async fn provider_failure_keeps_the_status_and_discards_the_response() {
         assert!(!span.to_string().contains("Private"));
     }
 }
+
+struct Note(bool);
+
+impl carry_agent::Adapter for Note {
+    type Error = String;
+
+    fn current(&mut self, _: &carry_agent::Change) -> Result<bool, String> {
+        Ok(!self.0)
+    }
+
+    fn apply(&mut self, _: &carry_agent::Change) -> Result<bool, String> {
+        self.0 = true;
+        Ok(true)
+    }
+
+    fn holds(&mut self, _: &carry_agent::Change) -> Result<bool, String> {
+        Ok(self.0)
+    }
+}
+
+#[tokio::test]
+async fn a_scenario_offer_records_its_accepted_changes_without_a_model() {
+    let change = carry_agent::Change {
+        app: "TextEdit".into(),
+        summary: "Draft the INV-2041 reminder".into(),
+        target: carry_agent::Target::Text {
+            fields: vec![carry_agent::Field {
+                label: "Body".into(),
+                value: "Hi Dana".into(),
+                before: Some(String::new()),
+                guessed: false,
+            }],
+        },
+    };
+    let mut note = Note(false);
+    let (trace, approval) = Trace::scenario(std::slice::from_ref(&change));
+    let applied = approval.accept_changes(&mut [(
+        &change,
+        &mut note as &mut dyn carry_agent::Adapter<Error = _>,
+    )]);
+
+    assert_eq!(applied, [Applied::Outcome(Outcome::Verified)]);
+    assert!(!trace.model_called());
+    let (tx, rx) = mpsc::channel();
+    let capture = post(move |Json(body): Json<Value>| async move { tx.send(body).unwrap() });
+    let router = Router::new()
+        .route("/api/public/otel/v1/traces", capture.clone())
+        .route("/api/public/scores", capture);
+    collector(router)
+        .await
+        .export(&trace, None, &[])
+        .await
+        .unwrap();
+    let body = rx.try_recv().unwrap();
+    let scores = rx.try_recv().unwrap();
+    let root = &body["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    assert_eq!(attribute(root, "output").unwrap()["outcome"], "verified");
+    let verified = scores
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "verified_completion")
+        .unwrap();
+    assert_eq!(verified["value"], 1.);
+}

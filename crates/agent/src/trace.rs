@@ -1,8 +1,8 @@
 use crate::{
-    Context, Decision, DecisionError, ExportError, Langfuse, Matcher, OpenAI, Outcome, Preview,
-    Request, Routine, decision, execute::Effect, matching,
+    Change, Context, Decision, DecisionError, ExportError, Langfuse, Matcher, OpenAI, Outcome,
+    Preview, Request, Routine, decision, execute::Effect, matching,
 };
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
@@ -31,6 +31,17 @@ pub(crate) enum Details {
         destination_index: Option<usize>,
     },
     Routine(Vec<&'static str>),
+}
+
+#[derive(Debug, Default)]
+pub struct Approval(Weak<OnceLock<Feedback>>);
+
+impl Approval {
+    pub(crate) fn record(self, feedback: Feedback) {
+        if let Some(slot) = self.0.upgrade() {
+            let _ = slot.set(feedback);
+        }
+    }
 }
 
 pub enum OfferExit {
@@ -108,13 +119,24 @@ impl Measurement {
             },
         );
         if let Some(Decision::Offer(offer)) = result {
-            offer.feedback = Arc::downgrade(trace.feedback.get_or_insert_default());
+            offer.feedback = trace.approval();
         }
         trace
     }
 }
 
 impl Trace {
+    fn approval(&mut self) -> Approval {
+        Approval(Arc::downgrade(self.feedback.get_or_insert_default()))
+    }
+
+    pub fn scenario(changes: &[Change]) -> (Self, Approval) {
+        let kinds = changes.iter().map(|change| change.target.kind()).collect();
+        let mut trace = Measurement::start(0).finish("offer", Details::Routine(kinds));
+        let approval = trace.approval();
+        (trace, approval)
+    }
+
     pub(crate) fn feedback(&self) -> &Feedback {
         self.feedback
             .as_ref()

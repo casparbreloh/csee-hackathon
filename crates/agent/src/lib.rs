@@ -4,17 +4,21 @@ mod execute;
 mod langfuse;
 mod matching;
 mod plan;
+mod receipt;
 mod routine_case;
+pub mod table;
+pub mod text;
 mod trace;
 
 pub use binding::{Preview, Routine, RoutineKind};
 pub use carry_model::{OpenAI, openai, project_openai_config};
-pub use execute::Applied;
+pub use execute::{Adapter, Applied, Step, execute};
 pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};
+pub use receipt::{Receipt, receipt};
 pub use routine_case::RoutineCase;
 use trace::Usage;
-pub use trace::{OfferExit, Trace};
+pub use trace::{Approval, OfferExit, Trace};
 
 pub use decision::{Context, DecisionError, Demonstration};
 pub use matching::{ExampleFacts, Facts, MatchContext, Matcher};
@@ -63,7 +67,7 @@ impl Decision {
 #[derive(Debug, Serialize)]
 pub struct Offer {
     #[serde(skip)]
-    feedback: std::sync::Weak<std::sync::OnceLock<trace::Feedback>>,
+    feedback: Approval,
     request: Request,
     destination: String,
     reason: String,

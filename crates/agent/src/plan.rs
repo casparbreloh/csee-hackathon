@@ -168,6 +168,14 @@ impl Target {
     pub fn in_place(&self) -> bool {
         matches!(self, Target::Cells { .. } | Target::Text { .. })
     }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Target::Cells { .. } => "cells",
+            Target::Text { .. } => "text",
+            Target::File { .. } => "file",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

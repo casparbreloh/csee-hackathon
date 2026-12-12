@@ -1,9 +1,9 @@
-use super::{Demo, Result, Target, context, demonstration, observation};
+use super::{Demo, Result, Surface, context, demonstration, observation};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
 use agent_desktop_macos::MacOSAdapter;
-use carry_agent::{Change, Context, PurchaseDesk, Request};
+use carry_agent::{Adapter, Change, Context, Request, Target};
 use carry_desktop::filing::{CONTENT, FILE, PurchaseFile};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSPoint, NSURL};
@@ -106,12 +106,23 @@ fn selected_file(node: &AccessibilityNode, parent_selected: bool) -> bool {
             .any(|child| selected_file(child, selected))
 }
 
-impl Target for Finder {
+fn movable(change: &Change) -> Result<()> {
+    match &change.target {
+        Target::File { name, from, to }
+            if name == FILE && from == "Intake" && to == "Vendor review" =>
+        {
+            Ok(())
+        }
+        _ => Err(format!("Finder can only move {FILE} from Intake to Vendor review").into()),
+    }
+}
+
+impl Surface for Finder {
     fn change(&self, request: &Request, destination: &str) -> Change {
         Change {
             app: "Finder".into(),
             summary: format!("Move {FILE} to {destination}"),
-            target: carry_agent::Target::File {
+            target: Target::File {
                 name: FILE.into(),
                 from: request.queue.clone(),
                 to: destination.into(),
@@ -128,15 +139,17 @@ impl Target for Finder {
     }
 }
 
-impl PurchaseDesk for Finder {
+impl Adapter for Finder {
     type Error = Box<dyn Error>;
 
-    fn move_if_current(&mut self, expected: &Request, destination: &str) -> Result<bool> {
-        if expected.id != "P-104"
-            || expected.queue != "Intake"
-            || destination != "Vendor review"
-            || !self.active()?
-        {
+    fn current(&mut self, change: &Change) -> Result<bool> {
+        movable(change)?;
+        self.ready()
+    }
+
+    fn apply(&mut self, change: &Change) -> Result<bool> {
+        movable(change)?;
+        if !self.active()? {
             return Ok(false);
         }
         let moved = self.file.apply()?;
@@ -148,20 +161,15 @@ impl PurchaseDesk for Finder {
         Ok(moved)
     }
 
-    fn read_request(&mut self, id: &str) -> Result<Option<Request>> {
-        if id != "P-104" {
-            return Ok(None);
-        }
+    fn holds(&mut self, change: &Change) -> Result<bool> {
+        movable(change)?;
         let start = Instant::now();
         while self.selected && Self::selected_in(self.file.destination())?.is_none() {
             if start.elapsed() >= Duration::from_secs(3) {
-                return Ok(None);
+                return Ok(false);
             }
             thread::sleep(Duration::from_millis(100));
         }
-        Ok(self.file.verified()?.then(|| Request {
-            id: id.into(),
-            queue: "Vendor review".into(),
-        }))
+        self.file.verified().map_err(Into::into)
     }
 }

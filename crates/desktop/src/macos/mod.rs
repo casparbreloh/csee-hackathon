@@ -1,15 +1,17 @@
 mod finder;
 mod numbers;
-mod suggestion;
+mod offer;
+mod text;
+mod ui;
 
 use self::{
     finder::Finder,
     numbers::Numbers,
-    suggestion::{Area, Card, Pick},
+    ui::{Area, Card, Pick},
 };
 use carry_agent::{
-    Change, Context, Decision, DecisionError, Demonstration, OfferExit, Proposal, PurchaseDesk,
-    Request, Trace, openai,
+    Adapter, Change, Context, Decision, DecisionError, Demonstration, OfferExit, Proposal, Request,
+    Step, Trace, openai,
 };
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
@@ -23,13 +25,13 @@ use std::{
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
-trait Target: PurchaseDesk<Error = Box<dyn Error>> {
+trait Surface: Adapter<Error = Box<dyn Error>> {
     fn change(&self, request: &Request, destination: &str) -> Change;
     fn follow_on(&self, destination: &str) -> String;
     fn ready(&self) -> Result<bool>;
 }
 
-trait Demo<E = Context>: Target {
+trait Demo<E = Context>: Surface {
     const APP: &'static str;
 
     fn cell(&self, _: &E) -> Result<Option<(Area, &'static str)>> {
@@ -75,8 +77,14 @@ enum Mode {
     Numbers { card: bool },
     Both { card: bool },
     ProbeD6,
+    TextProbe,
     Preview(Proposal),
     Suggest(String),
+    Offer(Proposal),
+}
+
+fn proposal(path: &str) -> Result<Proposal> {
+    Ok(Proposal::from_json(&fs::read(path)?).map_err(|_| "Invalid proposal JSON")?)
 }
 
 pub(super) async fn run() -> Result<()> {
@@ -88,13 +96,13 @@ pub(super) async fn run() -> Result<()> {
         ["--both"] => Mode::Both { card: false },
         ["--both", "--card"] => Mode::Both { card: true },
         ["--probe-d6"] => Mode::ProbeD6,
-        ["--preview", path] => Mode::Preview(
-            Proposal::from_json(&fs::read(path)?).map_err(|_| "Invalid proposal JSON")?,
-        ),
+        ["--text-probe"] => Mode::TextProbe,
+        ["--preview", path] => Mode::Preview(proposal(path)?),
         ["--suggest", path] => Mode::Suggest(path.into()),
+        ["--offer", path] => Mode::Offer(proposal(path)?),
         _ => {
             return Err(
-                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --preview <scenario.json> | --suggest <routine.json>]".into(),
+                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>]".into(),
             );
         }
     };
@@ -105,13 +113,15 @@ pub(super) async fn run() -> Result<()> {
     app.finishLaunching();
     match mode {
         Mode::Preview(proposal) => {
-            suggestion::preview(&proposal, mtm);
+            ui::preview(&proposal, mtm);
             Ok(())
         }
-        Mode::Suggest(path) => suggestion::suggest(&path, mtm).await,
+        Mode::Suggest(path) => ui::suggest(&path, mtm).await,
         Mode::ProbeD6 => probe_d6(mtm),
+        Mode::TextProbe => text::probe(mtm),
+        Mode::Offer(proposal) => offer::run(proposal, mtm).await,
         Mode::Numbers { card } | Mode::Both { card } => {
-            let mut more: Vec<Box<dyn Target>> = vec![];
+            let mut more: Vec<Box<dyn Surface>> = vec![];
             if matches!(mode, Mode::Both { .. }) {
                 more.push(Box::new(Finder::alongside()?));
             }
@@ -150,13 +160,13 @@ fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
         cell.x, cell.y, cell.width, cell.height
     );
     let chip = ["Preview · D6".to_owned()];
-    suggestion::linger(suggestion::ghost(&cell, "Vendor review", &chip, mtm), 10.);
+    ui::linger(ui::ghost(&cell, "Vendor review", &chip, mtm), 10.);
     Ok(())
 }
 
 async fn run_demo<E: Eq, D: Demo<E>>(
     mut desk: D,
-    mut more: Vec<Box<dyn Target>>,
+    mut more: Vec<Box<dyn Surface>>,
     card_only: bool,
     mtm: MainThreadMarker,
     decide: impl AsyncFnOnce(&E) -> Option<(Result<Decision, DecisionError>, Trace)>,
@@ -185,7 +195,7 @@ async fn run_demo<E: Eq, D: Demo<E>>(
 
 fn present<E: Eq, D: Demo<E>>(
     desk: &mut D,
-    more: &mut [Box<dyn Target>],
+    more: &mut [Box<dyn Surface>],
     card_only: bool,
     context: &E,
     decision: Decision,
@@ -213,7 +223,7 @@ fn present<E: Eq, D: Demo<E>>(
                 for (i, option) in question.options.iter().enumerate() {
                     println!("  {}. {option}", i + 1);
                 }
-                suggestion::show(anchor, &Card::ask(&question), 6., mtm);
+                ui::show(anchor, &Card::ask(&question), 6., mtm);
             }
             return Ok(());
         }
@@ -244,15 +254,11 @@ fn present<E: Eq, D: Demo<E>>(
     {
         println!("Showing {} in D6 (placed via {method})", target.value);
         anchor = NSPoint::new(cell.x + cell.width / 2., cell.y + cell.height + 6.);
-        suggestion::hold(
-            D::APP,
-            suggestion::ghost(&cell, &target.value, &chip, mtm),
-            false,
-        )?
+        ui::hold(D::APP, ui::ghost(&cell, &target.value, &chip, mtm), false)?
     } else {
-        suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?
+        ui::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?
     };
-    let cancel = |message: &str| suggestion::show(anchor, &Card::receipt(message, false), 2.5, mtm);
+    let cancel = |message: &str| ui::show(anchor, &Card::receipt(message, false), 2.5, mtm);
     let exit = match pick {
         Pick::Primary => match refresh() {
             Ok(Some(_)) => None,
@@ -268,23 +274,28 @@ fn present<E: Eq, D: Demo<E>>(
         },
         Pick::Dismissed => Some(OfferExit::Dismissed),
         Pick::TimedOut => Some(OfferExit::TimedOut),
-        Pick::Interrupted | Pick::Alternative => return Ok(()),
+        Pick::Interrupted | Pick::Alternative | Pick::All => return Ok(()),
     };
     if let Some(exit) = exit {
         offer.end(exit);
         return Ok(());
     }
-    let mut desks: Vec<&mut dyn PurchaseDesk<Error = Box<dyn Error>>> = vec![desk];
-    desks.extend(
+    let surfaces = std::iter::once(desk as &mut (dyn Surface + '_)).chain(
         more.iter_mut()
-            .map(|target| &mut **target as &mut dyn PurchaseDesk<Error = Box<dyn Error>>),
+            .map(|surface| &mut **surface as &mut (dyn Surface + '_)),
     );
-    let applied = offer.accept_each(&mut desks);
+    let mut steps: Vec<Step<'_, Box<dyn Error>>> = plan
+        .changes
+        .iter()
+        .zip(surfaces)
+        .map(|(change, surface)| (change, surface as &mut dyn Adapter<Error = Box<dyn Error>>))
+        .collect();
+    let applied = offer.accept_changes(&mut steps);
     for (change, result) in plan.changes.iter().zip(&applied) {
         println!("{}: {result:?}", change.app);
     }
     let result = Card::applied(&plan.changes, &applied);
     println!("{}", result.title);
-    suggestion::show(anchor, &result, 3., mtm);
+    ui::show(anchor, &result, 3., mtm);
     Ok(())
 }
