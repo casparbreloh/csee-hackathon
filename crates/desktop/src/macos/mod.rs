@@ -161,7 +161,7 @@ async fn run_demo<D: Demo>(
     mtm: MainThreadMarker,
 ) -> Result<()> {
     let start = Instant::now();
-    let (first_anchor, context) = loop {
+    let (_, context) = loop {
         if let Some(observed) = desk.observe()? {
             break observed;
         }
@@ -175,13 +175,7 @@ async fn run_demo<D: Demo>(
     let (decision, mut trace) = Trace::decide(&client, &model, &context).await;
     let result = decision.map_err(Into::into).and_then(|decision| {
         present(
-            &mut desk,
-            &mut more,
-            card_only,
-            (first_anchor, &context),
-            decision,
-            &mut trace,
-            mtm,
+            &mut desk, &mut more, card_only, &context, decision, &mut trace, mtm,
         )
     });
     if let Err(error) = trace.export_if_configured().await {
@@ -194,65 +188,72 @@ fn present<D: Demo>(
     desk: &mut D,
     more: &mut [Box<dyn Target>],
     card_only: bool,
-    (first_anchor, context): (NSPoint, &Context),
+    context: &Context,
     decision: Decision,
     trace: &mut Trace,
     mtm: MainThreadMarker,
 ) -> Result<()> {
-    let (offer, mut plan) = match (decision.proposal(), decision) {
-        (Proposal::Offer(plan), Decision::Offer(offer)) => (offer, plan),
-        (Proposal::Ask(question), _) => {
-            println!("{}", question.question);
-            for (i, option) in question.options.iter().enumerate() {
-                println!("  {}. {option}", i + 1);
+    let refresh = || -> Result<Option<NSPoint>> {
+        let Some((anchor, now)) = desk.observe()? else {
+            return Ok(None);
+        };
+        if &now != context {
+            return Ok(None);
+        }
+        for target in more.iter() {
+            if !target.ready()? {
+                return Ok(None);
             }
-            suggestion::show(first_anchor, &Card::ask(&question), 6., mtm);
+        }
+        Ok(Some(anchor))
+    };
+    let offer = match decision {
+        Decision::Wait => return Ok(()),
+        Decision::Ask(question) => {
+            if let Some(anchor) = refresh()? {
+                println!("{}", question.question);
+                for (i, option) in question.options.iter().enumerate() {
+                    println!("  {}. {option}", i + 1);
+                }
+                suggestion::show(anchor, &Card::ask(&question), 6., mtm);
+            }
             return Ok(());
         }
-        _ => return Ok(()),
+        Decision::Offer(offer) => offer,
     };
-    let Some((mut anchor, _)) = desk.observe()?.filter(|(_, now)| {
-        now.selected.as_ref() == Some(offer.request())
-            && now.destinations.iter().any(|d| d == offer.destination())
-    }) else {
-        println!("Selection changed while deciding");
+    let cell = if card_only { None } else { desk.cell()? };
+    let Some(mut anchor) = refresh()? else {
         return Ok(());
     };
-    let (request, destination) = (offer.request().clone(), offer.destination().to_owned());
-    plan.runs = context.runs_to(&destination);
-    plan.changes = std::iter::once(desk.change(&request, &destination))
+    let mut plan = offer.plan();
+    let (request, destination) = (offer.request(), offer.destination());
+    plan.runs = context.runs_to(destination);
+    plan.changes = std::iter::once(desk.change(request, destination))
         .chain(
             more.iter()
-                .map(|target| target.change(&request, &destination)),
+                .map(|target| target.change(request, destination)),
         )
         .collect();
     let mut card = Card::offer(&plan);
     card.title = more
         .iter()
-        .map(|target| target.follow_on(&destination))
+        .map(|target| target.follow_on(destination))
         .fold(plan.changes[0].summary.clone(), |title, next| {
             format!("{title} and {next}")
         });
     println!("{} ({})", card.title, plan.reason);
-    let ghost = match (card_only, plan.in_place()) {
-        (false, Some((change, _))) => desk
-            .cell()?
-            .zip(change.value.clone())
-            .map(|((cell, method), value)| (cell, method, value)),
-        _ => None,
-    };
-    let pick = match ghost {
-        Some((cell, method, value)) => {
+    let pick = match cell.zip(plan.changes[0].value.as_deref()) {
+        Some(((cell, method), value)) => {
             println!("Showing {value} in D6 (placed via {method})");
             let mut chip = vec!["Tab accept · Esc dismiss".to_owned()];
-            chip.extend(more.iter().map(|target| target.also(&destination)));
+            chip.extend(more.iter().map(|target| target.also(destination)));
             match plan.runs {
                 0 => {}
                 1 => chip.push("like 1 past run".into()),
                 n => chip.push(format!("like {n} past runs")),
             }
             anchor = NSPoint::new(cell.x + cell.width / 2., cell.y + cell.height + 6.);
-            suggestion::hold(D::APP, suggestion::ghost(&cell, &value, &chip, mtm), false)?
+            suggestion::hold(D::APP, suggestion::ghost(&cell, value, &chip, mtm), false)?
         }
         None => suggestion::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?,
     };
