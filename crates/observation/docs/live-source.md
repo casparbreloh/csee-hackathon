@@ -42,7 +42,7 @@ Facts are limited to the workflow's wait signals. They include no Accessibility 
 ## Inventory Recount (INV-02)
 
 - The [bundled workflow](../workflows/inventory-recount.json) binds a committed Count 1 edit to a document ID and bin-qualified row, not a SKU selection. It expires after two minutes without extending the deadline on return.
-- The selection-driven Numbers change capture must observe both a fresh Recount edit and a subsequent Reason edit in the same visit and row. It includes expected stock and both commit event IDs for Agent, which owns the discrepancy and offer decision.
+- The selection-driven Numbers change capture must observe both a fresh Recount edit and a subsequent Reason edit for the same row. An app switch between edits is fine if a fresh read confirms the committed recount on return. It includes expected stock and both commit event IDs for Agent, which owns the discrepancy and offer decision.
 - When recount is enabled alone, native change capture reads only the `Stock count` table in Numbers Creator Studio; it does not subscribe to Mail contents, form edits or Finder changes. Use live capture or normalized observation replay, not bare signal replay, to carry the commit facts.
 - The shared trace links the initial count, recount and reason observations without including their values in trace facts. A capture reset also invalidates a queued or visible recount offer.
 

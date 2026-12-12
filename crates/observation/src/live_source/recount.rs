@@ -93,6 +93,10 @@ impl RecountSignals {
 
     pub fn invalidate(&mut self) {
         self.opened = None;
+        self.retire_offer();
+    }
+
+    pub fn retire_offer(&mut self) {
         self.continuity.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -110,14 +114,6 @@ impl RecountSignals {
     ) -> Option<RecountEvidence> {
         let changes = self.changes.observe(event);
         let Change::TableRead { app, table, .. } = &event.change else {
-            if matches!(
-                event.change,
-                Change::AppActivated { .. }
-                    | Change::AccessibilityPermission { .. }
-                    | Change::AccessibilityUnavailable { .. }
-            ) {
-                self.opened = None;
-            }
             return None;
         };
         if app.bundle_id.as_deref() != Some("com.apple.Numbers") {
@@ -132,6 +128,9 @@ impl RecountSignals {
             open.row.document != table.document
                 || table.table != STOCK_TABLE
                 || selected != Some(&open.row.key)
+                || row_by_key(table, &open.row.key)
+                    .and_then(|(_, cells)| cell(&table.rows[0], cells, "Recount"))
+                    != Some(open.value.as_str())
         }) {
             self.opened = None;
         }

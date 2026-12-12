@@ -19,7 +19,7 @@ CARRY_TRACE_INSPECTOR_PORT=8042 CARRY_MEMORY="$(mktemp -d)/memory.json" \
 5. Copy the recount (9) from Mail. In Numbers, select the A-03 Recount cell, pause briefly for change capture, enter 9, then commit with Tab. Carry stays quiet. Enter `SHORT` in Reason and commit with Tab, staying on the A-03 row. Commit both fields within two minutes of the Count 1 commit. Pause briefly on each field before entering its value so capture sees the selected cell.
 6. **Offer** to mark only `0417 / A-03` as `Pending supervisor review` and set its Discrepancy to `3 short`. Press Tab.
 7. Read both rows in Numbers. Confirm only the A-03 Review and Discrepancy cells changed, and the Finder count sheet is unchanged. Check Carry Trace for the initial count, independent recount, and reason links followed by one shown offer, Tab, and verified readback.
-8. With a fresh fictional sheet, repeat the offer and press Esc. Confirm both rows are unchanged by Carry and the trace shows Esc with no write. Before either acceptance, switching selection to A-04 must not allow a write.
+8. With a fresh fictional sheet (or clear the previous run's Count 1 through Discrepancy on A-03), repeat the offer and press Esc. Confirm both rows are unchanged by Carry and the trace shows Esc with no write. Before either acceptance, switching selection to A-04 must not allow a write.
 
 ## Variants
 

@@ -414,8 +414,10 @@ impl Watch {
         let recount = self.recount.as_mut().and_then(|recount| {
             if extracted.discontinuity {
                 recount.interrupt();
-            } else if !matches!(extracted.focus, Focus::Kept) || !extracted.accepted {
+            } else if matches!(extracted.focus, Focus::Lost) || !extracted.accepted {
                 recount.invalidate();
+            } else if matches!(extracted.focus, Focus::Activated(_)) {
+                recount.retire_offer();
             }
             extracted
                 .accepted

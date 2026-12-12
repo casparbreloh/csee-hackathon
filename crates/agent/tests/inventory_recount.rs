@@ -298,6 +298,33 @@ async fn returning_to_the_original_bin_offers_once_only_after_both_commits() {
 }
 
 #[tokio::test]
+async fn a_committed_recount_survives_an_app_switch_before_the_reason() {
+    let mut run = Recount::start_with("9,0", "12,0");
+    run.commit_recount(1, "9,0");
+    run.check_count_sheet();
+    run.select(1, 6);
+    assert!(run.offers().await.1.is_empty());
+
+    run.commit_reason(1);
+
+    let (_, offers, _) = run.offers().await;
+    assert_eq!(offers.len(), 1);
+    assert!(matches!(&offers[0].changes()[0].target, Target::Cells { row, .. } if row == ITEM));
+}
+
+#[tokio::test]
+async fn a_changed_recount_while_away_does_not_reuse_the_old_commit() {
+    let mut run = Recount::start_with("9,0", "12,0");
+    run.commit_recount(1, "9,0");
+    run.check_count_sheet();
+    run.grid[1][5] = "8,0".into();
+    run.select(1, 6);
+    run.commit_reason(1);
+
+    assert!(run.offers().await.1.is_empty());
+}
+
+#[tokio::test]
 async fn numbers_whole_counts_with_a_decimal_comma_still_offer_the_correct_shortfall() {
     let mut run = Recount::start_with("9,0", "12,0");
     run.check_count_sheet();
