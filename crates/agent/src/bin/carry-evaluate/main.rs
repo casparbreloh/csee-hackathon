@@ -129,17 +129,42 @@ async fn main() -> Result<(), Box<dyn Error>> {
         });
         return evaluate(&model, runs).await;
     };
+    const USAGE: &str = "Usage: carry-evaluate [--routine [--live [--identity KEY]...] FILE...]";
     let live = args.next_if(|arg| arg == "--live").is_some();
-    if flag != "--routine" || args.peek().is_none() {
-        return Err("Usage: carry-evaluate [--routine [--live] FILE...]".into());
+    let remaining = args.collect::<Vec<_>>();
+    let mut files = remaining.as_slice();
+    let mut identity = Vec::new();
+    while let [option, key, rest @ ..] = files
+        && live
+        && option == "--identity"
+    {
+        let key = key.to_str().ok_or(USAGE)?;
+        if key.starts_with("--") || key.trim().is_empty() {
+            return Err(USAGE.into());
+        }
+        identity.push(key);
+        files = rest;
     }
-    let fixtures = args
+    if flag != "--routine"
+        || files.is_empty()
+        || files
+            .iter()
+            .any(|path| path.as_encoded_bytes().starts_with(b"--"))
+    {
+        return Err(USAGE.into());
+    }
+    let fixtures = files
+        .iter()
         .enumerate()
         .map(|(i, path)| {
             let data =
                 fs::read(path).map_err(|_| format!("cannot read routine fixture {}", i + 1))?;
-            RoutineCase::from_json(&data)
-                .ok_or_else(|| format!("invalid routine fixture {}", i + 1))
+            let case = RoutineCase::from_json(&data)
+                .ok_or_else(|| format!("invalid routine fixture {}", i + 1))?;
+            if !case.context.supports_identity(&identity) {
+                return Err(format!("invalid identity for routine fixture {}", i + 1));
+            }
+            Ok(case)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let client = live.then(openai_client).transpose()?;
@@ -147,7 +172,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some(client) => Matcher::Description {
             client,
             model: &model,
-            identity: &[],
+            identity: &identity,
         },
         None => Matcher::Identity,
     };

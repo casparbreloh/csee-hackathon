@@ -66,7 +66,11 @@ A perfect run has eight correct decisions and **three verified moves out of five
 
 ## Replay typed routines
 
-Pass one or more JSON files in replay order. Identity matching needs no OpenAI credentials. Add `--live` after `--routine` to match descriptions. That sends all current and example `facts` to the model when a call is needed, so use only fictional categorical descriptions there. Configured Langfuse export applies in either mode.
+Pass one or more JSON files in replay order. Local exact matching needs no OpenAI credentials. Configured Langfuse export applies in either mode.
+
+For description matching, put `--live` after `--routine`. Use only fictional data. List every private fact name with `--identity KEY` before the first file, for example `--routine --live --identity area --identity code sample.json`. Carry compares those fields locally and removes them from the request. The model can see every remaining fact in the current item and eligible examples. If all fields are identifiers, matching stays local.
+
+Use each name once and spell it exactly as it appears in the current facts and every example in every file. An unknown or repeated name stops the entire batch before scoring or export. With valid options, incomplete or conflicting evidence can still earn a correct wait.
 
 ```sh
 cargo run --locked -p carry-agent --bin carry-evaluate -- --routine crates/agent/tests/fixtures/routines/*.json
