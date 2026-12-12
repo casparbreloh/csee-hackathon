@@ -129,6 +129,9 @@ fn incomplete_private_or_ambiguous_evidence_is_never_saved() -> io::Result<()> {
     let path = dir.path().join("memory");
     let mut memory = Memory::open(&path)?;
     let private = BTreeMap::from([("One-time password".into(), "fictional".into())]);
+    let mut duplicate = facts();
+    duplicate.insert("Kind:".into(), "cobalt".into());
+    let nameless = BTreeMap::from([(":".into(), "cobalt".into())]);
     let mut sensitive = edits();
     sensitive[0].field = "PINCode".into();
     let mut ambiguous = edits();
@@ -144,6 +147,8 @@ fn incomplete_private_or_ambiguous_evidence_is_never_saved() -> io::Result<()> {
         ("studio", "A", facts(), Vec::new()),
         ("studio", "A", facts(), blank),
         ("studio", "A", private, edits()),
+        ("studio", "A", duplicate, edits()),
+        ("studio", "A", nameless, edits()),
         ("studio", "A", facts(), sensitive),
         ("studio", "A", facts(), ambiguous),
     ] {
@@ -153,13 +158,14 @@ fn incomplete_private_or_ambiguous_evidence_is_never_saved() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn damaged_or_unrecognized_stores_never_supply_or_overwrite_evidence() -> io::Result<()> {
+#[tokio::test]
+async fn damaged_or_unrecognized_stores_never_supply_or_overwrite_evidence() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("memory");
     let mut memory = Memory::open(&path)?;
     memory.remember("studio", "A", &facts(), &edits())?;
     let original = fs::read_to_string(&path)?;
+    let mut agent = Agent::new(Memory::open(&path)?);
     for invalid in [
         "[".to_owned(),
         original.replace("cobalt", ""),
@@ -169,6 +175,10 @@ fn damaged_or_unrecognized_stores_never_supply_or_overwrite_evidence() -> io::Re
     ] {
         fs::write(&path, &invalid)?;
         assert!(Memory::open(&path).is_err());
+        assert!(matches!(
+            agent.consider(current(), Cue::Focus).await,
+            Decision::Failed(_)
+        ));
         assert!(memory.remember("studio", "B", &facts(), &edits()).is_err());
         assert_eq!(fs::read_to_string(&path)?, invalid);
     }
@@ -176,8 +186,8 @@ fn damaged_or_unrecognized_stores_never_supply_or_overwrite_evidence() -> io::Re
 }
 
 #[cfg(unix)]
-#[test]
-fn each_write_replaces_the_snapshot_privately_and_refuses_unsafe_paths() -> io::Result<()> {
+#[tokio::test]
+async fn each_write_replaces_the_snapshot_privately_and_refuses_unsafe_paths() -> io::Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("memory");
@@ -196,7 +206,12 @@ fn each_write_replaces_the_snapshot_privately_and_refuses_unsafe_paths() -> io::
     fs::hard_link(&path, &link)?;
     assert!(Memory::open(&path).is_err());
     fs::remove_file(&link)?;
+    let mut agent = Agent::new(Memory::open(&path)?);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    assert!(matches!(
+        agent.consider(current(), Cue::Focus).await,
+        Decision::Failed(_)
+    ));
     assert!(Memory::open(&path).is_err());
     Ok(())
 }

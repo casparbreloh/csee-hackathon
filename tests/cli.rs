@@ -25,17 +25,33 @@ fn ambient_observation_requires_an_explicit_scope_and_rejects_replayed_keys() {
 }
 
 #[test]
-fn the_native_command_uses_the_same_session_flags_without_requiring_prompt_input() {
-    let result = Command::new(env!("CARGO_BIN_EXE_carry"))
-        .arg("--help")
-        .env_clear()
-        .output()
-        .unwrap();
-    let help = String::from_utf8(result.stdout).unwrap();
-    assert!(help.contains("--app NAME --item LABEL --match LABEL"));
-    assert!(help.contains("--browser SESSION"));
-    assert!(help.contains("--forget"));
-    assert!(!help.contains("--prompt"));
+fn forget_erases_recognized_private_examples_under_new_rules_and_spares_unrelated_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = tempfile::NamedTempFile::new_in(&dir)
+        .unwrap()
+        .into_temp_path();
+    let example = r#"[{"scope":"studio","item":"A","facts":{"kind":"cobalt"},"changes":[{"field":"PINCode","value":"fictional"}]}]"#;
+    for (input, erase) in [
+        ("unrelated", false),
+        (r#"[{"other":true}]"#, false),
+        (example, true),
+    ] {
+        std::fs::write(&path, input).unwrap();
+        assert!(carry::memory::Memory::open(&path).is_err());
+        let result = Command::new(env!("CARGO_BIN_EXE_carry"))
+            .arg("--memory")
+            .arg(&path)
+            .arg("--forget")
+            .env_clear()
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(if erase { 0 } else { 2 }));
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("fictional"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            if erase { "[]" } else { input }
+        );
+    }
 }
 
 #[test]

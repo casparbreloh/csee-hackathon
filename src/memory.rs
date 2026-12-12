@@ -91,32 +91,41 @@ impl Memory {
         self.update(Vec::clear)
     }
 
+    pub fn forget_file(path: impl AsRef<Path>) -> io::Result<()> {
+        update_file(&path::absolute(path)?, Vec::clear)
+    }
+
     fn update(&mut self, edit: impl FnOnce(&mut Vec<Example>)) -> io::Result<()> {
         let Some(path) = &self.path else {
             edit(&mut self.session);
             return Ok(());
         };
-        let lock_path = path.with_added_extension("lock");
-        let mut options = File::options();
-        #[cfg(unix)]
-        options.mode(0o600);
-        let lock = options
-            .write(true)
-            .create(!private_file_exists(&lock_path)?)
-            .truncate(false)
-            .open(lock_path)?;
-        lock.lock()?;
-        let mut examples = load(path)?;
-        edit(&mut examples);
-        let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
-        let mut next = NamedTempFile::new_in(parent)?;
-        next.write_all(&serde_json::to_vec(&examples)?)?;
-        next.as_file().sync_all()?;
-        next.persist(path)?;
-        #[cfg(unix)]
-        File::open(parent)?.sync_all()?;
-        Ok(())
+        update_file(path, edit)
     }
+}
+
+fn update_file(path: &Path, edit: impl FnOnce(&mut Vec<Example>)) -> io::Result<()> {
+    let lock_path = path.with_added_extension("lock");
+    let mut options = File::options();
+    #[cfg(unix)]
+    options.mode(0o600);
+    let lock = options
+        .write(true)
+        .create(!private_file_exists(&lock_path)?)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.lock()?;
+    let mut examples = stored(path)?;
+    edit(&mut examples);
+    validate(&examples)?;
+    let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    let mut next = NamedTempFile::new_in(parent)?;
+    next.write_all(&serde_json::to_vec(&examples)?)?;
+    next.as_file().sync_all()?;
+    next.persist(path)?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(())
 }
 
 fn private_file_exists(path: &Path) -> io::Result<bool> {
@@ -136,13 +145,26 @@ fn private_file_exists(path: &Path) -> io::Result<bool> {
 }
 
 fn load(path: &Path) -> io::Result<Vec<Example>> {
+    let examples = stored(path)?;
+    validate(&examples)?;
+    Ok(examples)
+}
+
+fn validate(examples: &[Example]) -> io::Result<()> {
+    if !examples.iter().all(Example::valid) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+fn stored(path: &Path) -> io::Result<Vec<Example>> {
     if !private_file_exists(path)? {
         return Ok(Vec::new());
     }
     let bytes = fs::read(path)?;
     let examples: Vec<Example> =
         serde_json::from_slice(&bytes).map_err(|_| ErrorKind::InvalidData)?;
-    if !examples.iter().all(Example::valid) || serde_json::to_vec(&examples)? != bytes {
+    if serde_json::to_vec(&examples)? != bytes {
         return Err(ErrorKind::InvalidData.into());
     }
     Ok(examples)

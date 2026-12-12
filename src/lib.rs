@@ -32,21 +32,25 @@ pub struct Observation {
     pub fields: BTreeMap<String, String>,
 }
 
+fn valid_labels<'a>(mut labels: impl Iterator<Item = &'a String>) -> bool {
+    let mut keys = BTreeSet::new();
+    labels.all(|label| {
+        let key = text::label_key(label);
+        text::identifier(label) && !text::sensitive(label) && !key.is_empty() && keys.insert(key)
+    })
+}
+
 fn valid_evidence<'a>(
     scope: &str,
     item: &str,
     facts: &BTreeMap<String, String>,
-    mut fields: impl Iterator<Item = &'a String>,
+    fields: impl Iterator<Item = &'a String>,
 ) -> bool {
-    let mut keys = BTreeSet::new();
-    let allowed = |name: &str| text::identifier(name) && !text::sensitive(name);
     text::identifier(scope)
         && text::identifier(item)
-        && facts.iter().all(|(k, v)| allowed(k) && text::visible(v))
-        && fields.all(|label| {
-            let key = text::label_key(label);
-            allowed(label) && !key.is_empty() && keys.insert(key)
-        })
+        && valid_labels(facts.keys())
+        && facts.values().all(|v| text::visible(v))
+        && valid_labels(fields)
 }
 
 impl Observation {

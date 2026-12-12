@@ -90,31 +90,29 @@ async fn watch<S: Surface>(
 
 fn run() -> Result<(), &'static str> {
     let opts = options()?;
-    let memory = || {
-        opts.file
-            .as_deref()
-            .map(Memory::open)
-            .transpose()
-            .map(|m| m.unwrap_or_default())
-            .map_err(|_| "Cannot read private examples")
-    };
     if opts.forget {
         if opts.app.is_some()
             || opts.browser.is_some()
             || opts.item.is_some()
             || !opts.facts.is_empty()
-            || opts.file.is_none()
             || opts.trace
             || opts.export
         {
             return Err(USAGE);
         }
-        return memory()?
-            .forget()
+        return Memory::forget_file(opts.file.as_deref().ok_or(USAGE)?)
             .map_err(|_| "Could not clear private examples");
     }
     let agent = || {
-        let mut agent = Agent::new(memory()?);
+        let memory = opts
+            .file
+            .as_deref()
+            .map(Memory::open)
+            .transpose()
+            .map(|m| m.unwrap_or_default())
+            .map_err(|_| "Cannot read private examples")?;
+
+        let mut agent = Agent::new(memory);
         if let Some(label) = &opts.infer {
             agent = agent.with_model(Model::from_env(label)?);
         }
