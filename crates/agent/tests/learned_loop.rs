@@ -595,6 +595,12 @@ async fn a_selection_change_during_the_final_read_stops_a_learned_write_and_keep
     assert!(coordinator.arrive(&queued[0], &mut office));
     let next = offered(&mut coordinator, &mut office, 3_600).await.unwrap();
     assert!(matches!(&next.changes()[0].target, Target::Cells { row, .. } if row == "R-4"));
+    let (_, tied) = Tape::new().row(3_501, "R-3").replay();
+    coordinator.check_presence(&tied[0]);
+    assert!(matches!(
+        coordinator.retirement(&next, |_| 3_610),
+        Some(OfferExit::Superseded)
+    ));
 }
 
 #[tokio::test]
