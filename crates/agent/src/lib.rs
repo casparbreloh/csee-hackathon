@@ -9,7 +9,7 @@ mod trace;
 pub use credentials::{openai_client, project_openai_config};
 pub use execute::Applied;
 pub use langfuse::{ExportError, Langfuse};
-pub use plan::{Action, Change, Plan, Proposal, Question};
+pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};
 use trace::Usage;
 pub use trace::{OfferExit, Trace};
 
@@ -59,7 +59,7 @@ pub enum Decision {
 impl Decision {
     pub fn proposal(&self) -> Proposal {
         match self {
-            Decision::Wait => Proposal::Wait,
+            Decision::Wait => Proposal::Wait {},
             Decision::Ask(question) => Proposal::Ask(question.clone()),
             Decision::Offer(offer) => Proposal::Offer(offer.plan()),
         }

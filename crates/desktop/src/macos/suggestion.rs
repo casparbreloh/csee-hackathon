@@ -27,7 +27,7 @@ pub(super) struct Card {
     pub(super) title: String,
     pub(super) items: Vec<String>,
     pub(super) lines: Vec<String>,
-    pub(super) badge: String,
+    pub(super) badge: &'static str,
     pub(super) tone: Tone,
 }
 
@@ -63,8 +63,43 @@ fn wrap(text: &str, limit: usize, rows: usize) -> Vec<String> {
     wrapped
 }
 
+pub(super) fn ghost_cell<'a>(
+    plan: &'a Plan,
+    hint: &str,
+) -> Option<(&'a carry_agent::Cell, Vec<String>)> {
+    let (change, also) = plan.in_place()?;
+    let carry_agent::Target::Cells { values, .. } = &change.target else {
+        return None;
+    };
+    let [cell] = values.as_slice() else {
+        return None;
+    };
+    if cell.guessed || cell.value.trim().is_empty() {
+        return None;
+    }
+    let mut chip = vec![hint.to_owned()];
+    for other in also {
+        let carry_agent::Target::File { name, to, .. } = &other.target else {
+            return None;
+        };
+        chip.push(format!("+ also moves {name} to {to} in {}", other.app));
+    }
+    match plan.runs {
+        0 => {}
+        1 => chip.push("like 1 past run".into()),
+        n => chip.push(format!("like {n} past runs")),
+    }
+    Some((cell, chip))
+}
+
 fn listed(change: &Change) -> String {
-    format!("{} · {}", change.app, change.summary)
+    let guessed = match &change.target {
+        carry_agent::Target::Cells { values, .. } => values.iter().any(|cell| cell.guessed),
+        carry_agent::Target::Text { fields } => fields.iter().any(|field| field.guessed),
+        carry_agent::Target::File { .. } => false,
+    };
+    let mark = if guessed { "? " } else { "" };
+    format!("{mark}{} · {}", change.app, change.summary)
 }
 
 fn applied_line<E: std::fmt::Display>(change: &Change, applied: &Applied<E>) -> String {
@@ -89,6 +124,16 @@ fn clip(text: &str, limit: usize) -> String {
 
 impl Card {
     pub(super) fn offer(plan: &Plan) -> Self {
+        let mut card = Self::preview(plan);
+        card.badge = "Tab ⇥";
+        card.lines.push(match &plan.alternative {
+            Some(action) => format!("⌥⇥ {} instead · Esc dismiss", action.title()),
+            None => "Esc dismiss".into(),
+        });
+        card
+    }
+
+    fn preview(plan: &Plan) -> Self {
         let runs = match plan.runs {
             0 => None,
             1 => Some("matched 1 past run".to_owned()),
@@ -99,16 +144,11 @@ impl Card {
             lines.push(plan.reason.clone());
         }
         lines.extend(runs);
-        let mut keys = String::from("Esc dismiss");
-        if let Some(alternative) = &plan.alternative {
-            keys = format!("⌥⇥ {} instead · {keys}", alternative.title());
-        }
-        lines.push(keys);
         Self {
             title: plan.action.title(),
             items: plan.changes.iter().map(listed).collect(),
             lines,
-            badge: "Tab ⇥".into(),
+            badge: "Preview",
             tone: Tone::Offer,
         }
     }
@@ -123,7 +163,7 @@ impl Card {
                 .enumerate()
                 .map(|(i, option)| format!("{}  {option}", i + 1))
                 .collect(),
-            badge: "?".into(),
+            badge: "?",
             tone: Tone::Ask,
         }
     }
@@ -159,7 +199,7 @@ impl Card {
             title: message.into(),
             items: Vec::new(),
             lines: Vec::new(),
-            badge: if verified { "✓" } else { "!" }.into(),
+            badge: if verified { "✓" } else { "!" },
             tone: if verified { Tone::Done } else { Tone::Problem },
         }
     }
@@ -337,7 +377,7 @@ fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Retained<NSPane
     }
     label(
         &view,
-        &card.badge,
+        card.badge,
         NSRect::new(NSPoint::new(WIDTH - 62., top), NSSize::new(53., 20.)),
         13.,
         &accent,
@@ -481,37 +521,19 @@ pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
     let width = NSScreen::screens(mtm).objectAtIndex(0).frame().size.width;
     let anchor = NSPoint::new(width / 2., 160.);
     match proposal {
-        Proposal::Wait => println!("Carry stays quiet"),
+        Proposal::Wait {} => println!("Carry stays quiet"),
         Proposal::Ask(question) => show(anchor, &Card::ask(question), 6., mtm),
         Proposal::Offer(plan) => {
-            show(anchor, &Card::offer(plan), 6., mtm);
-            if let Some((change, also)) = plan.in_place() {
+            show(anchor, &Card::preview(plan), 6., mtm);
+            if let Some((target, chip)) = ghost_cell(plan, "Preview") {
                 let cell = Area {
                     x: anchor.x - 119.,
                     y: anchor.y,
                     width: 238.,
                     height: 55.,
                 };
-                let mut chip = vec!["Tab accept · Esc dismiss".to_owned()];
-                chip.extend(
-                    also.iter()
-                        .map(|other| format!("+ also: {} in {}", other.summary, other.app)),
-                );
-                chip.push(format!("like {} past runs", plan.runs));
-                let value = change.value.clone().unwrap_or_default();
-                linger(ghost(&cell, &value, &chip, mtm), 6.);
+                linger(ghost(&cell, &target.value, &chip, mtm), 6.);
             }
-            let receipt = if plan.changes.is_empty() {
-                Card::receipt(format!("Done: {}", plan.action.title()), true)
-            } else {
-                let verified: Vec<Applied<String>> = plan
-                    .changes
-                    .iter()
-                    .map(|_| Applied::Outcome(Outcome::Verified))
-                    .collect();
-                Card::applied(&plan.changes, &verified)
-            };
-            show(anchor, &receipt, 2.5, mtm);
         }
     }
 }

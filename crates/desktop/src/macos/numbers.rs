@@ -159,16 +159,21 @@ impl Target for Numbers {
         Change {
             app: "Numbers".into(),
             summary: format!("Set {}'s queue to {destination}", request.id),
-            value: Some(destination.into()),
+            target: carry_agent::Target::Cells {
+                table: "Purchase requests".into(),
+                row: request.id.clone(),
+                values: vec![carry_agent::Cell {
+                    column: "Queue".into(),
+                    value: destination.into(),
+                    before: Some(String::new()),
+                    guessed: false,
+                }],
+            },
         }
     }
 
     fn follow_on(&self, destination: &str) -> String {
         format!("set its queue to {destination} in Numbers")
-    }
-
-    fn also(&self, destination: &str) -> String {
-        format!("+ also sets P-104's queue to {destination} in Numbers")
     }
 
     fn ready(&self) -> Result<bool> {
