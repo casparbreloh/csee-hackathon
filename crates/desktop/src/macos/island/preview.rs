@@ -165,6 +165,8 @@ fn samples() -> Vec<(&'static str, Island)> {
             "11-unclear",
             island(&|i| i.miss(Miss::Unknown("paint it blue".into()), 0)),
         ),
+        ("12-working", island(&|i| i.working(4, "Press Save"))),
+        ("13-waiting", island(&|i| i.waiting("Send this email?"))),
     ]
 }
 

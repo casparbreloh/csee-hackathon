@@ -1,5 +1,5 @@
 use crate::{
-    island::{Display, Hint, Island, Pane, Turn, View},
+    island::{Display, Hint, Island, Pane, Turn, View, job_options, waiting_line, working_line},
     marker::{Colour, Rect},
 };
 
@@ -147,6 +147,17 @@ fn split(line: &str) -> (String, Option<String>) {
     }
 }
 
+fn progress(step: usize, of: usize) -> Mark {
+    let (done, words) = match of {
+        0 => (0., "…".to_owned()),
+        of => (
+            (step as f64 / of as f64).clamp(0., 1.),
+            format!("{step}/{of}"),
+        ),
+    };
+    Mark::Both(Glyph::Progress(done), words)
+}
+
 fn idle(island: &Island) -> Face {
     if island.hovering() {
         let words = match island.hint() {
@@ -160,16 +171,9 @@ fn idle(island: &Island) -> Face {
         };
     }
     if let Some((step, of)) = island.progress() {
-        let (done, words) = match of {
-            0 => (0., "…".to_owned()),
-            of => (
-                (step as f64 / of as f64).clamp(0., 1.),
-                format!("{step}/{of}"),
-            ),
-        };
         return Face {
             left: Some(Mark::Words("VM".into())),
-            right: Some(Mark::Both(Glyph::Progress(done), words)),
+            right: Some(progress(step, of)),
             below: Below::Nothing,
         };
     }
@@ -221,6 +225,22 @@ pub fn face(island: &Island, listened_ms: u64) -> Face {
             right: Some(Mark::Glyph(Glyph::Dots)),
             below: Below::Nothing,
         },
+        View::Working { step, action } => Face {
+            left: Some(Mark::Words(if *step == 0 {
+                "VM".into()
+            } else {
+                format!("Step {step}")
+            })),
+            right: Some(progress(*step, island.progress().map_or(0, |(_, of)| of))),
+            below: Below::Question {
+                question: working_line(0, action),
+                options: job_options(island.view()),
+            },
+        },
+        View::Waiting { question } => dropped(Below::Question {
+            question: waiting_line(question),
+            options: job_options(island.view()),
+        }),
         View::Answer { lines } => {
             let detail = lines.iter().skip(1).cloned().collect::<Vec<_>>();
             dropped(Below::Answer {

@@ -1,9 +1,71 @@
 use crate::marks::{self, View};
 use carry_agent::{
+    Change,
+    gate::{self, Run, Verdict},
     operator::{Act, Actuator, Expect, Failure, Handled, Hands, Key, Mark, Observation},
     text::same_text,
 };
-use std::fmt;
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+pub trait Asker {
+    fn ask(&mut self, question: &str) -> bool;
+}
+
+impl<F: FnMut(&str) -> bool> Asker for F {
+    fn ask(&mut self, question: &str) -> bool {
+        self(question)
+    }
+}
+
+pub trait Files {
+    fn relocate(&self, from: &str, to: &str) -> std::io::Result<()>;
+}
+
+pub struct Guard {
+    pub allowed: Option<Vec<String>>,
+    pub asker: Box<dyn Asker>,
+    pub halted: Arc<AtomicBool>,
+}
+
+const HALTED: &str = "the user stopped the run at the safety gate";
+const SECURE: &str = "AXSecureTextField";
+
+impl Guard {
+    pub fn admit(&mut self, app: &str, act: &gate::Act<'_>) -> Result<(), String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(HALTED.to_owned());
+        }
+        let run = match &self.allowed {
+            Some(allowed) => Run::Foreground { allowed },
+            None => Run::Background,
+        };
+        match gate::check(app, act, &run) {
+            Verdict::Allow => Ok(()),
+            Verdict::Refuse { reason } => Err(reason),
+            Verdict::Ask { question } => {
+                if self.asker.ask(&question) {
+                    Ok(())
+                } else {
+                    self.halted.store(true, Ordering::SeqCst);
+                    Err(HALTED.to_owned())
+                }
+            }
+        }
+    }
+}
+
+enum Gated {
+    Press(String, String),
+    Type(String, String, bool),
+    Keys(String),
+    Pass,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
@@ -302,6 +364,8 @@ pub struct Actuators<D: Desk, P> {
     marked: Vec<Element<D::Handle>>,
     pid: Option<i32>,
     view: Option<View>,
+    guard: Option<Guard>,
+    filing: Option<Box<dyn Files>>,
 }
 
 enum Aim {
@@ -322,6 +386,51 @@ impl<D: Desk, P: Pointer> Actuators<D, P> {
             marked: Vec::new(),
             pid: None,
             view: None,
+            guard: None,
+            filing: None,
+        }
+    }
+
+    pub fn filing(mut self, files: impl Files + 'static) -> Self {
+        self.filing = Some(Box::new(files));
+        self
+    }
+
+    pub fn guarded(mut self, guard: Guard) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
+    fn gated(&mut self, act: &Act, frame: &Observation) -> Gated {
+        let element = |element: &Element<D::Handle>| (element.role.clone(), element.label.clone());
+        let spot = |spot: Option<Spot<D::Handle>>| {
+            spot.and_then(|spot| spot.element)
+                .map_or((String::new(), String::new()), |found| {
+                    (found.role.clone(), found.label.clone())
+                })
+        };
+        match act {
+            Act::Press { .. } | Act::Click { .. } | Act::Set { .. } => {
+                let (role, label) = match self.aim(act, frame) {
+                    Ok(Aim::Mark(index)) => element(&self.marked[index]),
+                    Ok(Aim::Pixel(point)) => spot(self.desk.at(point)),
+                    _ => (String::new(), String::new()),
+                };
+                if matches!(act, Act::Set { .. }) {
+                    let secure = role == SECURE;
+                    Gated::Type(role, label, secure)
+                } else {
+                    Gated::Press(role, label)
+                }
+            }
+            Act::Type { .. } => {
+                let (role, label) = spot(self.desk.focused());
+                let secure = role == SECURE;
+                Gated::Type(role, label, secure)
+            }
+            Act::Key { key } => Gated::Keys(format!("{key:?}").to_lowercase()),
+            Act::Open { .. } | Act::Write { .. } => Gated::Keys(String::new()),
+            _ => Gated::Pass,
         }
     }
 
@@ -457,6 +566,17 @@ impl<D: Desk, P: Pointer> Actuators<D, P> {
 
 impl<D: Desk, P: Pointer> Hands for Actuators<D, P> {
     fn perform(&mut self, act: &Act, frame: &Observation) -> Result<Handled, Failure> {
+        if let Act::File { file } = act {
+            let Some(root) = &self.filing else {
+                return Ok(Handled::Refused(
+                    "there is no folder of copies to file in".into(),
+                ));
+            };
+            return Ok(match root.relocate(&file.from, &file.to) {
+                Ok(()) => Handled::By(Actuator::Adapter),
+                Err(error) => Handled::Refused(error.to_string()),
+            });
+        }
         let aim = match self.aim(act, frame) {
             Ok(aim) => aim,
             Err(why) => return Ok(Handled::Refused(why)),
@@ -575,5 +695,38 @@ impl<D: Desk, P: Pointer> Hands for Actuators<D, P> {
                     .then(|| format!("front window is “{title}”, expected “{window}”"))
             }
         })
+    }
+
+    fn admit(
+        &mut self,
+        act: &Act,
+        frame: &Observation,
+        change: Option<&Change>,
+    ) -> Result<(), String> {
+        if self.guard.is_none() {
+            return Ok(());
+        }
+        let app = match act {
+            Act::Open { open } => open.clone(),
+            Act::Write { .. } => change.map(|change| change.app.clone()).unwrap_or_default(),
+            Act::File { .. } => "Finder".to_owned(),
+            _ if !frame.app.is_empty() => frame.app.clone(),
+            _ => self.desk.app().unwrap_or_default(),
+        };
+        let gated = self.gated(act, frame);
+        let Some(guard) = self.guard.as_mut() else {
+            return Ok(());
+        };
+        let checked = match &gated {
+            Gated::Press(role, label) => gate::Act::Press { role, label },
+            Gated::Type(role, label, secure) => gate::Act::Type {
+                role,
+                label,
+                secure: *secure,
+            },
+            Gated::Keys(combo) => gate::Act::Keys { combo },
+            Gated::Pass => return guard.admit(&app, &gate::Act::Keys { combo: "" }),
+        };
+        guard.admit(&app, &checked)
     }
 }

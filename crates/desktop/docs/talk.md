@@ -6,6 +6,7 @@ Hold a key, speak, and let go. Carry answers the way it always does: grey ghosts
 | --- | --- | --- |
 | Hold **right ⌥** anywhere | **Do** uses the current selection or focused field | Select three Queue cells in Numbers and say “Set these to Vendor review” |
 | Hold **Tab** while a suggestion shows | **Correct** the visible suggestion | "No, Purchasing" |
+| Hold **right ⌥** or type in the island | **Operate**: a task for the operator, run on copies in the VM | "Carry, do rename the three scans in Inbox to their invoice numbers" |
 
 ## Keys
 

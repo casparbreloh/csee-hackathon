@@ -11,7 +11,7 @@ use self::paint::{NotchView, Scene, Spot, field_frame, measure, spots};
 use super::ui::cursor_colour;
 use carry_agent::Question;
 use carry_desktop::{
-    island::{Display, Island, Pane, Turn, View},
+    island::{Display, Island, Pane, Turn, View, listened, waiting_line, working_line},
     marker::Rect,
     notch::{self, Cutout, Face, MUTED, TEXT},
 };
@@ -407,6 +407,8 @@ fn word(island: &Island) -> String {
         View::Done { line, verified } => {
             format!("done · {} {line}", if *verified { "✓" } else { "×" })
         }
+        View::Working { step, action } => format!("working · {}", working_line(*step, action)),
+        View::Waiting { question } => format!("waiting · {}", waiting_line(question)),
     }
 }
 
@@ -429,10 +431,7 @@ impl Front {
         self.island.hover(self.panel.under_mouse());
         self.panel.render(&self.island, mtm);
         self.panel.pulse();
-        keys::listen(match self.island.view() {
-            View::Question { options, .. } if !self.island.chatting() => options.len(),
-            _ => 0,
-        });
+        keys::listen(listened(self.island.view(), self.island.chatting()));
     }
 }
 

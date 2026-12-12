@@ -21,6 +21,7 @@ Return correct when a suggestion is visible and the user rejects its value and n
 Return remember when the user asks Carry to remember a rule for later, as in \"remember: new vendors go to Vendor review\". when is the condition as spoken and then is the outcome as spoken.
 Return never when the user asks Carry never to suggest a value, as in \"never suggest Vendor review here\". value is that value.
 Return reply with one short sentence when the user greets Carry, asks whether it hears them, asks for help or asks what it can do. A reply never claims that anything changed.
+Return operate when the user asks for a task Carry could do step by step on the computer that no single do on the listed focus expresses, such as filling a form from a note or renaming and filing documents. goal restates the task as one short imperative sentence in the user's words.
 Return unclear for anything else, including partial words, silence or a target that is not listed. Never invent a target.
 The context, when present, lists Carry's recent decisions, learned routines, memory rules and recent changes. Use it to understand words like \"this one\", \"the same\" or \"like the others\". It never adds targets.";
 const LONGEST: usize = 200;
@@ -51,6 +52,23 @@ const HEARING: [&str; 5] = [
     "hörst du",
 ];
 const HELPING: [&str; 3] = ["help", "what can you do", "hilfe"];
+const LONGEST_GOAL: usize = 500;
+const CALL: [&str; 2] = ["carry,", "carry"];
+const DO: [&str; 2] = ["do", "mach"];
+const NEGATION: [&str; 11] = [
+    "not", "don't", "dont", "never", "nothing", "nicht", "nichts", "nie", "kein", "keine", "keinen",
+];
+const PRONOUNS: [&str; 9] = ["you", "u", "i", "we", "they", "du", "ihr", "ich", "wir"];
+const HALTING: [&str; 8] = [
+    "stop",
+    "cancel",
+    "abort",
+    "halt",
+    "stopp",
+    "abbrechen",
+    "undo",
+    "mind",
+];
 const DEICTIC: [&str; 14] = [
     "these",
     "this",
@@ -143,6 +161,7 @@ pub enum Intent {
     Correct { value: String },
     Remember { rule: Rule },
     Reply { text: String },
+    Operate { goal: String },
     Unclear,
 }
 
@@ -164,6 +183,9 @@ pub enum Said {
     },
     Reply {
         text: String,
+    },
+    Operate {
+        goal: String,
     },
     Unclear,
 }
@@ -225,6 +247,7 @@ enum Answer {
     Remember { when: String, then: String },
     Never { value: String },
     Reply { text: String },
+    Operate { goal: String },
     Unclear {},
 }
 
@@ -335,6 +358,64 @@ fn folded(text: &str) -> String {
     flat(text).trim_end_matches(['.', '!', '?']).to_lowercase()
 }
 
+fn goal(text: &str) -> Option<String> {
+    let goal = flat(
+        text.trim()
+            .trim_end_matches(['.', '!', '?', ',', ';', ':'])
+            .trim(),
+    );
+    (visible(&goal) && goal.chars().count() <= LONGEST_GOAL).then_some(goal)
+}
+
+fn declined(text: &str) -> bool {
+    let lower = text.trim().to_lowercase().replace('’', "'");
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let spoken: Vec<&str> = words
+        .iter()
+        .copied()
+        .skip_while(|word| *word == "carry")
+        .collect();
+    let goal: Vec<&str> = spoken
+        .iter()
+        .copied()
+        .skip_while(|word| DO.contains(word))
+        .collect();
+    lower.ends_with('?')
+        || cancels(text)
+        || words.iter().any(|word| NEGATION.contains(word))
+        || spoken.first().is_some_and(|word| NO.contains(word))
+        || goal
+            .first()
+            .is_some_and(|word| PRONOUNS.contains(word) || HALTING.contains(word))
+}
+
+fn operated(text: &str) -> Option<String> {
+    if declined(text) {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    let (called, rest) = CALL
+        .iter()
+        .find(|call| lower.starts_with(*call))
+        .map_or((false, 0), |call| (true, call.len()));
+    let body = &text[rest..];
+    let trimmed = body.trim_start();
+    let word = trimmed.split([' ', ':']).next().unwrap_or_default();
+    if !DO.contains(&word.to_lowercase().as_str()) {
+        return None;
+    }
+    let after = &trimmed[word.len()..];
+    let goal_text = match after.strip_prefix(':') {
+        Some(goal_text) => goal_text,
+        None if called && after.starts_with(' ') => after,
+        None => return None,
+    };
+    goal(goal_text)
+}
+
 pub(crate) fn cancels(transcript: &str) -> bool {
     let text = folded(transcript);
     let separators = [' ', ',', '.', '!', '?', ':', '—', '–'];
@@ -369,6 +450,9 @@ pub(crate) fn cancels(transcript: &str) -> bool {
 pub fn parse(transcript: &str) -> Said {
     if cancels(transcript) {
         return Said::Unclear;
+    }
+    if let Some(goal) = operated(transcript.trim()) {
+        return Said::Operate { goal };
     }
     let text = flat(transcript)
         .trim_end_matches(['.', '!', '?'])
@@ -898,6 +982,7 @@ pub fn intent(focus: &Focus, said: Said, reads: &Reads) -> Intent {
             never(focus, &value, reads).map_or(Intent::Unclear, |rule| Intent::Remember { rule })
         }
         (_, Said::Reply { text }) => Intent::Reply { text },
+        (_, Said::Operate { goal }) => Intent::Operate { goal },
         _ => Intent::Unclear,
     }
 }
@@ -1021,6 +1106,12 @@ pub(crate) async fn hear_with(
                 Answer::Reply { text } => {
                     short(&text).map_or(Said::Unclear, |text| Said::Reply { text })
                 }
+                Answer::Operate { goal: text }
+                    if !declined(&request.transcript) && !asks(&request.transcript) =>
+                {
+                    goal(&text).map_or(Said::Unclear, |goal| Said::Operate { goal })
+                }
+                Answer::Operate { .. } => Said::Unclear,
                 Answer::Unclear {} => Said::Unclear,
             })
         }
@@ -1043,6 +1134,7 @@ pub(crate) async fn hear_with(
     };
     let decision = match (&intent, kinds.is_empty()) {
         (Intent::Reply { .. }, _) => "reply",
+        (Intent::Operate { .. }, _) => "operate",
         (_, true) => "wait",
         (_, false) => "offer",
     };

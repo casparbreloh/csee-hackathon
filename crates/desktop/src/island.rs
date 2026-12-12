@@ -235,6 +235,56 @@ pub enum View {
         line: String,
         verified: bool,
     },
+    Working {
+        step: usize,
+        action: String,
+    },
+    Waiting {
+        question: String,
+    },
+}
+
+pub fn working_line(step: usize, action: &str) -> String {
+    match step {
+        0 => action.trim().to_owned(),
+        step => format!("Step {step} · {}", action.trim()),
+    }
+}
+
+pub fn waiting_line(question: &str) -> String {
+    format!("Waiting for you: {}", question.trim())
+}
+
+pub const APPROVE: &str = "Approve";
+pub const STOP: &str = "Stop";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobAnswer {
+    Approve,
+    Stop,
+}
+
+pub fn job_options(view: &View) -> Vec<String> {
+    match view {
+        View::Waiting { .. } => vec![APPROVE.into(), STOP.into()],
+        View::Working { .. } => vec![STOP.into()],
+        _ => Vec::new(),
+    }
+}
+
+pub fn job_choice(view: &View, choice: usize) -> Option<JobAnswer> {
+    match job_options(view).get(choice).map(String::as_str) {
+        Some(APPROVE) => Some(JobAnswer::Approve),
+        Some(STOP) => Some(JobAnswer::Stop),
+        _ => None,
+    }
+}
+
+pub fn listened(view: &View, chatting: bool) -> usize {
+    match view {
+        View::Question { options, .. } if !chatting => options.len(),
+        _ => 0,
+    }
 }
 
 #[derive(Debug)]
@@ -438,6 +488,28 @@ impl Island {
             verified,
         };
         self.since_ms = now_ms;
+    }
+
+    pub fn working(&mut self, step: usize, action: &str) {
+        self.chat = false;
+        self.view = View::Working {
+            step,
+            action: action.trim().to_owned(),
+        };
+    }
+
+    pub fn waiting(&mut self, question: &str) {
+        let turn = Turn::Question {
+            question: waiting_line(question),
+            options: Vec::new(),
+        };
+        if self.history.last() != Some(&turn) {
+            self.history.push(turn);
+        }
+        self.chat = false;
+        self.view = View::Waiting {
+            question: question.trim().to_owned(),
+        };
     }
 
     pub fn dismissed(&mut self) {

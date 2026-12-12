@@ -47,10 +47,13 @@ Pure black `#000`, text `#F2F2F4`, secondary `#9A9CA4` and `#B9BBC2`, inner pill
 | reply, miss | cursor glyph | — | the answer layout without the pill; a miss splits its line at ` — ` into bold and secondary and adds `Open Settings →` when a pane helps | collapse after 4 s |
 | done | short count (`3 changes`, from the first number in the receipt) | ✓ (× if unverified) | — | back to watching after `DONE_MS` (1 s) |
 | background job | `VM` | progress ring and `4/12` | — | the job finishes |
+| operator running | `Step 4` or `VM` at startup | progress ring and count, or `…` without a total | `Press Save` with a **Stop** pill | Clicking Stop stops the job. A verified result opens an answer for approval. |
+| operator waiting | cursor glyph | — | `Waiting for you: Send?` with **Approve** and **Stop** pills | Only a click on Approve continues and a click on Stop stops. While a job works or waits Carry listens to no global key, so Tab, Shift+Tab, a held Tab and Esc typed in another app reach that app and never answer the gate ([scenarios](../tests/job_keys.rs)). A Stop in the same batch takes priority. |
 | chat | cursor glyph | — | 460 × 300: the last turns (your bubbles right, Carry left), `clear`, and `Ask Carry…  hold ⌥ to talk` | Enter sends and returns focus to the app; Esc or a tap closes |
 
 There is no `Carry · watching` label anymore. The log still names every state (`Island: watching`, `Island: hover`, `Island: answer · …`), and clickable parts log `Island button: <what> x y w h` for the live checks.
 
+`island::working_line` and `island::waiting_line` write the operator's progress and gate lines. An operator result reuses the answer state with `N changes ready · ⇥ tab` and the goal.
 `island::answer` writes the answer lines from the offered changes. Workflow, learned and remembered offers keep to the marker; the island answers explicit requests only.
 
 ## Remember and forget
@@ -94,7 +97,7 @@ Before the request, `island::clarify` checks a table focus that names no column,
 
 - [`src/island.rs`](../src/island.rs): states, the history, misses and hints, answer lines, clarification, the remember and forget wording, and the request builder.
 - [`src/notch.rs`](../src/notch.rs): the cutout, faces (what each ear and the area below show) and the layout.
-- [`src/macos/island/`](../src/macos/island/mod.rs): the panel (it can become key only while the chat is open), the painted notch view, the offscreen preview, the shared `Front`, and a key tap that exists only during a question and takes 1–9 and Esc.
+- [`src/macos/island/`](../src/macos/island/mod.rs): the panel (it can become key only while the chat is open), the painted notch view, the offscreen preview, the shared `Front`, and a key tap that exists only during a question and takes 1–9 and Esc. Operator jobs take no keys: their Approve and Stop pills are clicked.
 - [`src/macos/shell/live.rs`](../src/macos/shell/live.rs): `submit` (focus → clarify → `Coordinator::request`), and the answer and done updates.
 
 The live checks are [`e2e/island.sh`](../../../e2e/island.sh), [`e2e/chat.sh`](../../../e2e/chat.sh) and, for remember and forget, [`e2e/memory.sh`](../../../e2e/memory.sh). The scenarios are in [`tests/island.rs`](../tests/island.rs), [`tests/notch.rs`](../tests/notch.rs), [`tests/chat.rs`](../tests/chat.rs) and [`tests/memory.rs`](../tests/memory.rs).
