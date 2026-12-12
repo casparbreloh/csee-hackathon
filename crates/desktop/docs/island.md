@@ -62,7 +62,7 @@ The next request, spoken or typed, uses the marks as its `Focus` and leaves draw
 
 - [`src/island.rs`](../src/island.rs): placement, states, answer lines, clarification and the request builder.
 - [`src/draw.rs`](../src/draw.rs): strokes, hit-testing, and marks → `Focus`.
-- [`src/macos/island/`](../src/macos/island/mod.rs): the panel, the shared `Front`, and a key tap that takes 1–9 and Esc only during a question or draw mode.
+- [`src/macos/island/`](../src/macos/island/mod.rs): the panel (it can become key only while the chat is open), the shared `Front`, and a key tap that exists only during a question or draw mode and takes 1–9 and Esc.
 - [`src/macos/draw/`](../src/macos/draw/mod.rs): the overlay and the per-app element read.
 - [`src/macos/shell/live.rs`](../src/macos/shell/live.rs): `submit` (focus → clarify → `Coordinator::request`), and the answer and done updates.
 

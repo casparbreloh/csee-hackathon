@@ -12,7 +12,7 @@ use carry_desktop::{
     marker::{Colour, Rect},
 };
 use objc2::{
-    MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{Bool, NSObjectProtocol},
 };
@@ -25,7 +25,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -42,12 +42,18 @@ define_class!(
     #[unsafe(super(NSPanel, NSWindow, NSResponder, objc2::runtime::NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CarryIslandPanel"]
+    #[ivars = Cell<bool>]
     pub(crate) struct KeyPanel;
 
     impl KeyPanel {
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> Bool {
-            Bool::YES
+            Bool::new(self.ivars().get())
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main(&self) -> Bool {
+            Bool::NO
         }
     }
 );
@@ -203,7 +209,7 @@ impl Panel {
     pub(crate) fn new(mtm: MainThreadMarker) -> Self {
         let panel: Retained<KeyPanel> = unsafe {
             msg_send![
-                KeyPanel::alloc(mtm),
+                super(KeyPanel::alloc(mtm).set_ivars(Cell::new(false))),
                 initWithContentRect: NSRect::new(NSPoint::new(0., 0.), NSSize::new(196., COMPACT_HEIGHT)),
                 styleMask: NSWindowStyleMask::NonactivatingPanel | NSWindowStyleMask::Borderless,
                 backing: NSBackingStoreType::Buffered,
@@ -544,6 +550,7 @@ impl Panel {
     fn focus_chat(&mut self) {
         self.front = NSWorkspace::sharedWorkspace().frontmostApplication();
         self.field.setStringValue(&NSString::new());
+        self.panel.ivars().set(true);
         self.panel.makeKeyAndOrderFront(None);
         let field: &NSResponder = &self.field;
         self.panel.makeFirstResponder(Some(field));
@@ -551,6 +558,7 @@ impl Panel {
 
     pub(crate) fn release(&mut self) {
         self.field.setStringValue(&NSString::new());
+        self.panel.ivars().set(false);
         self.panel.makeFirstResponder(None);
         self.panel.orderOut(None);
         self.panel.orderFrontRegardless();
@@ -640,9 +648,6 @@ pub(crate) fn question(asked: &Question, mtm: MainThreadMarker) -> Option<String
         asked.question,
         asked.options.join(" | ")
     );
-    if let Err(error) = watch(|| {}) {
-        eprintln!("{error}");
-    }
     let mut front = Front {
         island: Island::new(true),
         panel: Panel::new(mtm),

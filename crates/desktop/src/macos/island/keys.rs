@@ -1,11 +1,14 @@
-use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes};
+use core_foundation::runloop::{CFRunLoop, CFRunLoopSource, kCFRunLoopCommonModes};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField,
 };
-use std::sync::{
-    Mutex, OnceLock,
-    atomic::{AtomicU8, Ordering},
+use std::{
+    cell::RefCell,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 const DIGITS: [i64; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
@@ -26,7 +29,11 @@ pub(crate) enum Pressed {
 
 static MODE: AtomicU8 = AtomicU8::new(0);
 static QUEUE: Mutex<Vec<Pressed>> = Mutex::new(Vec::new());
-static WATCHED: OnceLock<Result<(), String>> = OnceLock::new();
+static WAKE: OnceLock<fn()> = OnceLock::new();
+
+thread_local! {
+    static TAP: RefCell<Option<(CGEventTap<'static>, CFRunLoopSource)>> = const { RefCell::new(None) };
+}
 
 fn current() -> Mode {
     match MODE.load(Ordering::SeqCst) {
@@ -36,6 +43,10 @@ fn current() -> Mode {
     }
 }
 
+pub(crate) fn watch(wake: fn()) {
+    WAKE.get_or_init(|| wake);
+}
+
 pub(crate) fn mode(mode: Mode) {
     let code = match mode {
         Mode::Off => 0,
@@ -43,6 +54,22 @@ pub(crate) fn mode(mode: Mode) {
         Mode::Draw => 2,
     };
     MODE.store(code, Ordering::SeqCst);
+    TAP.with(|held| {
+        let mut held = held.borrow_mut();
+        match (mode, held.is_some()) {
+            (Mode::Off, true) => {
+                if let Some((_, source)) = held.take() {
+                    CFRunLoop::get_current()
+                        .remove_source(&source, unsafe { kCFRunLoopCommonModes });
+                }
+            }
+            (Mode::Question | Mode::Draw, false) => match tap() {
+                Ok(installed) => *held = Some(installed),
+                Err(error) => eprintln!("{error}"),
+            },
+            _ => {}
+        }
+    });
 }
 
 pub(crate) fn pressed() -> Vec<Pressed> {
@@ -52,11 +79,7 @@ pub(crate) fn pressed() -> Vec<Pressed> {
         .unwrap_or_default()
 }
 
-pub(crate) fn watch(wake: fn()) -> Result<(), String> {
-    WATCHED.get_or_init(|| tap(wake)).clone()
-}
-
-fn tap(wake: fn()) -> Result<(), String> {
+fn tap() -> Result<(CGEventTap<'static>, CFRunLoopSource), String> {
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate;
@@ -82,7 +105,9 @@ fn tap(wake: fn()) -> Result<(), String> {
             if let Ok(mut queue) = QUEUE.lock() {
                 queue.push(pressed);
             }
-            wake();
+            if let Some(wake) = WAKE.get() {
+                wake();
+            }
             CallbackResult::Drop
         },
     )
@@ -93,6 +118,5 @@ fn tap(wake: fn()) -> Result<(), String> {
         .map_err(|_| "Could not watch island keys".to_owned())?;
     CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopCommonModes });
     tap.enable();
-    std::mem::forget(tap);
-    Ok(())
+    Ok((tap, source))
 }

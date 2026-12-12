@@ -151,9 +151,7 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
 
 async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Result<()> {
     wake::start();
-    if let Err(error) = island::watch(island_woke) {
-        eprintln!("{error}");
-    }
+    island::watch(island_woke);
     let target = target::Target::new(mtm);
     target.watch_activations();
     let mut wakes = Wakes::new(source.every());

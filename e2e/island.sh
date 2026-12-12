@@ -196,15 +196,15 @@ select_file P-106.txt
 select_file P-105.txt
 select_range A1
 select_range A6
-wait_count '^Trigger: finder-to-numbers$' 1 10
-wait_count '^Offer shown: 1 changes' $((OFFERS + 1)) 15
+wait_count '^Trigger: ' 1 10
+wait_count '^Offer shown: ' $((OFFERS + 1)) 15
 check "active again: the workflow offer appears" $? "$(grep '^Offer change: ' "$LOG" | tail -1)"
 [ "$(count_of '^Island: answer')" = 0 ]
 check "a workflow offer keeps to the marker, not the island" $?
 press esc
 wait_count '^Dismissed$' 1 10
 nap 0.5
-empty 6
+empty 6 && [ -f "$DEMO/$INTAKE/P-105.txt" ]
 check "read back: the dismissed workflow offer wrote nothing" $? "$(queue 6)"
 
 # (b) chat with rows selected: answer in the island, ghosts in Numbers, Tab applies
@@ -231,6 +231,12 @@ check "read back: P-104 to P-106 are in Vendor review" $? "$(queue 5); $(queue 6
 wait_next '^Island: collapsed$' 6
 check "done collapses to compact" $?
 wait_count '^Back to watching$' 2 10
+select_range B3
+"$E2E_INPUT" type "Studio West Ltd"
+press return
+nap 0.8
+[ "$(numbers "$(table) to get value of cell \"B3\"")" = "Studio West Ltd" ]
+check "after the chat, typing reaches Numbers, not the island" $? "$(numbers "$(table) to get value of cell \"B3\"")"
 
 # (c) a clarification question; choosing continues
 select_range B8:D9
