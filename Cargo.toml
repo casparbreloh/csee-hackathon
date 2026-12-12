@@ -12,3 +12,6 @@ sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506223f89fa8dfbf078276f18dd143" }
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506223f89fa8dfbf078276f18dd143" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "99e5434dd2506223f89fa8dfbf078276f18dd143" }
+
+[profile.dev.package.rune]
+opt-level = 1

@@ -7,10 +7,9 @@ use carry_agent::{
     Change, Field, Target,
     text::{Form, Slot, fields, same_label},
 };
-use carry_desktop::native;
+use carry_desktop::native::Accessibility;
 use objc2::MainThreadMarker;
 use std::{
-    error::Error,
     thread,
     time::{Duration, Instant},
 };
@@ -27,32 +26,12 @@ fn area(rect: Rect) -> Option<Area> {
     })
 }
 
-pub(super) struct Accessibility(native::Accessibility);
-
-impl Accessibility {
-    pub(super) fn of(app: Option<&str>) -> Result<Self> {
-        Ok(Self(native::Accessibility::of(app)))
-    }
-
-    pub(super) fn locate(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
-        Ok(self
-            .0
-            .bounds(change)?
-            .into_iter()
-            .map(|rect| rect.and_then(area))
-            .collect())
-    }
-}
-
-impl Form for Accessibility {
-    type Error = Box<dyn Error>;
-    fn slots(&mut self) -> Result<Vec<Slot>> {
-        self.0.slots()
-    }
-
-    fn write(&mut self, label: &str, value: &str) -> Result<()> {
-        self.0.write(label, value)
-    }
+pub(super) fn locate(form: &mut Accessibility, change: &Change) -> Result<Vec<Option<Area>>> {
+    Ok(form
+        .bounds(change)?
+        .into_iter()
+        .map(|rect| rect.and_then(area))
+        .collect())
 }
 
 fn draft(slots: &[Slot]) -> Option<Change> {
@@ -80,7 +59,7 @@ fn draft(slots: &[Slot]) -> Option<Change> {
 
 pub(super) fn probe(mtm: MainThreadMarker) -> Result<()> {
     println!("Focus a window with empty text fields, such as a TextEdit document");
-    let mut surface = Accessibility::of(None)?;
+    let mut surface = Accessibility::of(None);
     let start = Instant::now();
     let mut skipped = None;
     let change = loop {
@@ -103,8 +82,7 @@ pub(super) fn probe(mtm: MainThreadMarker) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(500));
     };
-    let shown = surface
-        .locate(&change)?
+    let shown = locate(&mut surface, &change)?
         .into_iter()
         .zip(fields(&change))
         .filter_map(|(area, field)| area.map(|area| (area, field)))

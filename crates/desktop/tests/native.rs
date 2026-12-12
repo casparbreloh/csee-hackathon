@@ -97,3 +97,16 @@ fn never_offer_hidden_incomplete_secure_or_nonwritable_text_as_a_destination() {
     assert!(inputs(&truncated).is_empty());
     assert!(inputs(&input("Memo\nSend")).is_empty());
 }
+
+#[test]
+fn the_picker_omits_completed_fields_but_a_bound_target_can_still_be_read_back() {
+    let mut field = input("Memo");
+    let selected = inputs(&field).remove(0);
+    field.identity.value = Some("Proof approved".into());
+    assert!(inputs(&field).is_empty());
+    assert!(selected.matches(&field));
+    field.identity.value = None;
+    field.identity.native_id_is_positional = true;
+    assert!(!selected.matches(&field));
+    assert!(inputs(&field).is_empty());
+}

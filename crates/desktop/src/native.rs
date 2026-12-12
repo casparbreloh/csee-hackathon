@@ -11,9 +11,9 @@ use agent_desktop_macos::MacOSAdapter as Platform;
 use agent_desktop_windows::WindowsAdapter as Platform;
 use carry_agent::{
     Change,
-    text::{Form, Slot, fields, same_label},
+    text::{Form, Slot, fields, label_key, same_label},
 };
-use std::error::Error;
+use std::{collections::HashMap, error::Error};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const SNAPSHOT_MS: u64 = 1500;
@@ -81,7 +81,21 @@ impl Input {
     }
 
     pub fn matches(&self, tree: &AccessibilityNode) -> bool {
-        inputs(tree).contains(self)
+        let mut nodes = Vec::new();
+        collect(tree, &mut nodes) && self.resolve(&nodes).is_some()
+    }
+
+    fn resolve<'a>(&self, nodes: &[&'a AccessibilityNode]) -> Option<&'a AccessibilityNode> {
+        let mut matches = nodes
+            .iter()
+            .copied()
+            .filter(|node| same_label(label(node), &self.label));
+        let node = matches.next()?;
+        (matches.next().is_none()
+            && editable(node)
+            && label(node) == self.label
+            && node.identity.native_id == self.id)
+            .then_some(node)
     }
 }
 
@@ -105,33 +119,38 @@ fn collect<'a>(node: &'a AccessibilityNode, found: &mut Vec<&'a AccessibilityNod
     !node.subtree_truncated && node.children.iter().all(|child| collect(child, found))
 }
 
+fn editable(node: &AccessibilityNode) -> bool {
+    node.ref_id.is_some()
+        && !node.identity.native_id_is_positional
+        && !label(node).chars().any(char::is_control)
+        && !node.presentation.states.iter().any(|s| {
+            matches!(
+                s.as_str(),
+                "secure" | "readonly" | "disabled" | "hidden" | "offscreen" | "busy"
+            )
+        })
+        && node
+            .presentation
+            .available_actions
+            .iter()
+            .any(|s| s == "SetValue")
+}
+
 pub fn inputs(tree: &AccessibilityNode) -> Vec<Input> {
     let mut found = Vec::new();
     if !collect(tree, &mut found) {
         return Vec::new();
     }
+    let mut counts = HashMap::new();
+    for node in &found {
+        *counts.entry(label_key(label(node))).or_insert(0) += 1;
+    }
     found
-        .iter()
+        .into_iter()
         .filter(|node| {
-            let name = label(node);
-            node.ref_id.is_some()
-                && !name.chars().any(char::is_control)
-                && !node.presentation.states.iter().any(|s| {
-                    matches!(
-                        s.as_str(),
-                        "secure" | "readonly" | "disabled" | "hidden" | "offscreen" | "busy"
-                    )
-                })
-                && node
-                    .presentation
-                    .available_actions
-                    .iter()
-                    .any(|s| s == "SetValue")
-                && found
-                    .iter()
-                    .filter(|other| same_label(label(other), name))
-                    .count()
-                    == 1
+            editable(node)
+                && node.identity.value.as_ref().is_none_or(String::is_empty)
+                && counts[&label_key(label(node))] == 1
         })
         .map(|node| Input {
             label: label(node).into(),
@@ -208,10 +227,9 @@ impl Accessibility {
             return Err("Could not read the entire form".into());
         }
         if let Some((_, input)) = &self.selected {
-            if !input.matches(&result.tree) {
-                return Err("The selected field changed".into());
-            }
-            nodes.retain(|node| label(node) == input.label);
+            let node = input.resolve(&nodes).ok_or("The selected field changed")?;
+            nodes.clear();
+            nodes.push(node);
         }
         for node in nodes {
             let Some(entry) = node.ref_id.as_deref().and_then(|id| result.refmap.get(id)) else {

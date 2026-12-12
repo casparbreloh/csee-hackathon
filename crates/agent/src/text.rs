@@ -28,10 +28,10 @@ pub enum TextError<E> {
 }
 
 pub fn same_label(label: &str, wanted: &str) -> bool {
-    key(label) == key(wanted)
+    label_key(label) == label_key(wanted)
 }
 
-fn key(label: &str) -> String {
+pub fn label_key(label: &str) -> String {
     label.trim().trim_end_matches(':').trim().to_lowercase()
 }
 

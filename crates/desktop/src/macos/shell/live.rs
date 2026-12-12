@@ -3,7 +3,6 @@ use super::{
         Result, Settled,
         numbers::Numbers,
         offer::{adapter, bundle, preview},
-        text::Accessibility,
         ui::{self, Card, Pick, Tone},
     },
     Watch,
@@ -14,6 +13,7 @@ use carry_agent::{
     table::Sheet,
     text::{Form, Slot},
 };
+use carry_desktop::native::Accessibility;
 use carry_desktop::{
     preview::{CHANGED, UNREAD, items},
     shell::progress,
@@ -50,7 +50,7 @@ impl Desk for Native {
     }
 
     fn fields(&mut self, app: &str) -> Result<Vec<Slot>> {
-        Accessibility::of(Some(app))?.slots()
+        Accessibility::of(Some(app)).slots()
     }
 
     fn folder(&mut self, app: &str, folder: &str) -> Result<Vec<String>> {
