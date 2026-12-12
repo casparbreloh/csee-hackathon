@@ -69,7 +69,11 @@ echo "computer-use: ask took $(( $(date +%s) - started )) s" | tee -a "$RUN/ask.
 job=$(sed -n 's/^Job //p' "$RUN/ask.log" | head -1)
 [ -n "$job" ] || die "no job started"
 if [ -f "$job/screen.jpg" ]; then
-    sips --cropToHeightWidth 720 1080 --cropOffset 0 200 "$job/screen.jpg" --out "$RUN/screen.jpg" > /dev/null
+    if [ "$(sips -g pixelWidth "$job/screen.jpg" | awk '/pixelWidth/ {print $2}')" = 1280 ]; then
+        sips --cropToHeightWidth 720 1080 --cropOffset 0 200 "$job/screen.jpg" --out "$RUN/screen.jpg" > /dev/null
+    else
+        cp "$job/screen.jpg" "$RUN/screen.jpg"
+    fi
 fi
 cp "$job/result.json" "$RUN/result.json" 2>/dev/null || true
 cp "$job/progress.ndjson" "$RUN/progress.ndjson" 2>/dev/null || true
