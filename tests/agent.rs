@@ -383,6 +383,10 @@ async fn ordinary_edits_teach_carry_without_any_request_or_teach_button() {
     assert!(receipt.verified());
     assert!(!receipt.trace().model_called());
     assert_eq!(desk.0.borrow().fields["Lane"], "Review");
+    let Decision::Offer(other) = agent.consider(Desk::new(), Cue::Fill(vec![lane()])).await else {
+        panic!()
+    };
+    other.show().dismiss();
     settle(&mut agent, &mut desk).await;
     assert!(agent.observe(&mut desk).await.unwrap().is_none());
     desk.0.borrow_mut().item = "job-94".into();
@@ -576,6 +580,12 @@ async fn a_manual_correction_with_an_unchanged_companion_blocks_the_old_preview(
     desk.0.borrow_mut().fields.insert(same.field, same.value);
     settle(&mut agent, &mut desk).await;
     assert!(agent.observe(&mut desk).await.unwrap().is_none());
+    let other = Desk::new();
+    other.0.borrow_mut().item = "job-89".into();
+    let Decision::Offer(review) = agent.consider(other, Cue::Fill(vec![lane()])).await else {
+        panic!()
+    };
+    assert!(review.show().accept().verified());
     *desk.0.borrow_mut() = Observation {
         item: "job-88".into(),
         ..first

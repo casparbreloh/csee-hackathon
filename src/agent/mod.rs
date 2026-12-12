@@ -18,9 +18,8 @@ use std::{
 };
 use tokio::time::Instant;
 
-#[derive(Default)]
 struct Turn {
-    dispatched: AtomicBool,
+    dispatched: Option<Arc<AtomicBool>>,
 }
 
 pub enum Cue {
@@ -49,7 +48,7 @@ pub struct Agent {
     memory: Memory,
     model: Option<Model>,
     watch: activity::Watch,
-    active: Arc<Turn>,
+    active: Option<Arc<Turn>>,
     recent: VecDeque<(u64, Choice)>,
 }
 
@@ -73,7 +72,7 @@ impl Agent {
     }
 
     pub fn forget(&mut self) -> io::Result<()> {
-        self.active = Arc::default();
+        self.active = None;
         self.memory.forget()?;
         self.recent.clear();
         self.watch = activity::Watch::default();
@@ -93,7 +92,7 @@ impl Agent {
         before: io::Result<Observation>,
         start: Instant,
     ) -> Decision<S> {
-        self.active = Arc::default();
+        self.active = None;
         let source = match cue {
             Cue::Fill(_) => Source::Explicit,
             Cue::Focus => Source::Focus,
@@ -190,13 +189,9 @@ impl Agent {
         if let Some((elapsed, input, output)) = measurement {
             trace.model(elapsed, input, output)
         }
+        let active = self.active.insert(Arc::new(self.watch.turn(&before)));
         Decision::Offer(Box::new(Review::new(
-            surface,
-            before,
-            changes,
-            runs,
-            &self.active,
-            trace,
+            surface, before, changes, runs, active, trace,
         )))
     }
 }
