@@ -25,10 +25,13 @@ pub(super) enum Action {
     Allow,
     Colour(usize),
     Settings(usize),
+    Forget(usize),
+    ForgetAll,
 }
 
 const COLOUR: isize = 100;
 const SETTINGS: isize = 200;
+const FORGET: isize = 300;
 
 impl Action {
     pub(super) fn tag(self) -> isize {
@@ -45,6 +48,8 @@ impl Action {
             Self::Allow => 10,
             Self::Colour(index) => COLOUR + index as isize,
             Self::Settings(index) => SETTINGS + index as isize,
+            Self::Forget(index) => FORGET + index as isize,
+            Self::ForgetAll => 11,
         }
     }
 
@@ -60,8 +65,10 @@ impl Action {
             8 => Self::DiscardJob,
             9 => Self::Chat,
             10 => Self::Allow,
+            11 => Self::ForgetAll,
             COLOUR..SETTINGS => Self::Colour((tag - COLOUR) as usize),
-            SETTINGS.. => Self::Settings((tag - SETTINGS) as usize),
+            SETTINGS..FORGET => Self::Settings((tag - SETTINGS) as usize),
+            FORGET.. => Self::Forget((tag - FORGET) as usize),
             _ => return None,
         })
     }

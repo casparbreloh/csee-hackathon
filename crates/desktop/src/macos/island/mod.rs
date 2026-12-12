@@ -4,7 +4,7 @@ pub(crate) use self::keys::{Mode, Pressed, mode, pressed, watch};
 
 use super::{
     draw::Overlay,
-    ui::{colour, cursor_colour},
+    ui::{colour, cursor_colour, draws},
 };
 use carry_agent::Question;
 use carry_desktop::{
@@ -114,6 +114,7 @@ struct Shown {
     chat: bool,
     caption: &'static str,
     accent: u32,
+    draws: bool,
     turns: Vec<Turn>,
     hint: Hint,
 }
@@ -376,6 +377,7 @@ impl Panel {
             chat: island.chatting(),
             caption: island.caption(),
             accent: accent(cursor_colour()),
+            draws: draws(),
             turns: island.history().turns().cloned().collect(),
             hint: island.hint(),
         };
@@ -554,17 +556,15 @@ impl Panel {
             (11.5, 0.3, &muted),
             mtm,
         );
-        let draw = right(content, "✎ Draw", (WIDE - PAD, 8.), (11.5, 0.3, &ink), mtm);
-        self.rows
-            .push((Retained::from(content), grown(draw, 6.), Input::Draw));
+        let mut edge = WIDE - PAD;
+        if shown.draws {
+            let draw = right(content, "✎ Draw", (edge, 8.), (11.5, 0.3, &ink), mtm);
+            self.rows
+                .push((Retained::from(content), grown(draw, 6.), Input::Draw));
+            edge = draw.origin.x - 16.;
+        }
         if !shown.turns.is_empty() {
-            let clear = right(
-                content,
-                "Clear",
-                (draw.origin.x - 16., 8.),
-                (11.5, 0.3, &muted),
-                mtm,
-            );
+            let clear = right(content, "Clear", (edge, 8.), (11.5, 0.3, &muted), mtm);
             self.rows
                 .push((Retained::from(content), grown(clear, 6.), Input::Clear));
         }
@@ -904,6 +904,10 @@ impl Front {
     }
 
     pub(crate) fn draw(&mut self, on: bool, mtm: MainThreadMarker) {
+        if on && !draws() {
+            println!("Draw: hidden; set the CarryDraw default to turn it on");
+            return;
+        }
         match (on, self.overlay.take()) {
             (true, None) => {
                 println!("Draw: on");

@@ -173,6 +173,7 @@ The host does not build `ObservedEdit`s or `Landing`s itself. It passes what [ch
 - **Input:** `Coordinator::request(Request { transcript, focus, session_id, at_ms })`. `Focus` holds names only:
   - `Table { app, table, columns, rows, column }`: the selected row keys, plus the focused column if the selection spans exactly one;
   - `Form { app, labels, field }`;
+  - `Files { app, folder, names }`: the files selected in Finder, by name, in one folder relative to the file root;
   - `Suggestion { changes }`: the offer on screen, for a correction.
 - **Path:** the usual `due → decide → settle → accept`.
   - `due` reads the table or form.
@@ -180,17 +181,57 @@ The host does not build `ObservedEdit`s or `Landing`s itself. It passes what [ch
   - `settle` rereads and checks every `before`.
   - On Tab, `accept` checks the generation, rereads, and runs the shared executor with its precheck and read-back.
   - Requests have their own dedup key, and `Ready::explicit()` and `Offered::explicit()` tell them apart.
-- **Intent:** `request::hear` returns `Intent::Do { changes }`, `Intent::Correct { value }`, `Intent::Reply { text }` or `Intent::Unclear`, plus a `Trace`.
+- **Intent:** `request::hear` returns `Intent::Do { changes }`, `Intent::Correct { value }`, `Intent::Remember { rule }`, `Intent::Reply { text }` or `Intent::Unclear`, plus a `Trace`.
   - **Do:** writes one value into one column or field, for every selected row. Rows that already hold the value are skipped. The key column, unknown names and an empty result are `Unclear`.
+  - **Do on files:** "move these to Vendor review" with a `Files` focus moves every selected name from its folder to the destination. The destination is snapped to an existing folder next to the source or at the root, compared case-insensitively. A name missing from the fresh listing, a repeated name, the source folder itself or a folder that doesn't exist on the fresh read is `Unclear`. Files that aren't selected are never part of the offer.
+  - **Remember:** see [memory](#memory).
   - **Correct:** replaces the ghost value of the visible suggestion everywhere the offer writes it: cells and fields with that value, and a companion file move whose `to` equals it. The destination folder must exist on the fresh read.
   - **Snapping:** a spoken value is trimmed of trailing punctuation and snapped to the spelling of an existing value in the same column, compared case-insensitively. This happens in-process. Values never leave it.
   - **Reply:** one short sentence for a greeting, "can you hear me", help or a capability question. It never produces changes. `Decided` carries it and `Coordinator::reply()` hands it out once, for the current generation only. Its trace decision is `reply`.
   - **Unclear:** makes no offer; the desktop says why in the island.
-- **Model:** one call site, opt-in. Pass `Matcher::Description` to `Coordinator::decide`. The model sees the transcript and the focus names, and answers `{"intent":{"kind":"do","target","value"} | {"kind":"correct","value"} | {"kind":"reply","text"} | {"kind":"unclear"}}`. A blank reply or one over 240 characters is `Unclear`. Rust binds that answer, so the model can't pick rows, write the key column or invent a target. It never sees cell values or screenshots.
-- **Grammar:** `request::parse` is used without a model. It understands `set <column|these|it> to <value>`, `make it <value>`, `no, <value>` and the German `setze … auf …` and `nein, …`. Canned replies cover "hello", "hi", "can you hear me", "are you there" and "help" (and "hallo", "hörst du", "hilfe").
+- **Model:** one call site, opt-in. Pass `Matcher::Description` to `Coordinator::decide`. The model sees the transcript and the focus names, and answers `{"intent":{"kind":"do","target","value"} | {"kind":"correct","value"} | {"kind":"remember","when","then"} | {"kind":"never","value"} | {"kind":"reply","text"} | {"kind":"unclear"}}`. A blank reply or one over 240 characters is `Unclear`. Rust binds that answer, so the model can't pick rows, write the key column or invent a target. It never sees cell values or screenshots.
+- **Grammar:** `request::parse` is used without a model. It understands `set|move <column|these|it> to <value>`, `make it <value>`, `no, <value>`, `remember[ that] <when> go(es) to <then>`, `never suggest <value>[ here]` and the German `setze … auf …`, `nein, …` and `merk dir … gehen zu …`. Canned replies cover "hello", "hi", "can you hear me", "are you there" and "help" (and "hallo", "hörst du", "hilfe").
 - **Correct keeps the original.** A correcting request doesn't bump the generation. If it is unclear, the visible suggestion is still valid. If it succeeds, the shell ends the original with `Coordinator::end(…, Dismissed)` and shows the corrected offer.
 - **Learning:** accepted requests, including corrections, leave no echo mark, so the captured change counts as an ordinary example through `notice`. There is no second learning path.
 - **Langfuse:** a `carry-request` agent span and, when the model ran, an `interpret-request` generation. They carry kinds and counts only: no transcript, names, values or session.
+
+## Memory
+
+`carry_agent::memory::Memory` is Carry's persistent, local memory: typed rules in one JSON file. It is the fourth kind of evidence, next to workflow templates, learned history and explicit requests. **A rule never writes without Tab.**
+
+```json
+{"version": 1, "rules": [{"rule": {"kind": "cells", "app": "Numbers", "table": "Lantern requests",
+  "when": {"column": "Category", "value": "Renewal"}, "column": "Queue", "value": "Purchasing"},
+  "source": "correct", "created_ms": 1765550000000, "uses": 1}]}
+```
+
+| Rule `kind` | Fields | Meaning |
+| --- | --- | --- |
+| `cells` | `app`, `table`, `when {column, value}`, `column`, `value` | In this table, a row whose `when` column holds that value gets `column = value` |
+| `never` | `app`, `table`, optional `when`, `column`, `value` | Never suggest `column = value` here |
+| `form` | `app`, `label`, `value` | A field with this label in this app gets the value |
+| `file` | `app`, `from`, `to` | A file selected in `from` moves to `to` |
+
+Rules are keyed by names only. Each records its `source` (`correct`, `explicit` or `learned`), when it was created and how often an accepted Tab used it. A new rule replaces the one with the same key, for example the same table, condition and column. A `cells` rule and a `never` rule for the same value replace each other. Writes go to a temporary file first, then rename. `Memory::open(path)` treats a missing file as empty and rejects an unknown version or field.
+
+### Where rules come from
+
+- **Correct.** A correction (`Focus::Suggestion`) that Tab verifies is generalised from a fresh read of the table. Each corrected cell looks for a condition column in its row: not the key, not the target, with a value that other rows share, and no filled peer that holds a different target value. One candidate whose peers already agree wins, otherwise the only candidate. Anything else stores nothing. "No, Purchasing" on a Renewal row gives `Category Renewal → Queue Purchasing`, while the same correction on a one-off row, or on a New vendor row whose peers went to Vendor review, stores nothing.
+- **Explicit.** "remember: new vendors go to Vendor review" with a table focus becomes `Intent::Remember`. Rust binds both phrases to the fresh grid. The condition is the one column holding the `when` phrase, compared without case or a plural `s`. The target is the one other column holding `then`, or else the focused column. "never suggest Vendor review here" becomes a `never` rule. The model, when opted in, answers `remember` or `never` from the transcript and names only. The offer has no changes. `Offered::rule()` names it for the island, and `Coordinator::confirm(offered, now_ms)` stores it on Tab. Esc stores nothing.
+- **Learned.** When Tab verifies a learned offer, its changes become rules: cells through the same generalisation, form fields as `form` rules and file moves as `file` rules. They survive a restart even though the learned history doesn't.
+
+### How rules enter decisions
+
+- **Recall.** `arrive` on a row, field or file that memory covers starts a `memory` candidate, with the learned routine for the same landing as its fallback. `due` reads the table, form or folder fresh and applies every rule whose condition holds on the item. If no rule applies, the learned fallback runs as before.
+- **Quiet.** Carry stays quiet when:
+  - two rules disagree on one column;
+  - a `never` rule matches;
+  - the target already holds another value;
+  - another row with the same condition already holds a different value.
+  A target that already holds the rule's value needs nothing.
+- **Same path.** A recalled offer is bound changes like a request. `settle` rereads before display and `accept` rereads on Tab, with the generation, deadline and focus checks and the shared executor. Carry's own writes are echo-marked, so they never become examples. Only a fully verified Tab counts a use.
+- **Veto.** A workflow or learned offer whose change a rule contradicts, or that a `never` rule forbids, is dropped in `settle`. The table is read for this only when a rule names it.
+- **Privacy.** The file stays local. Langfuse gets a `carry-memory` span with the number of rules and the change kinds. A remember request exports the `carry-request` span with kind `rule`. No names, values or paths are exported, and the model never sees the memory.
 
 ## Langfuse
 

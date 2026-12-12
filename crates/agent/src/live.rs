@@ -5,9 +5,11 @@ use crate::{
     Applied, Change, Executed, Matcher, OfferExit, Outcome, Prepared, Routine, RoutineOffer,
     Target, Trace,
     learn::{self, ItemKey, Landing, Learned, ObservedEdit, Place},
-    request::{self, Held, Intent, Reads, Request},
+    memory::{self, Memory, Origin, Recalled, Rule as Remembered},
+    request::{self, Focus, Held, Intent, Reads, Request},
     text::Slot,
     text::same_label,
+    trace::{Details, Measurement},
 };
 use carry_observation::{
     changes::{ChangeEvent, Presence, Spot},
@@ -30,6 +32,7 @@ use std::{
 
 const REMEMBERED: usize = 256;
 const LEARNED: &str = "learned";
+const RECALLED: &str = "memory";
 const REQUESTED: &str = "request";
 const REQUEST_MS: u64 = 60_000;
 const LANDING_MS: u64 = 30_000;
@@ -105,6 +108,9 @@ pub trait Desk {
     fn table(&mut self, app: &str, table: &str) -> Result<Vec<Vec<String>>, Self::Error>;
     fn fields(&mut self, app: &str) -> Result<Vec<Slot>, Self::Error>;
     fn folder(&mut self, app: &str, folder: &str) -> Result<Vec<String>, Self::Error>;
+    fn folders(&mut self, _app: &str, _folder: &str) -> Result<Vec<String>, Self::Error> {
+        Ok(Vec::new())
+    }
 }
 
 impl SlotTemplate {
@@ -371,10 +377,18 @@ impl RoutineTemplate {
 }
 
 #[derive(Clone)]
+struct Recall {
+    app: String,
+    at: Spot,
+    fallback: Option<Learned>,
+}
+
+#[derive(Clone)]
 enum Source {
     Workflow(RoutineTemplate),
     Learned(Learned),
     Request(Box<Request>),
+    Recall(Box<Recall>),
 }
 
 impl Source {
@@ -383,6 +397,7 @@ impl Source {
             Self::Workflow(template) => template.anchor(),
             Self::Learned(learned) => learned.app(),
             Self::Request(request) => request.focus.app().unwrap_or_default(),
+            Self::Recall(recall) => &recall.app,
         }
     }
 
@@ -391,21 +406,30 @@ impl Source {
             Self::Workflow(template) => template.reads_focus(),
             Self::Learned(learned) => learned.reads_focus(),
             Self::Request(_) => true,
+            Self::Recall(recall) => {
+                matches!(recall.at, Spot::Field { .. })
+                    || recall.fallback.as_ref().is_some_and(Learned::reads_focus)
+            }
         }
     }
 
     fn model(&self) -> bool {
         match self {
             Self::Workflow(template) => template.model,
-            Self::Learned(_) => false,
+            Self::Learned(_) | Self::Recall(_) => false,
             Self::Request(_) => true,
         }
+    }
+
+    fn learns(&self) -> bool {
+        matches!(self, Self::Learned(_) | Self::Recall(_))
     }
 
     fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Routine, u64)> {
         match self {
             Self::Workflow(template) => template.build(item, session, desk),
             Self::Learned(learned) => learned.build(item, session, desk),
+            Self::Recall(recall) => recall.fallback.as_ref()?.build(item, session, desk),
             Self::Request(_) => None,
         }
     }
@@ -512,17 +536,22 @@ impl Context {
 enum Work {
     Build(Routine),
     Hear(Box<(Request, Reads)>),
+    Recall(Vec<Change>, Vec<Remembered>),
     Prepared(Box<(Bound, Trace)>),
 }
 
 enum Bound {
     Routine(Box<Prepared>),
     Request(Vec<Change>),
+    Recall(Vec<Change>, Vec<Remembered>),
+    Rule(Box<Remembered>),
 }
 
 enum Hold {
     Routine(Box<RoutineOffer>),
     Request(Held),
+    Recall(Held, Vec<Remembered>),
+    Rule(Box<Remembered>, Held),
 }
 
 pub struct Ready {
@@ -596,6 +625,10 @@ impl Staged {
             .presentation(carry_trace::Presentation::Unavailable);
         self.offered.end(OfferExit::Superseded);
     }
+
+    pub fn rule(&self) -> Option<&Remembered> {
+        self.offered.rule()
+    }
 }
 
 pub struct Offered {
@@ -614,7 +647,7 @@ impl Hold {
     fn end(self, exit: OfferExit) {
         match self {
             Self::Routine(offer) => offer.end(exit),
-            Self::Request(held) => held.end(exit),
+            Self::Request(held) | Self::Recall(held, _) | Self::Rule(_, held) => held.end(exit),
         }
     }
 }
@@ -623,14 +656,21 @@ impl Offered {
     pub fn changes(&self) -> &[Change] {
         match &self.offer {
             Hold::Routine(offer) => offer.changes(),
-            Hold::Request(held) => held.changes(),
+            Hold::Request(held) | Hold::Recall(held, _) | Hold::Rule(_, held) => held.changes(),
+        }
+    }
+
+    pub fn rule(&self) -> Option<&Remembered> {
+        match &self.offer {
+            Hold::Rule(rule, _) => Some(rule),
+            _ => None,
         }
     }
 
     pub fn runs(&self) -> usize {
         match &self.offer {
             Hold::Routine(offer) => offer.runs(),
-            Hold::Request(_) => 0,
+            _ => 0,
         }
     }
 
@@ -808,6 +848,7 @@ pub struct Coordinator {
     learning_trace: Option<LearningTrace>,
     session: Option<String>,
     echoes: Vec<Echo>,
+    memory: Memory,
     replied: Option<String>,
 }
 
@@ -854,6 +895,19 @@ impl Coordinator {
         learning_trace.update(&self.history);
         self.learning_trace = Some(learning_trace);
         self
+    }
+
+    pub fn with_memory(mut self, memory: Memory) -> Self {
+        self.memory = memory;
+        self
+    }
+
+    pub fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
+    pub fn memory_mut(&mut self) -> &mut Memory {
+        &mut self.memory
     }
 
     pub fn observe(&mut self, trigger: Trigger) -> bool {
@@ -1013,7 +1067,7 @@ impl Coordinator {
             Spot::Row { table, .. } => Place::Table(table.clone()),
             Spot::File { folder, .. } => Place::Folder(folder.clone()),
             Spot::Field { .. } => {
-                if !self.history.learns(app, "text") {
+                if !self.history.learns(app, "text") && !self.memory.forms(app) {
                     return false;
                 }
                 if self.keeps(&identity) {
@@ -1031,17 +1085,52 @@ impl Coordinator {
                 )
             }
         };
-        self.land_at(
-            Landing {
-                app: app.to_owned(),
-                place,
-                item: ItemKey::new(identity.item),
-                session_id: presence.session_id.clone(),
-                at_ms: presence.at_ms,
-                expires_at_ms: presence.at_ms.saturating_add(LANDING_MS),
-            },
-            observation_id,
-        )
+        let landing = Landing {
+            app: app.to_owned(),
+            place,
+            item: ItemKey::new(identity.item),
+            session_id: presence.session_id.clone(),
+            at_ms: presence.at_ms,
+            expires_at_ms: presence.at_ms.saturating_add(LANDING_MS),
+        };
+        if self.memory.covers(app, &presence.at) {
+            return self.recall(landing, presence.at.clone());
+        }
+        self.land_at(landing, observation_id)
+    }
+
+    fn recall(&mut self, landing: Landing, at: Spot) -> bool {
+        let identity = Identity {
+            item: landing.item.as_str().to_owned(),
+            session: landing.session_id.clone(),
+            at_ms: landing.at_ms,
+        };
+        if self.keeps(&identity) {
+            return true;
+        }
+        let fallback = self.history.learned(&landing);
+        let evidence = Evidence {
+            workflow_id: RECALLED.to_owned(),
+            session_id: landing.session_id,
+            cursor: landing.at_ms,
+            evidence_event_ids: fallback
+                .as_ref()
+                .map_or_else(|| [String::new(), String::new()], Learned::evidence),
+        };
+        self.start(Pending {
+            attempt: None,
+            held: None,
+            source: Source::Recall(Box::new(Recall {
+                app: landing.app,
+                at,
+                fallback,
+            })),
+            identity,
+            evidence,
+            deadline_ms: landing.expires_at_ms,
+            tried: false,
+        });
+        true
     }
 
     pub fn check_presence(&mut self, presence: &Presence) {
@@ -1052,7 +1141,7 @@ impl Coordinator {
 
     fn leave(&mut self, app: &str, here: &Identity) {
         let left = |source: &Source, identity: &Identity| {
-            matches!(source, Source::Learned(_)) && source.anchor() == app && !identity.keeps(here)
+            source.learns() && source.anchor() == app && !identity.keeps(here)
         };
         if self
             .pending
@@ -1257,6 +1346,10 @@ impl Coordinator {
             pending.tried = true;
         }
         let Identity { item, session, .. } = &pending.identity;
+        let recalled = match source {
+            Source::Recall(recall) => self.memory.recall(&recall.app, &recall.at, desk),
+            _ => Recalled::Nothing,
+        };
         let (work, revision) = if let Source::Request(request) = source {
             let Some(reads) = Reads::take(&request.focus, desk) else {
                 self.pending = None;
@@ -1267,6 +1360,14 @@ impl Coordinator {
                 Work::Hear(Box::new((request.as_ref().clone(), reads))),
                 revision,
             )
+        } else if let Recalled::Changes(changes, rules) = recalled {
+            let revision = revision(&serde_json::to_string(&changes).unwrap_or_default());
+            (Work::Recall(changes, rules), revision)
+        } else if matches!(recalled, Recalled::Quiet)
+            || matches!(source, Source::Recall(recall) if recall.fallback.is_none())
+        {
+            self.pending = None;
+            return None;
         } else {
             let Some((routine, revision)) = source.build(item, session, desk) else {
                 pending.hold(Reason::ContextUnavailable);
@@ -1329,11 +1430,20 @@ impl Coordinator {
             Work::Hear(heard) => {
                 let (request, reads) = *heard;
                 let (intent, trace) = request::hear(&request, &reads, model).await;
-                let changes = request::changes(&request.focus, &intent);
-                if let Intent::Reply { text } = intent {
-                    reply = Some(text);
-                }
-                (Ok(changes.map(Bound::Request)), trace)
+                let bound = match intent {
+                    Intent::Remember { rule } => Some(Bound::Rule(Box::new(rule))),
+                    Intent::Reply { text } => {
+                        reply = Some(text);
+                        None
+                    }
+                    intent => request::changes(&request.focus, &intent).map(Bound::Request),
+                };
+                (Ok(bound), trace)
+            }
+            Work::Recall(changes, rules) => {
+                let kinds = changes.iter().map(|change| change.target.kind()).collect();
+                let trace = Measurement::start(rules.len()).finish("offer", Details::Memory(kinds));
+                (Ok(Some(Bound::Recall(changes, rules))), trace)
             }
             Work::Build(routine) => {
                 emit(context.attempt.as_ref(), Fact::Preparing, None);
@@ -1472,7 +1582,10 @@ impl Coordinator {
         let Identity { item, session, .. } = &context.identity;
         let current = match &prepared {
             Bound::Routine(_) => Fresh::Routine(context.source.fresh(item, session, desk)),
-            Bound::Request(changes) => Fresh::Request(request::fresh(changes, desk) == Ok(true)),
+            Bound::Request(changes) | Bound::Recall(changes, _) => {
+                Fresh::Request(request::fresh(changes, desk) == Ok(true))
+            }
+            Bound::Rule(_) => Fresh::Request(true),
         };
         let lost_focus = current.read() && !desk.frontmost(anchor);
         let now_ms = sync(self);
@@ -1521,10 +1634,28 @@ impl Coordinator {
                     );
                     return None;
                 };
+                if self.vetoes(offer.changes(), desk) {
+                    emit(
+                        context.attempt.as_ref(),
+                        Fact::Dropped {
+                            reason: Reason::Superseded,
+                        },
+                        Some(&trace),
+                    );
+                    offer.end(OfferExit::Superseded);
+                    self.remember(key);
+                    return None;
+                }
                 Hold::Routine(Box::new(offer))
             }
             (Bound::Request(changes), Fresh::Request(true)) => {
                 Hold::Request(Held::new(trace.resolution(), changes))
+            }
+            (Bound::Recall(changes, rules), Fresh::Request(true)) => {
+                Hold::Recall(Held::new(trace.resolution(), changes), rules)
+            }
+            (Bound::Rule(rule), Fresh::Request(true)) => {
+                Hold::Rule(rule, Held::new(trace.resolution(), Vec::new()))
             }
             _ => return None,
         };
@@ -1604,6 +1735,69 @@ impl Coordinator {
         offered.end(exit)
     }
 
+    fn vetoes<D: Desk>(&self, changes: &[Change], desk: &mut D) -> bool {
+        if self.memory.is_empty() {
+            return false;
+        }
+        changes.iter().any(|change| {
+            let grid = self
+                .memory
+                .reads(change)
+                .and_then(|(app, table)| desk.table(&app, &table).ok());
+            self.memory.objects(change, grid.as_deref())
+        })
+    }
+
+    fn learn_from<D: Desk, E>(
+        &mut self,
+        changes: &[Change],
+        done: &Executed<E>,
+        origin: Origin,
+        desk: &mut D,
+        now_ms: u64,
+    ) {
+        if !verified(done) {
+            return;
+        }
+        for change in changes {
+            let grid = match &change.target {
+                Target::Cells { table, .. } => desk.table(&change.app, table).ok(),
+                _ => None,
+            };
+            for rule in memory::learned(change, grid.as_deref()) {
+                self.memory.keep(rule, origin, now_ms);
+            }
+        }
+    }
+
+    pub fn confirm(
+        &mut self,
+        offered: Offered,
+        now_ms: u64,
+    ) -> (io::Result<Option<Remembered>>, Trace) {
+        if self.in_flight.ptr_eq(&Arc::downgrade(&offered.context)) {
+            self.in_flight = Weak::new();
+        }
+        let Offered { offer, trace, .. } = offered;
+        let Hold::Rule(rule, held) = offer else {
+            offer.end(OfferExit::ContextChanged);
+            return (Ok(None), trace);
+        };
+        let kept = self
+            .memory
+            .remember((*rule).clone(), Origin::Explicit, now_ms)
+            .map(|_| Some(*rule));
+        if kept.is_ok() {
+            held.accept_if(
+                |_| Err::<Box<dyn crate::Adapter<Error = ()>>, ()>(()),
+                &mut || true,
+            );
+        } else {
+            held.end(OfferExit::RefreshError);
+        }
+        (kept, trace)
+    }
+
     pub fn accept<'s, D: Desk, E: 's>(
         &mut self,
         offered: Offered,
@@ -1627,70 +1821,109 @@ impl Coordinator {
             offer.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
         };
-        let offer = match offer {
-            Hold::Routine(offer) => offer,
-            Hold::Request(held) => {
-                let fresh = request::fresh(held.changes(), desk);
+        let (held, rules) = match offer {
+            Hold::Routine(offer) => {
+                let Identity { item, session, .. } = &context.identity;
+                let current = context.source.fresh(item, session, desk);
                 if self.current(&context, desk, &mut sync).is_none() {
-                    held.end(OfferExit::ContextChanged);
+                    emit(
+                        context.attempt.as_ref(),
+                        Fact::Acceptance {
+                            result: ResultKind::Rejected,
+                        },
+                        Some(&trace),
+                    );
+                    offer.end(OfferExit::ContextChanged);
                     return (Err(Declined::Changed), trace);
                 }
-                let result = match fresh {
-                    Err(()) => {
-                        held.end(OfferExit::RefreshError);
-                        Err(Declined::Unread)
-                    }
-                    Ok(false) => {
-                        held.end(OfferExit::ContextChanged);
-                        Err(Declined::Changed)
-                    }
-                    Ok(true) => Ok(held.accept_if(adapter, &mut || {
-                        self.current(&context, desk, &mut sync).is_some()
-                    })),
+                let Some(current) = current else {
+                    emit(
+                        context.attempt.as_ref(),
+                        Fact::Acceptance {
+                            result: ResultKind::Error,
+                        },
+                        Some(&trace),
+                    );
+                    offer.end(OfferExit::RefreshError);
+                    return (Err(Declined::Unread), trace);
                 };
+                let result = offer
+                    .accept_if(
+                        &current,
+                        adapter,
+                        &mut || self.current(&context, desk, &mut sync).is_some(),
+                        context
+                            .attempt
+                            .as_ref()
+                            .map(|attempt| (attempt, trace.id())),
+                    )
+                    .ok_or(Declined::Changed);
+                if let Ok(done) = &result {
+                    self.written(done, now_ms);
+                    if context.source.learns() {
+                        let changes = done.changes.clone();
+                        self.learn_from(&changes, done, Origin::Learned, desk, now_ms);
+                    }
+                }
                 return (result, trace);
             }
+            Hold::Rule(_, held) => {
+                held.end(OfferExit::ContextChanged);
+                return (Err(Declined::Changed), trace);
+            }
+            Hold::Request(held) => (held, None),
+            Hold::Recall(held, rules) => (held, Some(rules)),
         };
-        let Identity { item, session, .. } = &context.identity;
-        let current = context.source.fresh(item, session, desk);
+        let fresh = request::fresh(held.changes(), desk);
         if self.current(&context, desk, &mut sync).is_none() {
-            emit(
-                context.attempt.as_ref(),
-                Fact::Acceptance {
-                    result: ResultKind::Rejected,
-                },
-                Some(&trace),
-            );
-            offer.end(OfferExit::ContextChanged);
+            held.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
         }
-        let Some(current) = current else {
-            emit(
-                context.attempt.as_ref(),
-                Fact::Acceptance {
-                    result: ResultKind::Error,
-                },
-                Some(&trace),
-            );
-            offer.end(OfferExit::RefreshError);
-            return (Err(Declined::Unread), trace);
+        let done = match fresh {
+            Err(()) => {
+                held.end(OfferExit::RefreshError);
+                return (Err(Declined::Unread), trace);
+            }
+            Ok(false) => {
+                held.end(OfferExit::ContextChanged);
+                return (Err(Declined::Changed), trace);
+            }
+            Ok(true) => held.accept_if(adapter, &mut || {
+                self.current(&context, desk, &mut sync).is_some()
+            }),
         };
-        let result = offer
-            .accept_if(
-                &current,
-                adapter,
-                &mut || self.current(&context, desk, &mut sync).is_some(),
-                context
-                    .attempt
-                    .as_ref()
-                    .map(|attempt| (attempt, trace.id())),
-            )
-            .ok_or(Declined::Changed);
-        if let Ok(done) = &result {
-            self.written(done, now_ms);
+        match (rules, &context.source) {
+            (Some(rules), _) => {
+                self.written(&done, now_ms);
+                if verified(&done) {
+                    self.memory.used(&rules);
+                }
+            }
+            (None, Source::Request(request)) => {
+                if let Focus::Suggestion { changes } = &request.focus {
+                    let corrected: Vec<Change> = done
+                        .changes
+                        .iter()
+                        .zip(changes)
+                        .filter(|(after, before)| after != before)
+                        .map(|(after, _)| after.clone())
+                        .filter(|change| matches!(change.target, Target::Cells { .. }))
+                        .collect();
+                    self.learn_from(&corrected, &done, Origin::Correct, desk, now_ms);
+                }
+            }
+            _ => {}
         }
-        (result, trace)
+        (Ok(done), trace)
     }
+}
+
+fn verified<E>(done: &Executed<E>) -> bool {
+    !done.applied.is_empty()
+        && done
+            .applied
+            .iter()
+            .all(|applied| matches!(applied, Applied::Outcome(Outcome::Verified)))
 }
 
 #[derive(Deserialize)]
