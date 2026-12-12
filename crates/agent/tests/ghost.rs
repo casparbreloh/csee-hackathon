@@ -154,6 +154,17 @@ fn only_named_proposals_can_describe_work() {
     };
     check(&base, true);
     check(&json!(["wait"]), false);
+    for (path, ordinal) in [
+        ("/action/branch", 0),
+        ("/alternative/branch", 2),
+        ("/changes/0/target/kind", 0),
+        ("/changes/1/target/kind", 2),
+        ("/changes/2/target/kind", 1),
+    ] {
+        let mut data = base.clone();
+        *data.pointer_mut(path).unwrap() = json!(ordinal);
+        check(&data, false);
+    }
     for (path, fields) in [
         ("/action", "branch item destination"),
         ("/alternative", "branch item draft"),
