@@ -826,20 +826,19 @@ async fn a_scenario_offer_records_its_accepted_changes_without_a_model() {
 
     assert_eq!(applied, [Applied::Outcome(Outcome::Verified)]);
     assert!(!trace.model_called());
-    let (tx, rx) = mpsc::channel();
-    let capture = post(move |Json(body): Json<Value>| async move { tx.send(body).unwrap() });
-    let router = Router::new()
-        .route("/api/public/otel/v1/traces", capture.clone())
-        .route("/api/public/scores", capture);
-    collector(router)
-        .await
-        .export(&trace, None, &[])
-        .await
-        .unwrap();
-    let body = rx.try_recv().unwrap();
-    let scores = rx.try_recv().unwrap();
-    let root = &body["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
-    assert_eq!(attribute(root, "output").unwrap()["outcome"], "verified");
+    let (spans, scores) = exported(&trace).await;
+    assert_eq!(spans.len(), 2);
+    assert_eq!(
+        attribute(&spans[0], "output").unwrap()["outcome"],
+        "verified"
+    );
+    let tool = &spans[1];
+    let effects = attribute(tool, "metadata.effects").unwrap();
+    assert_eq!(attribute(tool, "metadata.precheck_calls"), Some(json!(1)));
+    assert_eq!(effects[0]["precheck_calls"], 1);
+    let elapsed = attribute(tool, "metadata.precheck_ms").unwrap();
+    assert!(elapsed.as_f64().unwrap() >= 0.);
+    assert_eq!(effects[0]["precheck_ms"].as_f64(), elapsed.as_f64());
     let verified = scores
         .as_array()
         .unwrap()
