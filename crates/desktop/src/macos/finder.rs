@@ -136,16 +136,16 @@ impl PurchaseDesk for Finder {
             || expected.queue != "Intake"
             || destination != "Vendor review"
             || !self.active()?
-            || !self.file.apply()?
         {
             return Ok(false);
         }
-        if self.selected {
+        let moved = self.file.apply()?;
+        if moved && self.selected {
             let url = NSURL::from_file_path(self.file.destination().join(FILE)).unwrap();
             NSWorkspace::sharedWorkspace()
                 .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
         }
-        Ok(true)
+        Ok(moved)
     }
 
     fn read_request(&mut self, id: &str) -> Result<Option<Request>> {
