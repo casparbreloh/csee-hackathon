@@ -193,6 +193,7 @@ final class Collector {
         case focus(windowChanged: Bool)
         case value(AXUIElement)
         case finder
+        case numbers
     }
 
     var workspaceToken: NSObjectProtocol?
@@ -213,6 +214,7 @@ final class Collector {
     let changes: ChangeOptions?
     var generalCapture: Bool { !scopedCapture && changes == nil }
     var tableKey: String?
+    var numbersRefreshQueued = false
     var scripts: [String: NSAppleScript] = [:]
     var reportedScriptErrors: Set<Int> = []
     var fileStream: FSEventStreamRef?
@@ -268,7 +270,7 @@ final class Collector {
         if let changes = changes {
             if let root = changes.fileRoot { watchFiles(root) }
             _ = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
-                self?.refreshNumbers()
+                self?.collect(.numbers)
             }
         }
         if scopedCapture {
@@ -293,7 +295,9 @@ final class Collector {
     }
 
     func notified(_ source: AXObserver, _ element: AXUIElement, _ name: String) {
-        if name == kAXValueChangedNotification as String {
+        if observer === source, let app = currentApp, changes?.isNumbers(app) == true {
+            queueNumbersRefresh()
+        } else if name == kAXValueChangedNotification as String {
             guard let watch = watch, watch.observer === source, CFEqual(watch.element, element) else { return }
             collect(.value(element))
         } else if observer === source {
@@ -312,7 +316,7 @@ final class Collector {
         if collecting {
             switch update {
             case .activate: pending = update
-            case .focus: if pending == nil { pending = update }
+            case .focus, .numbers: if pending == nil { pending = update }
             case .value, .finder: break
             }
             return
@@ -326,6 +330,7 @@ final class Collector {
             case .focus(let windowChanged): refresh(windowChanged: windowChanged)
             case .value(let element): refresh(valueFrom: element)
             case .finder: refreshFinder()
+            case .numbers: refreshNumbers()
             }
             next = pending
         }
@@ -348,9 +353,10 @@ final class Collector {
     func activate(_ app: NSRunningApplication) {
         guard isFrontmost(app) else { return }
         if AXIsProcessTrusted() != trusted { reportPermission() }
+        let watchesNumbers = changes?.isNumbers(app) == true
         if trusted, observer != nil, currentApp?.processIdentifier == app.processIdentifier,
            currentApp?.bundleIdentifier == app.bundleIdentifier {
-            refresh()
+            if watchesNumbers { queueNumbersRefresh() } else { refresh() }
             return
         }
         if changes != nil {
@@ -369,7 +375,7 @@ final class Collector {
         if scopedCapture {
             refreshScopedCapture()
         }
-        guard generalCapture || watchesFields(app) else { return }
+        guard generalCapture || watchesFields(app) || watchesNumbers else { return }
         guard trusted else { return }
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.5)
@@ -381,6 +387,16 @@ final class Collector {
         }
         observer = created
         let context = Unmanaged.passUnretained(self).toOpaque()
+        if watchesNumbers {
+            for name in [kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification,
+                         kAXSelectedCellsChangedNotification, kAXSelectedChildrenChangedNotification,
+                         kAXSelectedRowsChangedNotification] {
+                _ = AXObserverAddNotification(created, element, name as CFString, context)
+            }
+            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
+            queueNumbersRefresh()
+            return
+        }
         for name in [kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification] {
             let result = AXObserverAddNotification(created, element, name as CFString, context)
             guard result == .success || result == .notificationAlreadyRegistered else {
@@ -665,6 +681,16 @@ final class Collector {
             return nil
         }
         return reply.stringValue
+    }
+
+    func queueNumbersRefresh() {
+        guard !numbersRefreshQueued else { return }
+        numbersRefreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.numbersRefreshQueued = false
+            self.collect(.numbers)
+        }
     }
 
     func refreshNumbers() {

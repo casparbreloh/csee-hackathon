@@ -141,6 +141,8 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 
 ## What `learn` proves
 
+- On a dedicated Mac or VM, `bash e2e/learn.sh fast` enters two same-row copy examples without the usual wait between rows. It checks that Carry captures both edits, offers the third row’s own value without writing, and verifies the write on Tab.
+
 `e2e/learn.sh` starts `carry-desktop --shell --live crates/desktop/live/learn.json`. That runs the two purchase workflows and learning from repeated edits in one shell, with no workflow or template for any case below. Edits are typed with real key events (`input type`, `return`, `tab`, `key 8 cmd`). Numbers cells and Finder files are selected with AppleScript, and form fields with real clicks. A Numbers selection is read back and retried up to three times, because AppleScript sometimes doesn't apply it. The data is fictional: a new `Workshop` table, a `Returns` table, the fictional form app [`requests.swift`](requests.swift) (built into `target/e2e/Carry Requests.app`, bundle `com.example.carry-requests`) with three request windows, and `Scan-01.pdf` to `Scan-05.pdf` in `Inbox` under a fresh `CARRY_FILE_ROOT`.
 
 | Step | Proves |
