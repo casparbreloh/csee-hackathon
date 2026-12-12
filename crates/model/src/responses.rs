@@ -37,6 +37,16 @@ pub async fn respond(
 pub struct Screenshot<'a> {
     pub image: &'a [u8],
     pub effort: Option<&'a str>,
+    pub examples: &'a [Vec<u8>],
+}
+
+fn image(bytes: &[u8], detail: ImageDetail) -> UserContent {
+    UserContent::Image(Image {
+        data: DocumentSourceKind::Base64(STANDARD.encode(bytes)),
+        media_type: Some(ImageMediaType::sniff(bytes).unwrap_or(ImageMediaType::PNG)),
+        detail: Some(detail),
+        native: None,
+    })
 }
 
 pub async fn respond_seeing(
@@ -47,13 +57,20 @@ pub async fn respond_seeing(
     screenshot: Screenshot<'_>,
     schema: schemars::Schema,
 ) -> Result<Response, Option<http::StatusCode>> {
-    let image = Image {
-        data: DocumentSourceKind::Base64(STANDARD.encode(screenshot.image)),
-        media_type: Some(ImageMediaType::sniff(screenshot.image).unwrap_or(ImageMediaType::PNG)),
-        detail: Some(ImageDetail::High),
-        native: None,
-    };
-    let prompt = Message::from(vec![UserContent::text(input), UserContent::Image(image)]);
+    let mut content = vec![UserContent::text(input)];
+    for (index, example) in screenshot.examples.iter().enumerate() {
+        content.push(UserContent::text(format!(
+            "Demonstration keyframe {} of {}",
+            index + 1,
+            screenshot.examples.len()
+        )));
+        content.push(image(example, ImageDetail::Low));
+    }
+    if !screenshot.examples.is_empty() {
+        content.push(UserContent::text("Current front window"));
+    }
+    content.push(image(screenshot.image, ImageDetail::High));
+    let prompt = Message::from(content);
     let mut request = CompletionRequest::new(prompt)
         .preamble(instructions)
         .output_schema(schema);

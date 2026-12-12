@@ -1,0 +1,17 @@
+{
+  "goal": "In the Carry Requests app, go to the window for request R-502, then set its Owner to Sam Rivera and its Queue to Vendor review.",
+  "window": "Request R-502",
+  "changes": [
+    {
+      "app": "Carry Requests",
+      "summary": "Fill R-502's owner and queue",
+      "target": {
+        "kind": "text",
+        "fields": [
+          {"label": "Owner", "value": "Sam Rivera", "before": ""},
+          {"label": "Queue", "value": "Vendor review", "before": ""}
+        ]
+      }
+    }
+  ]
+}

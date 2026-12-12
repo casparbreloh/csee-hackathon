@@ -126,7 +126,7 @@ numbers_window
 
 export CARRY_FILE_ROOT=$DEMO
 app_start --shell --live "$CONFIG"
-wait_for '^Talk: hold ' 15
+wait_for '^Talk: tap ' 15
 check "talk is ready" $? "$(grep -E '^Talk' "$LOG" | paste -sd ';' -)" || finish
 grep -q "^Talk model: $([ "$MODE" = model ] && echo "${CARRY_MODEL:-gpt}" || echo none)" "$LOG"
 check "talk uses the $MODE" $? "$(grep '^Talk model' "$LOG")"
@@ -207,6 +207,7 @@ hold_shot tab 1.6 correct-listening
 wait_count '^Corrected$' $((CORRECTED + 1)) 20
 check "Correct: held Tab corrected the suggestion" $? "$(grep -E '^(Heard|Talk|Corrected|Carry)' "$LOG" | tail -3 | paste -sd ';' -)" || finish
 info "Correct: release → ghost" "$(latency)"
+wait_count '^Offer change: .*"to":"Purchasing"' 1 10
 grep '^Offer change: ' "$LOG" | tail -2 | grep '"row":"P-106"' | grep -q '"value":"Purchasing"' \
     && grep '^Offer change: ' "$LOG" | tail -1 | grep -q '"to":"Purchasing"'
 check "Correct: the ghost and the file move now say Purchasing" $? "$(grep '^Offer change: ' "$LOG" | tail -2 | paste -sd ';' -)"
