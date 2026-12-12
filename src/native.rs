@@ -1,4 +1,4 @@
-use crate::{Change, Observation, Surface, text};
+use crate::{Observation, Surface, text};
 use agent_desktop_core::{
     AccessibilityNode, Action, ActionRequest, Deadline, DeliverySemantics, PlatformAdapter, Rect,
     RefEntry, TreeOptions, WindowInfo, app_name_matches, ref_action,
@@ -440,25 +440,23 @@ impl Surface for Native {
         })
     }
 
-    fn write(&mut self, before: &Observation, change: &Change) -> io::Result<()> {
+    fn write(&mut self, approved: crate::Approved<'_>) -> io::Result<()> {
         let focused = self.focused().is_some();
-        if !before.permits(std::slice::from_ref(change))
-            || self.revision != before.revision
-            || !self.bound.contains_key(&change.field)
+        let before = approved.before();
+        let field = approved.field();
+        if self.revision != before.revision
+            || !self.bound.contains_key(field)
             || self.read()? != *before
             || !self.foreground
-            || (focused || self.focused().is_some())
-                && self.focused() != Some(change.field.as_str())
+            || (focused || self.focused().is_some()) && self.focused() != Some(field)
         {
             return Err(ErrorKind::PermissionDenied.into());
         }
-        let binding = self
-            .bound
-            .get_mut(&change.field)
-            .ok_or(ErrorKind::NotFound)?;
+        let binding = self.bound.get_mut(field).ok_or(ErrorKind::NotFound)?;
         if !live(&*self.desktop, &binding.entry, true)?.0.is_empty() {
             return Err(ErrorKind::PermissionDenied.into());
         }
+        let change = approved.authorize()?;
         let request = ActionRequest::headless(Action::SetValue(change.value.clone()));
         binding.edit = Edit::Other;
         let action = ref_action::execute_entry(&*self.desktop, &binding.entry, request)

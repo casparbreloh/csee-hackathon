@@ -190,9 +190,15 @@ impl Surface for Browser {
         self.demonstrated.iter().any(|s| s == field)
     }
 
-    fn write(&mut self, before: &Observation, change: &Change) -> io::Result<()> {
-        let written =
-            self.origin.is_some() && self.evaluate(json!({"before":before,"edit":change}))? == true;
+    fn write(&mut self, approved: crate::Approved<'_>) -> io::Result<()> {
+        let before = approved.before();
+        let expires = (std::time::SystemTime::now() + approved.remaining())
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_millis();
+        let change = approved.authorize()?;
+        let written = self.origin.is_some()
+            && self.evaluate(json!({"before":before,"edit":change,"expires":expires}))? == true;
         if !written
             || self
                 .focus

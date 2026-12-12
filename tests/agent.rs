@@ -24,7 +24,9 @@ impl Surface for Desk {
     fn read(&mut self) -> io::Result<Observation> {
         Ok(self.0.borrow().clone())
     }
-    fn write(&mut self, expected: &Observation, change: &Change) -> io::Result<()> {
+    fn write(&mut self, approved: carry::Approved<'_>) -> io::Result<()> {
+        let expected = approved.before();
+        let change = approved.authorize()?;
         assert_eq!(&*self.0.borrow(), expected);
         self.0
             .borrow_mut()
@@ -243,8 +245,8 @@ async fn an_uncertain_write_stops_the_suffix_and_cannot_teach_memory() {
         fn read(&mut self) -> io::Result<Observation> {
             self.0.read()
         }
-        fn write(&mut self, before: &Observation, change: &Change) -> io::Result<()> {
-            self.0.write(before, change)?;
+        fn write(&mut self, approved: carry::Approved<'_>) -> io::Result<()> {
+            self.0.write(approved)?;
             Err(io::ErrorKind::Interrupted.into())
         }
     }
@@ -535,4 +537,36 @@ async fn escape_on_the_second_field_cancels_the_whole_preview() {
     assert!(desk.0.borrow().fields.values().all(String::is_empty));
     assert_eq!(trace.json()["write"]["calls"], 0);
     assert_eq!(trace.json()["outcome"], "dismissed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn time_spent_rechecking_the_app_cannot_extend_the_approval_window() {
+    struct Slow(Desk, usize);
+    impl Surface for Slow {
+        fn read(&mut self) -> io::Result<Observation> {
+            self.1 += 1;
+            if self.1 == 2 {
+                std::thread::sleep(std::time::Duration::from_millis(65));
+            }
+            self.0.read()
+        }
+        fn write(&mut self, approved: carry::Approved<'_>) -> io::Result<()> {
+            self.0.write(approved)
+        }
+    }
+    let desk = Desk::new();
+    let mut agent = Agent::default();
+    let Decision::Offer(review) = agent
+        .consider(Slow(desk.clone(), 0), Cue::Fill(vec![lane()]))
+        .await
+    else {
+        panic!()
+    };
+    let shown = review.show();
+    tokio::time::advance(std::time::Duration::from_millis(29950)).await;
+    tokio::time::resume();
+    let receipt = shown.accept();
+    assert!(receipt.blocked());
+    assert_eq!(receipt.trace().json()["write"]["calls"], 0);
+    assert_eq!(desk.0.borrow().fields["Lane"], "");
 }

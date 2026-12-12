@@ -31,7 +31,9 @@ impl Surface for Page {
     fn read(&mut self) -> io::Result<Observation> {
         Ok(self.0.lock().unwrap().clone())
     }
-    fn write(&mut self, before: &Observation, change: &Change) -> io::Result<()> {
+    fn write(&mut self, approved: carry::Approved<'_>) -> io::Result<()> {
+        let before = approved.before();
+        let change = approved.authorize()?;
         let mut page = self.0.lock().unwrap();
         assert_eq!(&*page, before);
         page.fields

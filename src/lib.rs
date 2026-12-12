@@ -33,6 +33,32 @@ pub struct Observation {
     pub fields: BTreeMap<String, String>,
 }
 
+pub struct Approved<'a> {
+    before: &'a Observation,
+    change: &'a Change,
+    active: &'a Weak<()>,
+    deadline: Instant,
+}
+
+impl<'a> Approved<'a> {
+    pub fn before(&self) -> &'a Observation {
+        self.before
+    }
+    pub fn field(&self) -> &str {
+        &self.change.field
+    }
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+    pub fn authorize(self) -> io::Result<&'a Change> {
+        if self.active.strong_count() == 0 || self.remaining().is_zero() {
+            Err(io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(self.change)
+        }
+    }
+}
+
 pub trait Surface {
     fn committed(&self) -> Option<&Observation> {
         None
@@ -41,7 +67,7 @@ pub trait Surface {
         true
     }
     fn read(&mut self) -> io::Result<Observation>;
-    fn write(&mut self, before: &Observation, change: &Change) -> io::Result<()>;
+    fn write(&mut self, approved: Approved<'_>) -> io::Result<()>;
 }
 
 impl Observation {
@@ -302,6 +328,8 @@ impl<S: Surface> Shown<S> {
         self.0.active.strong_count() > 0
             && Instant::now() < self.0.deadline
             && self.0.surface.read().as_ref().ok() == Some(&self.0.before)
+            && self.0.active.strong_count() > 0
+            && Instant::now() < self.0.deadline
     }
 
     pub fn withdraw(mut self) -> Trace {
@@ -347,16 +375,28 @@ impl<S: Surface> Shown<S> {
         trace.approved();
         let before = &mut receipt.context;
         let start = Instant::now();
-        let current = surface.read().as_ref().ok() == Some(before);
+        let authorized = || active.strong_count() > 0 && Instant::now() < deadline;
+        let current = surface.read().as_ref().ok() == Some(before) && authorized();
         trace.record(Phase::Preflight, start.elapsed(), current);
         if !current {
             trace.finish(Outcome::ContextChanged);
             return receipt;
         }
         for change in &receipt.changes {
+            if !authorized() {
+                trace.finish(Outcome::ContextChanged);
+                return receipt;
+            }
             receipt.attempted += 1;
             let start = Instant::now();
-            let written = surface.write(before, change).is_ok();
+            let written = surface
+                .write(Approved {
+                    before,
+                    change,
+                    active: &active,
+                    deadline,
+                })
+                .is_ok();
             trace.record(Phase::Write, start.elapsed(), written);
             before
                 .fields

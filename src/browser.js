@@ -154,6 +154,7 @@
   if(request.suggest) return suggest(request,slots,()=>observe({...request,check:true})===true)
   const {field:label,value}=request.edit
   const field=slots.get(label)
+  if (!Number.isFinite(request.expires) || Date.now() >= request.expires) return false
   field.setRangeText(value,0,0,"end")
   field.dispatchEvent(new Event("input",{bubbles:true}))
   return true

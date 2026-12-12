@@ -78,7 +78,7 @@ impl Surface for Snapshot {
         Ok(self.0.clone())
     }
 
-    fn write(&mut self, _: &Observation, _: &Change) -> io::Result<()> {
+    fn write(&mut self, _: carry::Approved<'_>) -> io::Result<()> {
         Err(io::ErrorKind::PermissionDenied.into())
     }
 }

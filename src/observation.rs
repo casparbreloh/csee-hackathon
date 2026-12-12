@@ -36,8 +36,8 @@ impl<T: Surface + ?Sized> Surface for &mut T {
     fn read(&mut self) -> io::Result<Observation> {
         (**self).read()
     }
-    fn write(&mut self, before: &Observation, edit: &Change) -> io::Result<()> {
-        (**self).write(before, edit)
+    fn write(&mut self, approved: crate::Approved<'_>) -> io::Result<()> {
+        (**self).write(approved)
     }
     fn committed(&self) -> Option<&Observation> {
         (**self).committed()

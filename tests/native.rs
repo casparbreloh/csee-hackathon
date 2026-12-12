@@ -15,7 +15,17 @@ use agent_desktop_core::{
     ObservationSource, ObservedSubtree, ObservedTree, Rect, RefEntry, SystemOps, WindowFilter,
     WindowInfo,
 };
-use carry::{Change, Surface};
+use carry::{Agent, Change, Cue, Decision, Surface};
+async fn offer<'a>(
+    agent: &mut Agent,
+    native: &'a mut Native,
+    change: Change,
+) -> carry::Shown<&'a mut Native> {
+    let Decision::Offer(review) = agent.consider(native, Cue::Fill(vec![change])).await else {
+        panic!()
+    };
+    review.show()
+}
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
@@ -260,15 +270,20 @@ fn the_observer_reads_only_the_requested_context_and_empty_unique_editable_field
     assert!(manual.facts.is_empty());
 }
 
-#[test]
-fn manual_edits_stay_readable_until_the_next_item() {
+#[tokio::test]
+async fn manual_edits_stay_readable_until_the_next_item() {
     let desk = Desk::new();
     let mut native = desk.observe();
     let mut expected = native.read().unwrap();
     desk.0.lock().unwrap().fields[2].value = Known("Review".into());
     expected.fields.insert("Lane".into(), "Review".into());
     assert_eq!(native.read().unwrap(), expected);
-    assert!(native.write(&expected, &lane()).is_err());
+    assert!(matches!(
+        Agent::default()
+            .consider(&mut native, Cue::Fill(vec![lane()]))
+            .await,
+        Decision::Quiet(_)
+    ));
     desk.0.lock().unwrap().fields[0].value = Known("P-8".into());
     let next = native.read().unwrap();
     assert_eq!(next.item, "P-8");
@@ -276,8 +291,8 @@ fn manual_edits_stay_readable_until_the_next_item() {
     assert_ne!(next.revision, expected.revision);
 }
 
-#[test]
-fn only_headless_set_value_is_sent_and_both_writes_read_back_on_the_original_refs() {
+#[tokio::test]
+async fn only_headless_set_value_is_sent_and_both_writes_read_back_on_the_original_refs() {
     let desk = Desk::new();
     let mut native = desk.observe();
     let mut expected = native.read().unwrap();
@@ -288,7 +303,13 @@ fn only_headless_set_value_is_sent_and_both_writes_read_back_on_the_original_ref
             value: "Line one\nLine two".into(),
         },
     ] {
-        native.write(&expected, &change).unwrap();
+        let mut agent = Agent::default();
+        assert!(
+            offer(&mut agent, &mut native, change.clone())
+                .await
+                .accept()
+                .verified()
+        );
         expected.fields.insert(change.field, change.value);
         assert_eq!(native.read().unwrap(), expected);
     }
@@ -298,8 +319,8 @@ fn only_headless_set_value_is_sent_and_both_writes_read_back_on_the_original_ref
     );
 }
 
-#[test]
-fn changed_evidence_or_an_unknown_target_blocks_dispatch() {
+#[tokio::test]
+async fn changed_evidence_or_an_unknown_target_blocks_dispatch() {
     let mutations: [fn(&mut Form); 9] = [
         |f| f.window.push('B'),
         |f| f.document.push('B'),
@@ -314,22 +335,20 @@ fn changed_evidence_or_an_unknown_target_blocks_dispatch() {
     for mutate in mutations {
         let desk = Desk::new();
         let mut native = desk.observe();
-        let before = native.read().unwrap();
+        let mut agent = Agent::default();
         for field in ["Ticket", "Kind", "unknown"] {
-            assert!(
-                native
-                    .write(
-                        &before,
-                        &Change {
-                            field: field.into(),
-                            ..lane()
-                        }
-                    )
-                    .is_err()
-            );
+            let change = Change {
+                field: field.into(),
+                ..lane()
+            };
+            assert!(matches!(
+                agent.consider(&mut native, Cue::Fill(vec![change])).await,
+                Decision::Quiet(_)
+            ));
         }
+        let shown = offer(&mut agent, &mut native, lane()).await;
         mutate(&mut desk.0.lock().unwrap());
-        assert!(native.write(&before, &lane()).is_err());
+        assert!(!shown.accept().verified());
         assert!(desk.0.lock().unwrap().writes.is_empty());
     }
 }
@@ -355,8 +374,8 @@ fn missing_unsafe_or_ambiguous_context_cannot_teach() {
     assert!(Native::observe("Ledger", "Ticket", &["ticket:".into()]).is_err());
 }
 
-#[test]
-fn demonstrations_require_field_focus_and_exclude_our_own_actions() {
+#[tokio::test]
+async fn demonstrations_require_field_focus_and_exclude_our_own_actions() {
     let desk = Desk::new();
     let mut native = desk.observe();
     native.read().unwrap();
@@ -366,18 +385,20 @@ fn demonstrations_require_field_focus_and_exclude_our_own_actions() {
         f.fields[2].states = Known(vec!["focused".into()]);
         f.fields[2].value = Known("Review".into());
     }
-    let before = native.read().unwrap();
+    native.read().unwrap();
     assert!(native.demonstrated("Lane"));
     desk.0.lock().unwrap().fields[3].states = Known(vec!["focused".into()]);
-    native
-        .write(
-            &before,
-            &Change {
-                field: "Body".into(),
-                value: "Done".into(),
-            },
-        )
-        .unwrap();
+    let mut agent = Agent::default();
+    let change = Change {
+        field: "Body".into(),
+        value: "Done".into(),
+    };
+    assert!(
+        offer(&mut agent, &mut native, change)
+            .await
+            .accept()
+            .verified()
+    );
     native.read().unwrap();
     assert!(!native.demonstrated("Body"));
 }
@@ -428,14 +449,16 @@ async fn ordinary_edits_in_two_documents_lead_to_an_offer_on_the_third() {
     assert_eq!(desk.0.lock().unwrap().writes, [(2, "Review".into())]);
 }
 
-#[test]
-fn rearranging_the_same_controls_does_not_change_their_identities() {
+#[tokio::test]
+async fn rearranging_the_same_controls_does_not_change_their_identities() {
     let desk = Desk::new();
     let mut native = desk.observe();
     let before = native.read().unwrap();
+    let mut agent = Agent::default();
+    let shown = offer(&mut agent, &mut native, lane()).await;
     desk.0.lock().unwrap().fields.swap(2, 3);
-    assert_eq!(native.read().unwrap(), before);
-    native.write(&before, &lane()).unwrap();
+    assert!(shown.accept().verified());
+    assert_eq!(native.read().unwrap().revision, before.revision);
     assert_eq!(desk.0.lock().unwrap().writes, [(3, "Review".into())]);
 }
 
@@ -541,13 +564,14 @@ fn hints_follow_live_bounds_and_unique_empty_focus_without_changing_the_revision
     assert!(!native.foreground());
 }
 
-#[test]
-fn foreground_and_focus_must_survive_until_the_native_write() {
+#[tokio::test]
+async fn foreground_and_focus_must_survive_until_the_native_write() {
     for background in [true, false] {
         let desk = Desk::new();
         desk.0.lock().unwrap().fields[2] = field("Lane", "", "focused");
         let mut native = desk.observe();
-        let before = native.read().unwrap();
+        let mut agent = Agent::default();
+        let shown = offer(&mut agent, &mut native, lane()).await;
         {
             let mut form = desk.0.lock().unwrap();
             if background {
@@ -557,7 +581,7 @@ fn foreground_and_focus_must_survive_until_the_native_write() {
                 form.fields[3] = field("Body", "", "focused")
             }
         }
-        assert!(native.write(&before, &lane()).is_err());
+        assert!(!shown.accept().verified());
         assert!(desk.0.lock().unwrap().writes.is_empty());
     }
 }
