@@ -37,10 +37,8 @@ pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::
     let app = bundle(&first.app).ok_or_else(|| format!("Open {} first", first.app))?;
     let mut targets = Targets::bind(offer.changes(), adapter)?;
     let areas = targets
-        .primary()
-        .ok_or("Empty offer")?
-        .locate(&first)
-        .unwrap_or_default();
+        .locate(|target, change| target.locate(change))
+        .ok_or("Target changed during placement")?;
     for item in &items {
         println!("Offer · {item}");
     }

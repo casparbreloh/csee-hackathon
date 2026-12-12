@@ -182,3 +182,17 @@ async fn a_stale_companion_file_blocks_the_table_and_form_before_either_write() 
     assert_eq!(fs::read(source)?, b"A different document");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_disagreement_at_the_first_target_invalidates_the_entire_binding() {
+    let source = include_bytes!("../../agent/tests/fixtures/routine-preview.json");
+    let shown = carry_desktop::preview::suggest(async || Ok(source.to_vec()), |_| true)
+        .await
+        .unwrap()
+        .unwrap();
+    let changes = shown.offer.changes();
+    let mut targets = Targets::bind(changes, |c| Ok::<_, io::Error>(c.summary.clone())).unwrap();
+    assert!(targets.take(&changes[1]).is_err());
+    assert!(targets.take(&changes[1]).is_err());
+    assert!(targets.take(&changes[2]).is_err());
+}

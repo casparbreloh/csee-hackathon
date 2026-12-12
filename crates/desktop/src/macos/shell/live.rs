@@ -11,14 +11,14 @@ use super::{
     wake,
 };
 use carry_agent::{
-    Change, OfferExit, Receipt, Target,
+    Change, OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
     table::Sheet,
     text::{Form, Slot},
 };
 use carry_desktop::{
     locate::Locator,
-    preview::{CHANGED, Targets, UNREAD, items},
+    preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, progress},
 };
 use carry_observation::{
@@ -36,12 +36,6 @@ use std::{
 
 const SAFETY: Duration = Duration::from_secs(3);
 
-struct Placement {
-    app: String,
-    targets: Targets<Box<dyn Kind>>,
-    areas: Vec<Vec<Option<Area>>>,
-}
-
 struct Native {
     root: PathBuf,
     stage: &'static str,
@@ -51,41 +45,6 @@ struct Native {
 
 fn read<T>(stage: &str, kind: &str, app: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
     wake::timed(format_args!("{stage} read {kind} · {app}"), work)
-}
-
-impl Native {
-    fn rows(&mut self, changes: &[Change]) -> Option<Vec<Vec<Option<Area>>>> {
-        self.locator
-            .locate_all(&mut self.board, changes)
-            .into_iter()
-            .map(|placed| {
-                Some(
-                    placed
-                        .ok()?
-                        .into_iter()
-                        .map(|rect| rect.map(Area::from))
-                        .collect(),
-                )
-            })
-            .collect()
-    }
-
-    fn locate(&mut self, change: &Change, target: &mut dyn Kind) -> Option<Vec<Option<Area>>> {
-        match &change.target {
-            Target::Cells { .. } if change.app.eq_ignore_ascii_case("Numbers") => {
-                let placed = self.locator.locate(&mut self.board, change).ok()?;
-                Some(
-                    placed
-                        .into_iter()
-                        .map(|rect| rect.map(Area::from))
-                        .collect(),
-                )
-            }
-            Target::Cells { .. } => None,
-            Target::File { .. } => target.locate(change).ok(),
-            Target::Text { .. } => Some(target.locate(change).unwrap_or_default()),
-        }
-    }
 }
 
 impl Desk for Native {
@@ -290,29 +249,17 @@ impl Live {
         }))
     }
 
-    fn placed(&mut self, candidate: &Staged) -> Option<Placement> {
-        let changes = candidate.changes();
-        let first = changes.first()?;
-        let app = bundle(&first.app)?;
-        let mut targets = Targets::bind(changes, adapter).ok()?;
-        let rows = candidate.explicit()
-            && changes.len() > 1
-            && changes.iter().all(|change| {
-                matches!(change.target, Target::Cells { .. })
-                    && change.app.eq_ignore_ascii_case("Numbers")
-            });
-        let areas = if rows {
-            wake::timed("locate rows", || self.desk.rows(changes))?
-        } else {
-            let primary = targets.primary()?;
-            vec![wake::timed("locate", || {
-                self.desk.locate(first, &mut **primary)
-            })?]
-        };
-        Some(Placement {
-            app,
-            targets,
-            areas,
+    fn placed(&mut self, candidate: &Staged) -> Option<Placement<Box<dyn Kind>, Area>> {
+        wake::timed("locate", || {
+            Placement::live(
+                candidate.changes(),
+                candidate.explicit(),
+                bundle,
+                adapter,
+                |target, change| target.locate(change),
+                &mut self.desk.locator,
+                &mut self.desk.board,
+            )
         })
     }
 }

@@ -269,3 +269,91 @@ fn several_rows_share_one_fresh_read_and_one_window_check() {
         &vec![Some(status_cell(300., 50.))]
     );
 }
+
+#[test]
+fn explicit_rows_share_one_board_read_and_passive_offers_place_only_the_primary() {
+    let second = status(TABLE);
+    let mut first = second.clone();
+    if let Target::Cells { row, values, .. } = &mut first.target {
+        *row = "O-1".into();
+        values[0].before = Some("Open".into());
+    }
+    let changes = [first, second];
+    for (explicit, count) in [(true, 2), (false, 1)] {
+        let mut desk = board();
+        let mut placed = carry_desktop::preview::Placement::<_, Area>::live(
+            &changes,
+            explicit,
+            |app| Some(app.to_owned()),
+            |c| Ok::<_, ()>(c.clone()),
+            |_, _| panic!("use the fresh grid"),
+            &mut Locator::default(),
+            &mut desk,
+        )
+        .unwrap();
+        assert_eq!(placed.app, "Numbers");
+        assert_eq!(placed.areas.len(), count);
+        assert_eq!(desk.reads, ["survey Orders"]);
+        for c in &changes {
+            assert_eq!(placed.targets.take(c).unwrap(), *c);
+        }
+        assert!(placed.targets.take(&changes[0]).is_err());
+    }
+}
+
+#[test]
+fn placement_and_execution_share_one_bound_file_even_when_a_companion_is_present() {
+    let file = Change {
+        app: "Finder".into(),
+        summary: "File O-2".into(),
+        target: Target::File {
+            name: "O-2.pdf".into(),
+            from: "Inbox".into(),
+            to: "Filed".into(),
+        },
+    };
+    let changes = [file, status(TABLE)];
+    let mut desk = board();
+    let mut next = 0;
+    let mut placed = carry_desktop::preview::Placement::live(
+        &changes,
+        false,
+        |app| Some(app.to_owned()),
+        |_| {
+            next += 1;
+            Ok::<_, ()>((next, false))
+        },
+        |target, change| {
+            assert_eq!(change, &changes[0]);
+            target.1 = true;
+            Ok(vec![Some(window(5., 8.))])
+        },
+        &mut Locator::default(),
+        &mut desk,
+    )
+    .unwrap();
+    assert_eq!(placed.areas, [vec![Some(window(5., 8.))]]);
+    assert_eq!(placed.targets.take(&changes[0]).unwrap(), (1, true));
+    assert_eq!(placed.targets.take(&changes[1]).unwrap(), (2, false));
+    assert_eq!(next, 2);
+    assert!(desk.reads.is_empty());
+    let mut targets = carry_desktop::preview::Targets::bind(&changes, |_| Ok::<_, ()>(())).unwrap();
+    assert_eq!(targets.locate::<Area, _>(|_, _| Err(())), None);
+}
+
+#[test]
+fn an_unavailable_companion_blocks_placement_before_the_primary_is_located() {
+    let changes = [status(TABLE), status("Unreachable")];
+    let mut desk = board();
+    let placed = carry_desktop::preview::Placement::<_, Area>::live(
+        &changes,
+        true,
+        |app| Some(app.to_owned()),
+        |c| if c == &changes[0] { Ok(()) } else { Err(()) },
+        |_, _| panic!("unbound companion"),
+        &mut Locator::default(),
+        &mut desk,
+    );
+    assert!(placed.is_none());
+    assert!(desk.reads.is_empty());
+}

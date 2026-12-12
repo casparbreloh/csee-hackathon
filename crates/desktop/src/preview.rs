@@ -196,16 +196,79 @@ impl<A> Targets<A> {
         Ok(Self(targets))
     }
 
-    pub fn primary(&mut self) -> Option<&mut A> {
-        self.0.front_mut().map(|(_, adapter)| adapter)
+    pub fn locate<P, E>(
+        &mut self,
+        locate: impl FnOnce(&mut A, &Change) -> Result<Vec<Option<P>>, E>,
+    ) -> Option<Vec<Option<P>>> {
+        let (change, target) = self.0.front_mut()?;
+        match locate(target, change) {
+            Ok(areas) => Some(areas),
+            Err(_) if matches!(change.target, Target::File { .. }) => None,
+            Err(_) => Some(Vec::new()),
+        }
     }
 
     pub fn take(&mut self, change: &Change) -> io::Result<A> {
-        self.0
-            .pop_front()
-            .filter(|(expected, _)| expected == change)
-            .map(|(_, adapter)| adapter)
-            .ok_or_else(|| io::Error::other("No matching target was presented"))
+        if let Some((expected, target)) = self.0.pop_front()
+            && &expected == change
+        {
+            return Ok(target);
+        }
+        self.0.clear();
+        Err(io::Error::other("No matching target was presented"))
+    }
+}
+
+pub struct Placement<A, P> {
+    pub app: String,
+    pub targets: Targets<A>,
+    pub areas: Vec<Vec<Option<P>>>,
+}
+
+impl<A, P: From<crate::marker::Rect>> Placement<A, P> {
+    pub fn live<E>(
+        changes: &[Change],
+        explicit: bool,
+        bundle: impl FnOnce(&str) -> Option<String>,
+        build: impl FnMut(&Change) -> Result<A, E>,
+        locate: impl FnOnce(&mut A, &Change) -> Result<Vec<Option<P>>, E>,
+        locator: &mut crate::locate::Locator,
+        board: &mut impl crate::locate::Board,
+    ) -> Option<Self> {
+        let first = changes.first()?;
+        let app = bundle(&first.app)?;
+        let mut targets = Targets::bind(changes, build).ok()?;
+        let areas = if matches!(first.target, Target::Cells { .. }) {
+            let rows = if explicit
+                && changes.iter().all(|change| {
+                    matches!(change.target, Target::Cells { .. })
+                        && change.app.eq_ignore_ascii_case(&first.app)
+                }) {
+                changes
+            } else {
+                &changes[..1]
+            };
+            locator
+                .locate_all(board, rows)
+                .into_iter()
+                .map(|placed| {
+                    Some(
+                        placed
+                            .ok()?
+                            .into_iter()
+                            .map(|rect| rect.map(P::from))
+                            .collect(),
+                    )
+                })
+                .collect::<Option<_>>()?
+        } else {
+            vec![targets.locate(locate)?]
+        };
+        Some(Self {
+            app,
+            targets,
+            areas,
+        })
     }
 }
 
