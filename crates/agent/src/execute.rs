@@ -81,13 +81,13 @@ impl Offer {
             let verified = matches!(result, Applied::Outcome(Outcome::Verified));
             applied.push(result);
             if !verified {
-                applied.resize_with(desks.len(), || Applied::Skipped);
-                return (applied, effects);
+                break;
             }
         }
-        for index in 0..desks.len().saturating_sub(1) {
+        for index in 0..applied.len().saturating_sub(1) {
             applied[index] = Applied::Outcome(self.verify(desks[index], &mut effects[index]));
         }
+        applied.resize_with(desks.len(), || Applied::Skipped);
         (applied, effects)
     }
 }
@@ -115,7 +115,7 @@ impl Trace {
         let (applied, effects) = offer.execute(desks);
         let outcome = match applied
             .iter()
-            .find(|result| !matches!(result, Applied::Outcome(Outcome::Verified)))
+            .rfind(|step| !matches!(step, Applied::Outcome(Outcome::Verified) | Applied::Skipped))
             .or_else(|| applied.last())
         {
             Some(Applied::Outcome(outcome)) => Some(*outcome),
