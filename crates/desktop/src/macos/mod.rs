@@ -79,7 +79,7 @@ fn context(
     }
 }
 
-pub(super) enum Mode {
+enum Mode {
     Finder,
     Numbers,
     Both,
@@ -101,8 +101,21 @@ fn proposal(path: &str) -> Result<Proposal> {
     Ok(Proposal::from_json(&fs::read(path)?).map_err(|_| "Invalid proposal JSON")?)
 }
 
-pub(super) fn parse(args: &[String]) -> Result<Option<Mode>> {
+const USAGE: &str = "Usage: carry-desktop [OPTION]
+  --shell --live <config.json>       Watch for workflows and enabled learning
+  --shell <scenario.json | folder>... Watch for scenarios
+  --numbers | --both                 Run a local purchase demo
+  --finder                           Run the Finder demo with a model
+  --probe-d6 | --text-probe          Check marker placement
+  --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>";
+
+pub(super) async fn run() -> Result<()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
     let mode = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] | ["--help"] => {
+            println!("{USAGE}");
+            return Ok(());
+        }
         ["--finder"] => Mode::Finder,
         ["--numbers"] => Mode::Numbers,
         ["--both"] => Mode::Both,
@@ -115,12 +128,8 @@ pub(super) fn parse(args: &[String]) -> Result<Option<Mode>> {
         ["--shell", ref paths @ ..] if !paths.is_empty() => {
             Mode::Shell(paths.iter().map(|path| (*path).to_owned()).collect())
         }
-        _ => return Ok(None),
+        _ => return Err(USAGE.into()),
     };
-    Ok(Some(mode))
-}
-
-pub(super) async fn run(mode: Mode) -> Result<()> {
     objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())?;
     let mtm = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);

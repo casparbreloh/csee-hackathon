@@ -1,7 +1,6 @@
 use crate::{
-    Change, Context, Decision, DecisionError, Draft, ExportError, Langfuse, Matcher, OpenAI,
-    Outcome, Prepared, Preview, Request, Routine, RoutineOffer, decision, execute::Effect,
-    matching, text::Form,
+    Change, Context, Decision, DecisionError, ExportError, Langfuse, Matcher, OpenAI, Outcome,
+    Prepared, Preview, Request, Routine, RoutineOffer, decision, execute::Effect, matching,
 };
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
@@ -101,19 +100,6 @@ impl Measurement {
         }
     }
 
-    fn proposal<T>(
-        self,
-        result: &Result<Option<T>, DecisionError>,
-        kinds: impl FnOnce(&T) -> Vec<&'static str>,
-    ) -> Trace {
-        let (decision, targets) = match result {
-            Ok(Some(candidate)) => ("offer", kinds(candidate)),
-            Ok(None) => ("wait", Vec::new()),
-            Err(_) => ("error", Vec::new()),
-        };
-        self.finish(decision, Details::Routine(targets))
-    }
-
     fn route(
         self,
         result: Option<&mut Decision>,
@@ -167,25 +153,6 @@ impl Trace {
             .unwrap_or(&Feedback::None)
     }
 
-    pub async fn draft<S: Form>(
-        form: S,
-        app: &str,
-        label: &str,
-        request: &str,
-        model: Option<(&OpenAI, &str)>,
-    ) -> (Result<Option<Draft<S>>, DecisionError>, Self) {
-        let mut measurement = Measurement::start(0);
-        let result = Draft::prepare(form, app, label, request, model, &mut measurement.usage).await;
-        let mut trace = measurement.proposal(&result, |_| vec!["text"]);
-        let offer = result.map(|candidate| {
-            candidate.and_then(|mut draft| {
-                draft.feedback = trace.present(model.is_none() || draft.current())?;
-                Some(draft)
-            })
-        });
-        (offer, trace)
-    }
-
     pub async fn decide_routine<'a>(
         matcher: Matcher<'_>,
         routine: &'a Routine,
@@ -205,8 +172,12 @@ impl Trace {
         {
             result = routine.decide(other, &mut measurement.usage).await;
         }
-        let trace = measurement.proposal(&result, Preview::kinds);
-        (result, trace)
+        let (kind, kinds) = match &result {
+            Ok(Some(preview)) => ("offer", preview.kinds()),
+            Ok(None) => ("wait", Vec::new()),
+            Err(_) => ("error", Vec::new()),
+        };
+        (result, measurement.finish(kind, Details::Routine(kinds)))
     }
 
     pub async fn prepare_routine(

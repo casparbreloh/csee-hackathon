@@ -1,5 +1,5 @@
 use crate::OpenAI;
-use rig_core::completion::CompletionRequest;
+use rig_core::completion::{CompletionRequest, CompletionResponse, message::StopReason};
 
 pub enum Output {
     Structured(schemars::Schema),
@@ -35,8 +35,6 @@ pub async fn respond(
         output_tokens: reply.usage.output_tokens,
     })
 }
-
-use rig_core::completion::{CompletionResponse, message::StopReason};
 
 fn completed_openai_text(reply: &CompletionResponse) -> Option<String> {
     (reply.stop() == StopReason::Stop && completed_answer(&reply.raw)).then(|| reply.text())

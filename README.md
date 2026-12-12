@@ -1,27 +1,8 @@
 # Carry
 
-A desktop assistant for CSEE × OpenAI. Ask Carry to fill an empty field, or run the macOS workflow watcher to suggest a recurring task. Review the change before Carry acts.
+A native macOS assistant for CSEE × OpenAI, designed to recognize recurring tasks and offer to complete them.
 
 [Vision and architecture](VISION.md) · [Contributor guide](AGENTS.md) · [Live observation inspector](crates/observation/docs/inspector.md)
-
-## Try the companion
-
-```sh
-cargo run --locked -p carry-desktop -- --companion
-```
-
-Choose **Try an example** for an offline rehearsal. **Esc** dismisses the proposal. **Tab** inserts the text into an in-memory form and reads it back. For your own text, type or paste it, choose a window, then select an empty field. The companion opens without model credentials or background capture.
-
-On macOS, launching without arguments prints usage and exits. Choose the menu-bar watcher with `--shell --live CONFIG` or the Finder demo with `--finder`. On Linux and Windows, launching without arguments opens the companion.
-
-| Goal | Command after `cargo run --locked -p carry-desktop --` |
-| --- | --- |
-| Draft from an instruction | `--ai` |
-| Insert text in an existing, dedicated Agent Browser session | `--browser work` |
-| Draft for that session | `--browser work --ai` |
-| Watch the sample workflow on macOS | `--shell --live crates/desktop/live/purchase.json` |
-
-See [what runs locally, platform requirements and the review flow](crates/desktop/docs/companion/README.md) and [the macOS workflow setup](crates/desktop/docs/live-loop.md). The Rune companion builds for macOS, Linux and Windows. Individual apps must expose readable, editable controls. Verify access on your platform before using real data.
 
 ## Shared model settings
 
@@ -37,9 +18,19 @@ Offline workflows do not read credentials or call a model. See [observation deci
 
 ## Try Carry on macOS
 
-`--numbers` and `--both` run without an OpenAI key. The standalone Finder demo uses the [shared model settings](#shared-model-settings).
+Running `carry-desktop` without arguments or with `--help` prints usage and exits before opening apps or configuring a model. The live shell, `--numbers` and `--both` run locally. The standalone `--finder` demo uses the [shared model settings](#shared-model-settings).
 
 Use a dedicated Mac desktop session for interactive tests. Grant Accessibility to the app launching Carry. The [agent evaluation](crates/agent/README.md) runs without focusing apps or sending input.
+
+### Learn from repeated edits
+
+```sh
+CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
+```
+
+With [learning enabled](crates/desktop/docs/live-loop.md#learned-routines), repeat the same edit on two different rows, forms or files. Move to a third matching item. Carry can show a [Tab marker](crates/desktop/docs/marker.md) without a written workflow. **Tab** rechecks the item and applies the change. **Esc** dismisses it. Carry ignores matching echoes of its own writes for 60 seconds. Pausing clears the examples.
+
+The sample also watches the purchase workflows. Use `--shell --live crates/desktop/live/purchase.json` to watch just those workflows. See the [fictional learning scenarios](e2e/README.md#what-learn-proves) for setup.
 
 ### Numbers
 

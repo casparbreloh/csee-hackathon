@@ -2,16 +2,13 @@ use super::{
     Result, Settled,
     finder::Finder,
     numbers::Numbers,
-    text,
+    text::Accessibility,
     ui::{self, Area, Offer, Pick, Stop},
 };
 use carry_agent::{
     Adapter, Change, OfferExit, Plan, Proposal, Step, Target, Trace, receipt, text::Text,
 };
-use carry_desktop::{
-    marker::{Spot, place},
-    native::Accessibility,
-};
+use carry_desktop::marker::{Spot, place};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSWorkspace;
 use std::{
@@ -50,7 +47,7 @@ impl Adapter for Fill {
 
 impl Kind for Fill {
     fn locate(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
-        text::locate(self.0.form(), change)
+        self.0.form().locate(change)
     }
 }
 
@@ -70,7 +67,7 @@ pub(super) fn adapter(change: &Change) -> Result<Box<dyn Kind>> {
     match &change.target {
         Target::Text { .. } => Ok(Box::new(Fill(Text::new(Accessibility::of(Some(
             &change.app,
-        )))))),
+        ))?)))),
         Target::Cells { .. } if change.app.eq_ignore_ascii_case("Numbers") => {
             Ok(Box::new(Numbers::front()))
         }

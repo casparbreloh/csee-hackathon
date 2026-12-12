@@ -3,6 +3,7 @@ use super::{
         Result, Settled,
         numbers::Numbers,
         offer::{adapter, bundle, locate, staged},
+        text::Accessibility,
         ui::{self, Area, Pick},
     },
     Watch, wake,
@@ -15,7 +16,6 @@ use carry_agent::{
 };
 use carry_desktop::{
     locate::Locator,
-    native::Accessibility,
     preview::{CHANGED, UNREAD, items},
     shell::{Wake, progress},
 };
@@ -90,7 +90,7 @@ impl Desk for Native {
 
     fn fields(&mut self, app: &str) -> Result<Vec<Slot>> {
         read(self.stage, "fields", app, || {
-            Accessibility::of(Some(app)).slots()
+            Accessibility::of(Some(app))?.slots()
         })
     }
 
