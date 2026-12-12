@@ -42,6 +42,7 @@ The same spot twice in a row is one presence until the app, permission or sessio
 | **FileMove** | A regular file is renamed into another folder under the file root, with the same name. | From folder and to folder. |
 
 **Numbers:**
+- Accessibility focus and selection notifications prompt a fresh read without waiting for the 300 ms polling fallback. Capture still needs a snapshot of the edited selection before Numbers moves on. If the app does not deliver a notification in time, a fast edit can still be missed.
 - `row_key` is the row's value in the table's key column: the first column whose body values (below the header rows) are all non-empty and unique.
 - `column` is the header text in row 1, or the column letter if there is no header row.
 - A table with no key column, or one whose shape, header count, document or table changed between the two reads, emits nothing.
