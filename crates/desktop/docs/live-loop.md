@@ -28,6 +28,12 @@ The live config names the [request profiles](../../observation/docs/request-prof
 
 `LiveConfig::load` rejects a routine template whose `workflow_id` differs from its workflow's, and a workflow listed twice.
 
+Add `"learn": true` to also learn from repeated edits, next to the workflows. With learning on, `workflows` may be empty. [`learn.json`](../live/learn.json) runs the two purchase workflows and learning together:
+
+```sh
+CARRY_FILE_ROOT=~/Documents/carry-learn cargo run --locked -p carry-desktop -- --shell --live crates/desktop/live/learn.json
+```
+
 ## Routine templates
 
 A template sits next to its workflow as `<workflow>.routine.json`. It says how to build a `Routine` from trusted app reads:
@@ -52,7 +58,7 @@ The repository ships templates for [Numbers → Finder](../../observation/workfl
 ## Lifecycle
 
 ```text
-observe(trigger) → due(desk, now) → decide(ready, model).await → settle(decided, desk, now) → accept(offered, desk, adapters) | end(exit)
+observe(trigger) → due(desk, now) → decide(ready, model).await → settle(decided, desk, now) → accept(offered, desk, now, adapters) | end(exit)
 ```
 
 - **Facts stay local.** `observe` checks that every text fact in the trigger names the candidate's item, then keeps only ids for a local link. Category, history and destinations come from `Desk` reads (`table`, `fields`, `folder`), never from capture. The routine's facts are history columns.
@@ -70,10 +76,12 @@ observe(trigger) → due(desk, now) → decide(ready, model).await → settle(de
 The coordinator can also offer routines learned from repeated edits, with no workflow or template. See [learn from repetition](../../agent/README.md#learn-from-repetition).
 
 ```text
-record(observed_edit) … land(landing) → due(desk, now) → decide → settle → accept | end
+notice(change) … arrive(presence, desk) → due(desk, now) → decide → settle → accept(offered, desk, now, adapters) | end
 ```
 
-The host maps each captured change to an `ObservedEdit` and calls `record`. When the user lands on a new item of a learned shape, the host calls `land` with the app, the place (table, form labels or folder), the item key, the session and a deadline. From there the lifecycle above applies unchanged.
+With learning on, the shell turns on change capture (`WatchConfig::with_changes`, rooted at `CARRY_FILE_ROOT`). On each wake it drains triggers, then changes into `notice`, then presences into `arrive`. From there the lifecycle above applies unchanged. See [from live capture](../../agent/README.md#from-live-capture) for the mapping, landing per kind and the own-write rule.
+
+The log names the kind and app only: `Learn: recorded cells edit in Numbers · 2 in history`, `Learn: Carry's own cells write in Numbers is not an example`, `Learn: skipped a text edit in …` and `Learn: landed on a new item in Numbers`. **Pause** also forgets the learned history. **Resume** discards changes and presences queued before it.
 
 ## Shell
 
@@ -104,4 +112,6 @@ The front-app check compares the frontmost app's name and bundle id directly, wi
 - Offline: [`crates/agent/tests/live_loop.rs`](../../agent/tests/live_loop.rs) replays signal streams through `LiveSource` into the coordinator with fictional desks. It covers two workflows that each offer once, a decision prepared away from the anchor app (one fresh read on return, no reads while waiting, the model asked once), a row changed while prepared, a new item or a pause dropping the prepared decision, a form routine that waits for its app before it reads, Tab verified, Esc with no writes, the prefix, an expired pair and a duplicate pair, a switch during a delayed decision and while an offer shows, the cross-app deadline, a stale or unreadable Tab, a text routine, the local trace link, and trigger facts kept out of the model and Langfuse.
 - Offline: [`crates/desktop/tests/locate.rs`](../tests/locate.rs) shows that a locate after a fresh read reuses its grid and sizes and the prepared position, with one bounds read and no other read. A window moved before or after the fresh read, a window that cannot be read, a missing position, another table or document, and a second use all survey again.
 - Offline: [`crates/desktop/tests/shell.rs`](../tests/shell.rs) shows that `Wakes` acts on a trigger or an activation at once, checks otherwise only on the safety tick, and holds wakes while paused or offering. [`live_source_scenarios.rs`](../../observation/tests/live_source_scenarios.rs) shows that `on_trigger` fires once per delivered trigger, after it can be received.
+- Offline: [`crates/agent/tests/learned_loop.rs`](../../agent/tests/learned_loop.rs) replays `ChangeEvent` and `Presence` NDJSON through `LiveSource::replay_changes` into the coordinator with a fake desk. It covers a table, a form and a file, each offered once on the third item with Tab verified, then the quiet cases: disagreeing examples, one example, an item already filled, Carry's own write not counting, a new session, a form window switch before and after the offer, Esc, unmappable edits and workflows sharing the coordinator. `live_loop.rs` also replays the recorded [L6 handoff](../../../e2e/numbers-finder-live-loop.md).
+- Live: [`e2e/learn.sh`](../../../e2e/learn.sh) runs the learned path in a VM with real keystrokes. See [what `learn` proves](../../../e2e/README.md#what-learn-proves).
 - Live: [`e2e/live-loop.sh`](../../../e2e/live-loop.sh) runs in a VM: Finder → Numbers with Tab and read-back, Numbers → Finder with the cross-app return and Esc, a quiet prefix, and pause and resume.
