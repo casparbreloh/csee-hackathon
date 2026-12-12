@@ -424,6 +424,50 @@ fn numbers_then_finder(item: &str) -> Stream {
 }
 
 #[tokio::test]
+async fn invoice_handoff_rechecks_received_quantity_before_either_write() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e/fixtures/invoice");
+    let (_, mut coordinator) = LiveConfig::load(&fixture.join("live.json"))
+        .unwrap()
+        .into_parts();
+    let csv = std::fs::read_to_string(fixture.join("Carry Invoice Orders.csv")).unwrap();
+    let rows = csv
+        .lines()
+        .map(|line| line.split(',').map(str::to_owned).collect())
+        .collect();
+    let mut office = office();
+    {
+        let mut desk = office.0.borrow_mut();
+        desk.tables.insert("Invoice orders".into(), rows);
+        desk.folders
+            .insert("Intake".into(), vec!["PO-041.txt".into()]);
+        desk.folders.insert("Receiving review".into(), Vec::new());
+    }
+    let update_received = |office: &Shared, value: &str| {
+        let mut desk = office.0.borrow_mut();
+        let rows = desk.tables.get_mut("Invoice orders").unwrap();
+        rows[3][2] = value.into();
+        rows[3][3] = "Yes".into();
+    };
+    update_received(&office, "8");
+    office.front("Numbers");
+    let triggers = Stream::new()
+        .select(1_000, "Numbers", "PO-041")
+        .select(1_200, "Finder", "PO-041.txt")
+        .triggers(&[NUMBERS_FINDER]);
+    assert!(coordinator.observe(triggers[0].clone()));
+    let offer = offered(&mut coordinator, &mut office, 1_300).await.unwrap();
+    assert_eq!(offer.changes().len(), 2);
+
+    update_received(&office, "9");
+    let (result, _) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(result.err(), Some(Declined::Changed));
+    assert!(office.log().is_empty());
+    assert_eq!(office.files("Intake"), ["PO-041.txt"]);
+    assert!(office.files("Receiving review").is_empty());
+}
+
+#[tokio::test]
 async fn two_workflows_each_offer_once_and_tab_applies_and_verifies() {
     let mut office = office();
     let mut coordinator = Coordinator::new(templates());

@@ -104,6 +104,20 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | `cells-stale`, `text-stale` | The routine file changes after the marker appears. Tab reports `Something changed. Nothing was done.` The app is unchanged and no step ran |
 | `cells-edited` | O-311's Status changes in Numbers after the marker appears, while the routine stays the same. The adapter's precheck reports `ContextChanged`, and the user's value remains |
 
+## Run INV-01 on a Mac or VM
+
+```sh
+e2e/invoice-exception.sh tab
+e2e/invoice-exception.sh esc
+e2e/invoice-exception.sh stale
+e2e/invoice-exception.sh tab --auto-key
+```
+
+- Run from a terminal in a logged-in macOS desktop session, on your Mac or in a VM. **The script closes all open Numbers documents without saving.** Grant the terminal Accessibility and allow the Numbers, Finder and System Events automation prompts. Use an up-to-date `carry-desktop` build.
+- Follow the terminal prompts to copy from local `.eml` files in Mail and paste into Numbers. The script drives the Finder handoff and checks the offer and the independent sheet/file state. In `tab` and `esc`, keep Numbers in front and press the indicated key. `stale` changes the quantity and sends Tab itself; `--auto-key` also sends the final key for `tab` and `esc`, not the earlier Mail/Numbers gestures.
+- No messages are sent, no screen is recorded, and no model key is needed. The script writes the results, log and disposable fixtures under `target/e2e/INV-01-*/`. Existing Langfuse settings can export the interaction, but the script does not check hosted ingestion.
+- This check covers the first offer in [INV-01](scenarios/invoice-exception.md). The corrected receipt, wrong-paste provenance and fully unattended input are not scripted.
+
 ## Add a scenario
 
 1. Create `e2e/<name>.sh`, source `lib.sh`, and call `e2e_start "<name>-<mode>"`.

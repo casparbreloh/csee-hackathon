@@ -4,7 +4,7 @@ These drafts describe full operator sessions and the Carry behavior we want to m
 
 | ID | Scenario | Closest executable coverage (only a slice) |
 | --- | --- | --- |
-| INV-01 | [Invoice exception and corrected receipt](invoice-exception.md) | [Live Numbers/Finder handoff and readback](../README.md#what-live-loop-proves) |
+| INV-01 | [Invoice exception and corrected receipt](invoice-exception.md) | [First invoice handoff: Tab, Esc and stale](../README.md#run-inv-01-on-a-mac-or-vm) |
 | INV-02 | [Inventory recount and supervisor handoff](inventory-recount.md) | [Numbers multi-cell update](../README.md#run) |
 | EVT-01 | [Event closeout and internal handoff](event-closeout.md) | [Finder move and Numbers update, tested separately](../README.md#run) |
 

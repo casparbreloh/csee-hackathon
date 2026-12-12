@@ -228,7 +228,7 @@ e2e_cleanup() {
 }
 
 finish() {
-    [ "$FAIL_COUNT" = 0 ] || shot failure
+    [ "$FAIL_COUNT" = 0 ] || [ "${E2E_FAILURE_SHOT:-1}" = 0 ] || shot failure
     e2e_cleanup
     local total=$((PASS_COUNT + FAIL_COUNT))
     echo "== $SCENARIO: $PASS_COUNT passed, $FAIL_COUNT failed  ($RUN_DIR)" | tee -a "$RESULTS"
