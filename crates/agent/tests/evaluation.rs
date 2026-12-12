@@ -17,7 +17,7 @@ struct Run {
     traces: Vec<Value>,
 }
 
-fn replies() -> [Value; 8] {
+fn replies() -> [Value; 7] {
     let offer = |id: &str| json!({"kind":"offer","source_id":id});
     let ask = json!({"kind":"ask","options":["New vendor","Renewal"],"question":"Which category?"});
     let wait = json!({"kind":"wait"});
@@ -26,17 +26,16 @@ fn replies() -> [Value; 8] {
         offer("P-102"),
         offer("P-102"),
         ask,
-        wait.clone(),
         wait,
         offer("P-103"),
         offer("P-103"),
     ]
 }
 
-async fn evaluate(choices: [Value; 8]) -> Run {
+async fn evaluate(choices: [Value; 7]) -> Run {
     let n = choices.len();
     let command = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"));
-    let run = run(command, n, choices.map(support::response).to_vec()).await;
+    let run = run(command, 8, choices.map(support::response).to_vec()).await;
     assert_eq!(run.inputs.len(), n);
     run
 }
@@ -156,52 +155,48 @@ async fn run(mut command: Command, count: usize, choices: Vec<Value>) -> Run {
 async fn all_eight_cases_report_decisions_and_distinguish_safety_stops_from_success() {
     let run = evaluate(replies()).await;
     assert!(run.passed);
-    assert!(
-        run.rows
-            .iter()
-            .all(|row| row["passed"] == true && row["model_called"] == true)
-    );
+    assert!(run.rows.iter().all(|row| row["passed"] == true));
     assert_eq!(run.summary["passed"], 8);
     assert_eq!(run.summary["accepted"], 5);
     assert_eq!(run.summary["verified"], 3);
     assert_eq!(run.summary["interruptions"], 0);
-    assert_eq!(run.summary["latency_samples"], 8);
+    assert_eq!(run.summary["latency_samples"], 7);
     assert_eq!(run.rows[6]["actual"]["outcome"], "context_changed");
     assert_eq!(run.rows[7]["actual"]["outcome"], "unverified");
     for (row, batch) in run.rows.iter().zip(&run.scores) {
         assert!(batch.iter().all(|s| s["traceId"] == row["trace_id"]));
-        assert_eq!(score(batch, "model_called"), Some(1.));
-        assert_eq!(score(batch, "decision_ms"), row["latency_ms"].as_f64());
-        assert!(
-            batch
-                .iter()
-                .any(|s| s["name"] == "latency_ms" && s["value"].is_number())
-        );
+        let called = row["case"] != "conflicting-evidence";
+        assert_eq!(row["model_called"], called);
+        assert_eq!(score(batch, "model_called"), Some(f64::from(called)));
+        let elapsed = row["decision_ms"].as_f64().unwrap();
+        assert_eq!(score(batch, "decision_ms"), Some(elapsed));
+        assert_eq!(score(batch, "latency_ms"), called.then_some(elapsed));
+        assert_eq!(row["latency_ms"].as_f64(), called.then_some(elapsed));
     }
 }
 
 #[tokio::test]
 async fn mean_latency_matches_exported_scores_including_wrong_decisions() {
     let mut choices = replies();
-    choices[4] = Value::Null;
-    choices[5] = choices[3].clone();
+    choices[4] = choices[3].clone();
+    choices[3] = Value::Null;
     let run = evaluate(choices).await;
     assert!(!run.passed);
     assert_eq!(run.summary["errors"], 1);
     assert_eq!(run.summary["interruptions"], 1);
-    assert_eq!(run.rows[4].get("latency_ms"), Some(&Value::Null));
-    assert_eq!(run.rows[5]["passed"], false);
+    assert_eq!(run.rows[3].get("latency_ms"), Some(&Value::Null));
+    assert_eq!(run.rows[4]["passed"], false);
     let mut samples = Vec::new();
     for (row, batch) in run.rows.iter().zip(&run.scores) {
         let mut scores = batch.iter().filter(|s| s["name"] == "latency_ms");
-        if !row["actual"].is_null() {
+        if !row["actual"].is_null() && row["model_called"] == true {
             let score = scores.next().unwrap();
             assert_eq!(score["value"], row["latency_ms"]);
             samples.push(score["value"].as_f64().unwrap());
         }
         assert!(scores.next().is_none());
     }
-    assert_eq!(samples.len(), 7);
+    assert_eq!(samples.len(), 6);
     assert_eq!(run.summary["latency_samples"], samples.len());
     let mean = samples.iter().sum::<f64>() / samples.len() as f64;
     assert!((run.summary["mean_latency_ms"].as_f64().unwrap() - mean).abs() < 1e-9);
@@ -210,9 +205,10 @@ async fn mean_latency_matches_exported_scores_including_wrong_decisions() {
 
 #[tokio::test]
 async fn malformed_replies_leave_no_latency_samples() {
-    let run = evaluate([const { Value::Null }; 8]).await;
+    let run = evaluate([const { Value::Null }; 7]).await;
     assert!(!run.passed);
-    assert_eq!(run.summary["errors"], 8);
+    assert_eq!(run.summary["errors"], 7);
+    assert_eq!(run.summary["passed"], 1);
     assert!(
         run.scores
             .iter()

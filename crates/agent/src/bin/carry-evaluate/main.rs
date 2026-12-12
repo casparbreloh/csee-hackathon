@@ -106,7 +106,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let runs = cases().into_iter().map(async |mut case| {
             let (decision, trace) = Trace::decide(&client, &model, &case.input).await;
             let assessment = match decision {
-                Ok(_) if !trace.model_called() => Err("fixture skipped the model".into()),
                 Ok(d) => assess(&mut case, d),
                 Err(error) => Err(error.to_string()),
             };

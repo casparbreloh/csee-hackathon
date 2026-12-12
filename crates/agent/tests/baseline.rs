@@ -220,6 +220,58 @@ async fn assert_local_wait(input: &Context) {
 }
 
 #[tokio::test]
+async fn opposing_outcomes_for_the_same_actions_cannot_authorize_either_queue() {
+    let mut input = context();
+    input.demonstrations[0].events[0].activity = "Café".into();
+    input.demonstrations[1].events[0].activity = "Cafe\u{301}".into();
+    input.demonstrations[1].events[1].time_ms += 500;
+    assert_local_wait(&input).await;
+
+    let mut renewal = context().demonstrations.remove(1);
+    renewal.result.id = "P-101".into();
+    for event in &mut renewal.events {
+        event.item = renewal.result.id.clone();
+    }
+    input.demonstrations.push(renewal);
+    input.recent[0].activity = "Finished reading a renewal".into();
+    for id in ["P-103", "P-102"] {
+        assert!(matches!(
+            decision(&input, json!({"kind":"offer","source_id":id})).await,
+            Decision::Wait
+        ));
+    }
+    let cite = json!({"kind":"offer","source_id":"P-101"});
+    assert!(matches!(
+        decision(&input, cite.clone()).await,
+        Decision::Offer(_)
+    ));
+    input.recent[0].activity = "Café".into();
+    assert_local_wait(&input).await;
+    input.recent[0].item = "P-105".into();
+    assert!(matches!(decision(&input, cite).await, Decision::Offer(_)));
+}
+
+#[tokio::test]
+async fn a_literal_history_binds_the_citation_but_does_not_force_an_offer() {
+    let mut input = context();
+    input.recent[0].activity = input.demonstrations[0].events[0].activity.clone();
+    let cite = json!({"kind":"offer","source_id":"P-102"});
+    assert!(matches!(
+        decision(&input, cite.clone()).await,
+        Decision::Wait
+    ));
+    assert!(matches!(
+        decision(&input, json!({"kind":"wait"})).await,
+        Decision::Wait
+    ));
+    input.demonstrations[1].events[0].activity = input.recent[0].activity.clone();
+    input.destinations.pop();
+    assert_local_wait(&input).await;
+    input.demonstrations[1].result.queue = input.destinations[0].clone();
+    assert!(matches!(decision(&input, cite).await, Decision::Offer(_)));
+}
+
+#[tokio::test]
 async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
     let mutations: &[fn(&mut Context)] = &[
         |c| c.selected = None,
