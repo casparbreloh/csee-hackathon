@@ -568,6 +568,9 @@ async fn a_selection_change_during_the_final_read_stops_a_learned_write_and_keep
         .row(3_000, "R-3")
         .play(&mut coordinator, &mut office);
     let offer = offered(&mut coordinator, &mut office, 3_100).await.unwrap();
+    let (_, delayed) = Tape::new().row(2_900, "R-4").replay();
+    coordinator.check_presence(&delayed[0]);
+    assert!(coordinator.retirement(&offer, |_| 3_120).is_none());
     let desk = office.clone();
     let last_read = desk.reads() + 3;
     let made = adapters(&desk);
@@ -592,6 +595,12 @@ async fn a_selection_change_during_the_final_read_stops_a_learned_write_and_keep
     assert!(coordinator.arrive(&queued[0], &mut office));
     let next = offered(&mut coordinator, &mut office, 3_600).await.unwrap();
     assert!(matches!(&next.changes()[0].target, Target::Cells { row, .. } if row == "R-4"));
+    let (_, tied) = Tape::new().row(3_501, "R-3").replay();
+    coordinator.check_presence(&tied[0]);
+    assert!(matches!(
+        coordinator.retirement(&next, |_| 3_610),
+        Some(OfferExit::Superseded)
+    ));
 }
 
 #[tokio::test]
@@ -947,6 +956,9 @@ async fn workflow_triggers_and_learned_routines_share_one_coordinator() {
     let triggers = handoff("P-301");
     assert_eq!(triggers.len(), 1);
     assert!(coordinator.observe(triggers[0].clone()));
+    Tape::new()
+        .row(10_200, "R-4")
+        .play(&mut coordinator, &mut office);
     let workflow = offered(&mut coordinator, &mut office, 10_400)
         .await
         .unwrap();
@@ -967,6 +979,51 @@ async fn workflow_triggers_and_learned_routines_share_one_coordinator() {
     );
     assert_eq!(office.files("Vendor review"), ["P-301.txt"]);
     assert_eq!(coordinator.history().len(), 2);
+}
+
+#[tokio::test]
+async fn a_delayed_selection_during_a_correction_preserves_the_change_and_its_companion() {
+    use carry_agent::request::{Focus, Request};
+
+    let mut office = office();
+    office.front(NUMBERS);
+    let template = RoutineTemplate::from_json(NUMBERS_FINDER_ROUTINE.as_bytes()).unwrap();
+    let mut coordinator = Coordinator::new(vec![template]);
+    two_triaged().play(&mut coordinator, &mut office);
+    assert!(coordinator.observe(handoff("P-301").remove(0)));
+    let original = offered(&mut coordinator, &mut office, 10_400)
+        .await
+        .unwrap();
+    assert!(coordinator.request(Request {
+        transcript: "No, purchasing.".into(),
+        focus: Focus::Suggestion {
+            changes: original.changes().to_vec()
+        },
+        session_id: "speech".into(),
+        at_ms: 10_500,
+    }));
+    let ready = coordinator.due(&mut office, 10_510).unwrap();
+    let decided = Coordinator::decide(ready, None).await;
+    Tape::new()
+        .row(10_450, "R-3")
+        .play(&mut coordinator, &mut office);
+    let staged = coordinator
+        .settle(decided, &mut office, |_| 10_520)
+        .unwrap();
+    coordinator.end(original, OfferExit::Dismissed);
+    let corrected = coordinator
+        .present(staged, &mut office, |_| 10_530)
+        .unwrap();
+    assert!(corrected.explicit());
+    assert!(office.log().is_empty());
+    let (done, _) = tab(&mut coordinator, corrected, &mut office, 10_550);
+    assert!(verified(&done.unwrap().applied));
+    assert_eq!(
+        office.cell("Purchase requests", "P-301", "Queue"),
+        "Purchasing"
+    );
+    assert_eq!(office.files("Purchasing"), ["P-301.txt"]);
+    assert_eq!(office.cell(REPAIRS, "R-3", "Status"), "");
 }
 
 #[test]
