@@ -61,7 +61,7 @@ open_filing_folder() {
 
 select_invoice_file() {
     osascript -e 'on run {dir, itemName}' -e 'tell application "Finder"' \
-        -e 'activate' -e 'select file itemName of folder (POSIX file dir as alias)' \
+        -e 'select file itemName of folder (POSIX file dir as alias)' \
         -e 'end tell' -e 'end run' "$CARRY_FILE_ROOT/$1" "$2.txt" > /dev/null
 }
 
@@ -84,26 +84,32 @@ handoff_scope() {
 
 prepare_handoff() {
     local source=$1 return_start
-    if [ "$source" = Intake ]; then
-        open_filing_folder Intake && select_invoice_file Intake "$DISTRACTOR"
-        check 'staged Finder with the other invoice selected first' $? || finish
-    else
-        open_filing_folder "$source" \
-            && osascript -e 'tell application "Finder" to set selection to {}' > /dev/null
-        check "staged $source without a selection" $? || finish
-    fi
+    numbers 'activate' > /dev/null && select_cell A1
+    check 'opened Numbers on a different cell' $? || finish
     nap 0.6
-    numbers 'activate' > /dev/null && select_cell A1 && select_cell A4
+    select_cell A4
     check 'selected PO-041 by its order cell' $? || finish
     nap 0.6
-    osascript -e 'tell application "Finder" to activate' > /dev/null
-    check 'returned to the staged Finder window' $? || finish
+
+    open_filing_folder "$source"
+    check "brought $source to the front in Finder" $? || finish
+    # An unreadable sample on activation clears the Finder baseline. Set it after the window settles.
+    nap 0.6
+    osascript -e 'tell application "Finder" to set selection to {}' > /dev/null
+    check 'cleared Finder selection after activation' $? || finish
+    if [ "$source" = Intake ]; then
+        select_invoice_file "$source" "$DISTRACTOR"
+        check 'selected the other invoice as the Finder baseline' $? || finish
+    fi
     nap 0.6
     select_invoice_file "$source" "$ITEM"
     check 'selected the matching invoice file in Finder' $? || finish
-    wait_for '^Trigger: numbers-to-finder$' 10 && wait_for '^Progress: Offer waits for Numbers$' 10 \
-        && [ "$(frontmost_bundle)" = com.apple.finder ] && ! grep -q '^Offer shown' "$LOG"
-    check 'matching handoff prepared without an offer in Finder' $? || finish
+    wait_for '^Trigger: numbers-to-finder$' 10
+    check 'Observation detected the Numbers-to-Finder match' $? || finish
+    wait_for '^Progress: Offer waits for Numbers$' 10
+    check 'Carry prepared the offer and is waiting for Numbers' $? || finish
+    [ "$(frontmost_bundle)" = com.apple.finder ] && ! grep -q '^Offer shown' "$LOG"
+    check 'Carry did not show an offer in Finder' $? || finish
     return_start=$(now)
     numbers 'activate' > /dev/null && wait_for '^Offer shown: 2 changes$' 15
     check 'Carry offered two changes on return to Numbers' $? || finish
