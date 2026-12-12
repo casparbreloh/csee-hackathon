@@ -33,6 +33,21 @@ const NO_SPEECH: [isize; 2] = [1110, 203];
 const RECOGNIZE: Duration = Duration::from_secs(10);
 const ASK: Duration = Duration::from_secs(60);
 
+#[derive(Debug)]
+pub(in crate::macos) struct Offline(pub(in crate::macos) String);
+
+impl std::fmt::Display for Offline {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "On-device speech is not available for {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Offline {}
+
 pub(in crate::macos) enum Grant {
     Granted,
     Missing,
@@ -226,7 +241,7 @@ impl Apple {
             unsafe { SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), &locale) }
                 .ok_or_else(|| format!("No speech recognizer for {}", self.locale))?;
         if !unsafe { recognizer.supportsOnDeviceRecognition() } {
-            return Err(format!("On-device speech is not available for {}", self.locale).into());
+            return Err(Box::new(Offline(self.locale.clone())));
         }
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
         let request = unsafe {
