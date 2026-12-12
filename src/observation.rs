@@ -33,6 +33,9 @@ impl Observation {
 }
 
 impl<T: Surface + ?Sized> Surface for &mut T {
+    fn focused(&self) -> Option<&str> {
+        (**self).focused()
+    }
     fn can_present(&self, changes: &[Change]) -> bool {
         (**self).can_present(changes)
     }

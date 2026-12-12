@@ -182,15 +182,6 @@ impl Native {
         self.foreground
     }
 
-    pub fn focused(&self) -> Option<&str> {
-        let mut active = self
-            .bound
-            .iter()
-            .filter(|(_, field)| matches!(field.edit, Edit::Empty { focused: true }));
-        let (name, _) = active.next()?;
-        active.next().is_none().then_some(name)
-    }
-
     pub fn bounds(&self, label: &str) -> Option<(f32, f32, f32, f32)> {
         let rect = self.bound.get(label)?.bounds?.validate().ok()?;
         (rect.width > 0. && rect.height > 0.).then_some((
@@ -279,6 +270,15 @@ fn live(
 }
 
 impl Surface for Native {
+    fn focused(&self) -> Option<&str> {
+        let mut active = self
+            .bound
+            .iter()
+            .filter(|(_, field)| matches!(field.edit, Edit::Empty { focused: true }));
+        let (name, _) = active.next()?;
+        active.next().is_none().then_some(name)
+    }
+
     fn can_present(&self, changes: &[crate::Change]) -> bool {
         matches!(changes, [one] if self.focused() == Some(one.field.as_str()))
     }

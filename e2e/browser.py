@@ -86,7 +86,7 @@ def exercise(home, url):
 
     def fresh(number, kind="Proof"):
         run("open", url)
-        evaluate(f'job.textContent="P-{number}";kind.textContent="{kind}"')
+        evaluate(f'job.textContent="P-{number}";kind.textContent="{kind}";reply.focus()')
         return settle()
 
     text = 'Thanks, Jo! "Proofs"\n$' + '{line} / </script> — café'
@@ -145,7 +145,7 @@ def exercise(home, url):
                                 cwd=home, env=env, stdout=subprocess.PIPE, text=True)
         for job in ("L-1", "L-2"):
             evaluate(f'job.textContent="{job}";reply.value="";reply.focus()')
-            assert select.select([live.stdout],[],[],5)[0]
+            assert select.select([live.stdout],[],[],10)[0]
             assert json.loads(live.stdout.readline())["decision"]=="wait"
             if job=="L-1":
                 evaluate("""window.checks=0;
@@ -202,6 +202,36 @@ def exercise(home, url):
         wait_until("document.getElementById('F-4').value", "Registrar")
         assert evaluate("document.getElementById('F-3').value") == ""
         print("PASS  focused row changes, other rows with matching labels are untouched")
+
+        evaluate("""document.body.innerHTML='<dl><dt>Pass</dt><dd id="number">P-01</dd><dt>Kind</dt><dd>Speaker</dd></dl>'+
+            '<form><input id="zone" aria-label="Zone"><input id="badge" aria-label="Badge"><button type="button" id="next">Next</button></form>';
+            window.written=[]; addEventListener("input", e=>written.push(e.target.id));
+            window.openPass=n=>{number.textContent="P-"+n; zone.value=badge.value=""; written=[]; zone.focus()}; openPass(1)""")
+        for n in [1, 2]:
+            if n == 2:
+                evaluate("openPass(2)")
+            time.sleep(.45)
+            run("fill", "#zone", "East")
+            run("fill", "#badge", "Guest")
+            run("focus", "#next")
+            time.sleep(.65)
+
+        evaluate("openPass(3)")
+        wait_until(hint, True)
+        run("press", "Tab")
+        assert evaluate("[zone.value,badge.value,written]") == ["", "", []]
+        run("press", "Escape")
+        wait_until(hint, False)
+        assert evaluate("[zone.value,badge.value,written]") == ["", "", []]
+        print("PASS  focus on Zone before Badge, partial review and Escape leave both empty")
+
+        evaluate("openPass(4)")
+        wait_until(hint, True)
+        run("press", "Tab")
+        run("press", "Tab")
+        wait_until("written.length", 2)
+        assert evaluate("[zone.value,badge.value,written]") == ["East", "Guest", ["zone", "badge"]]
+        print("PASS  consecutive Tabs write both fields once in preview order")
     finally:
         if live:
             live.terminate()

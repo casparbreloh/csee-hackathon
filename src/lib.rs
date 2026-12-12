@@ -60,6 +60,9 @@ impl<'a> Approved<'a> {
 }
 
 pub trait Surface {
+    fn focused(&self) -> Option<&str> {
+        None
+    }
     fn can_present(&self, _changes: &[Change]) -> bool {
         true
     }
@@ -226,7 +229,7 @@ impl Agent {
             return quiet();
         }
         let mut measurement = None;
-        let (changes, runs) = match cue {
+        let (mut changes, runs) = match cue {
             Cue::Fill(changes) => (changes, 0),
             Cue::Focus | Cue::Workflow => {
                 let mut key = DefaultHasher::new();
@@ -297,6 +300,11 @@ impl Agent {
         };
         if !before.permits(&changes) || !surface.can_present(&changes) {
             return quiet();
+        }
+        if let Some(first) = surface.focused()
+            && let Some(index) = changes.iter().position(|change| change.field == first)
+        {
+            changes.rotate_left(index);
         }
         let mut trace = report(Choice::Offer, changes.len());
         if let Some((elapsed, input, output)) = measurement {
@@ -433,10 +441,10 @@ impl<S: Surface> Shown<S> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Key {
-    Tab,
+    Tab(usize),
     Escape,
     Moved,
     Expired,
@@ -446,27 +454,27 @@ pub enum Key {
 impl<S: Surface> Review<S> {
     pub fn present(
         mut self,
-        mut hint: impl FnMut(&mut S, &Observation, &[Change], usize, Duration) -> Key,
+        hint: impl FnOnce(&mut S, &Observation, &[Change], Duration) -> Key,
     ) -> Trace {
-        for index in 0..self.changes.len() {
-            let time = self.deadline.saturating_duration_since(Instant::now());
-            if time.is_zero() || self.active.strong_count() == 0 {
-                return self.show().withdraw();
-            }
-            let key = hint(&mut self.surface, &self.before, &self.changes, index, time);
-            if matches!(key, Key::Hidden) {
-                self.trace.finish(Outcome::Superseded);
-                return self.trace;
-            }
-            self.trace.displayed();
-            match key {
-                Key::Tab => continue,
-                Key::Escape => self.trace.finish(Outcome::Dismissed),
-                Key::Expired => self.trace.finish(Outcome::Expired),
-                _ => self.trace.finish(Outcome::Superseded),
-            }
+        let time = self.deadline.saturating_duration_since(Instant::now());
+        if time.is_zero() || self.active.strong_count() == 0 {
+            return self.show().withdraw();
+        }
+        let key = hint(&mut self.surface, &self.before, &self.changes, time);
+        if matches!(key, Key::Hidden) {
+            self.trace.finish(Outcome::Superseded);
             return self.trace;
         }
-        Shown(self).accept().into_trace()
+        let shown = self.show();
+        match key {
+            Key::Tab(count) if count == shown.0.changes.len() => shown.accept().into_trace(),
+            Key::Escape => shown.dismiss(),
+            Key::Expired => {
+                let mut trace = shown.0.trace;
+                trace.finish(Outcome::Expired);
+                trace
+            }
+            _ => shown.withdraw(),
+        }
     }
 }

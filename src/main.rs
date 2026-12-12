@@ -59,13 +59,11 @@ async fn watch<S: Surface>(
     surface: &mut S,
     opts: Options,
     mut idle: impl FnMut(&mut S),
-    mut hint: impl FnMut(&mut S, &Observation, &[Change], usize, Duration) -> Key,
+    mut hint: impl FnMut(&mut S, &Observation, &[Change], Duration) -> Key,
 ) {
     loop {
         let trace = match agent.observe(surface).await {
-            Ok(Some(Decision::Offer(review))) => {
-                review.present(|s, o, c, a, t| hint(*s, o, c, a, t))
-            }
+            Ok(Some(Decision::Offer(review))) => review.present(|s, o, c, t| hint(*s, o, c, t)),
             Ok(Some(Decision::Quiet(t) | Decision::Failed(t))) => t,
             Ok(None) => {
                 match agent.next_read() {
@@ -135,7 +133,7 @@ fn run() -> Result<(), &'static str> {
                 &mut browser,
                 opts,
                 Browser::wait_for_change,
-                |s, o, c, a, t| s.hint(o, c, a, t),
+                |s, o, c, t| s.hint(o, c, t),
             ));
         }
         (None, Some(app)) if !opts.facts.is_empty() => {
@@ -155,7 +153,7 @@ fn run() -> Result<(), &'static str> {
                     &mut desktop,
                     opts,
                     |_| std::thread::sleep(Duration::from_millis(120)),
-                    |s, o, c, _, t| {
+                    |s, o, c, t| {
                         if let [single] = c {
                             keys::hint(&ui, s, o, single, t)
                         } else {

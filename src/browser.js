@@ -137,7 +137,8 @@
   if(!request.before) {
     const committed=state.committed
     if(!request.capture) state.committed=null
-    return {origin,observation,demonstrated,committed}
+    const focused=[...slots].find(([,field])=>field===document.activeElement)?.[0]
+    return {origin,observation,demonstrated,committed,focused}
   }
   const expected=request.before
   const equal=(a,b)=>Object.keys(a).length===Object.keys(b).length &&

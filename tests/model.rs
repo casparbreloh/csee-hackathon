@@ -176,9 +176,9 @@ async fn the_model_selects_a_workflow_but_only_the_current_record_supplies_the_r
         panic!()
     };
     assert_eq!(review.changes()[1].value, "Hidden C");
-    let trace = review.present(|_, _, _, _, _| {
+    let trace = review.present(|_, _, _, _| {
         assert_eq!(page.0.lock().unwrap().fields["Reference"], "");
-        carry::Key::Tab
+        carry::Key::Tab(2)
     });
     assert_eq!(trace.json()["outcome"], "verified");
     assert_eq!(trace.json()["write"]["calls"], 2);

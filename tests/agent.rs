@@ -416,17 +416,15 @@ async fn a_pause_between_fields_is_one_demonstration_and_a_changed_field_invalid
         panic!()
     };
     assert_eq!(review.changes(), &[lane(), reply.clone()]);
-    let trace = review.present(|_, before, changes, index, _| {
+    let trace = review.present(|_, before, changes, _| {
         assert_eq!(before.fields["Lane"], "");
         assert_eq!(changes, &[lane(), reply.clone()]);
-        if index == 1 {
-            alias
-                .0
-                .borrow_mut()
-                .fields
-                .insert("Lane".into(), "Somewhere else".into());
-        }
-        carry::Key::Tab
+        alias
+            .0
+            .borrow_mut()
+            .fields
+            .insert("Lane".into(), "Somewhere else".into());
+        carry::Key::Tab(2)
     });
     assert_eq!(trace.json()["outcome"], "context_changed");
     assert_eq!(trace.json()["write"]["calls"], 0);
@@ -448,15 +446,12 @@ async fn the_last_tab_applies_both_changes_and_shares_one_trace() {
     else {
         panic!()
     };
-    let mut positions = Vec::new();
-    let trace = review.present(|_, before, changes, index, _| {
+    let trace = review.present(|_, before, changes, _| {
         assert_eq!(before.fields["Lane"], "");
         assert_eq!(desk.0.borrow().fields["Lane"], "");
         assert_eq!(changes, &[lane(), second.clone()]);
-        positions.push(index);
-        Key::Tab
+        Key::Tab(2)
     });
-    assert_eq!(positions, [0, 1]);
     let data = trace.json();
     assert_eq!(data["outcome"], "verified");
     assert_eq!(data["write"]["calls"], 2);
@@ -518,7 +513,7 @@ async fn first_focus_settles_fast_and_reports_the_whole_delay() {
 }
 
 #[tokio::test]
-async fn escape_on_the_second_field_cancels_the_whole_preview() {
+async fn dismissal_cancels_the_whole_preview() {
     let desk = Desk::new();
     let mut agent = Agent::default();
     let edits = vec![
@@ -531,9 +526,7 @@ async fn escape_on_the_second_field_cancels_the_whole_preview() {
     let Decision::Offer(review) = agent.consider(desk.clone(), Cue::Fill(edits)).await else {
         panic!()
     };
-    let mut keys = [carry::Key::Tab, carry::Key::Escape].into_iter();
-    let trace = review.present(|_, _, _, _, _| keys.next().unwrap());
-    assert_eq!(keys.len(), 0);
+    let trace = review.present(|_, _, _, _| carry::Key::Escape);
     assert!(desk.0.borrow().fields.values().all(String::is_empty));
     assert_eq!(trace.json()["write"]["calls"], 0);
     assert_eq!(trace.json()["outcome"], "dismissed");
@@ -569,4 +562,26 @@ async fn time_spent_rechecking_the_app_cannot_extend_the_approval_window() {
     assert!(receipt.blocked());
     assert_eq!(receipt.trace().json()["write"]["calls"], 0);
     assert_eq!(desk.0.borrow().fields["Lane"], "");
+}
+
+#[tokio::test]
+async fn fewer_or_extra_confirmations_never_authorize_the_group() {
+    let desk = Desk::new();
+    let mut agent = Agent::default();
+    for count in [0, 1, 3] {
+        let changes = vec![
+            lane(),
+            Change {
+                field: "Reply".into(),
+                value: "Done".into(),
+            },
+        ];
+        let Decision::Offer(review) = agent.consider(desk.clone(), Cue::Fill(changes)).await else {
+            panic!()
+        };
+        let trace = review.present(|_, _, _, _| carry::Key::Tab(count));
+        assert_eq!(trace.json()["write"]["calls"], 0);
+        assert!(trace.json()["scores"]["accepted"].is_null());
+        assert!(desk.0.borrow().fields.values().all(String::is_empty));
+    }
 }

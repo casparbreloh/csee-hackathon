@@ -13,7 +13,8 @@ const SCRIPT: &str = include_str!("browser.js");
 pub struct Browser {
     session: String,
     origin: Option<String>,
-    focus: Option<(String, String)>,
+    focused: Option<String>,
+    approval: Option<(String, String)>,
     item: Option<String>,
     facts: Vec<String>,
     demonstrated: Vec<String>,
@@ -22,6 +23,7 @@ pub struct Browser {
 
 #[derive(Deserialize)]
 struct Snapshot {
+    focused: Option<String>,
     origin: String,
     observation: Observation,
     demonstrated: Vec<String>,
@@ -49,7 +51,8 @@ impl Browser {
             item,
             facts,
             origin: None,
-            focus: None,
+            focused: None,
+            approval: None,
             committed: None,
             demonstrated: Vec::new(),
         })
@@ -126,28 +129,27 @@ impl Browser {
         }
     }
 
-    pub fn hint(
-        &mut self,
-        before: &Observation,
-        changes: &[Change],
-        index: usize,
-        timeout: Duration,
-    ) -> Key {
-        let request = json!({"before":before,"suggest":changes,"index":index,
-            "timeout":timeout.as_millis().min(12000)});
+    pub fn hint(&mut self, before: &Observation, changes: &[Change], timeout: Duration) -> Key {
+        let request = json!({"before":before,"suggest":changes,
+            "timeout":timeout.as_millis()});
         let key = self
             .evaluate(request)
             .ok()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or(Key::Hidden);
-        self.focus = (matches!(key, Key::Tab) && index + 1 == changes.len())
-            .then(|| (changes[0].field.clone(), changes[index].field.clone()));
+        self.approval = if let (Key::Tab(n), [first, ..]) = (&key, changes)
+            && *n == changes.len()
+        {
+            Some((first.field.clone(), changes[n - 1].field.clone()))
+        } else {
+            None
+        };
         key
     }
 
     fn evaluate(&self, mut input: Value) -> io::Result<Value> {
         input["origin"] = json!(self.origin);
-        input["focus"] = json!(self.focus.as_ref().map(|(anchor, _)| anchor));
+        input["focus"] = json!(self.approval.as_ref().map(|(anchor, _)| anchor));
         input["item"] = json!(self.item);
         input["facts"] = json!(self.facts);
         let timeout = Duration::from_millis(input["timeout"].as_u64().unwrap_or(0) + 4000);
@@ -170,12 +172,22 @@ impl Browser {
 }
 
 impl Surface for Browser {
+    fn focused(&self) -> Option<&str> {
+        self.focused.as_deref()
+    }
+
+    fn can_present(&self, changes: &[Change]) -> bool {
+        changes
+            .iter()
+            .any(|change| Some(change.field.as_str()) == self.focused())
+    }
     fn read(&mut self) -> io::Result<Observation> {
         let snapshot: Snapshot =
             serde_json::from_value(self.evaluate(json!({}))?).map_err(|_| {
-                self.focus = None;
+                self.approval = None;
                 io::ErrorKind::NotFound
             })?;
+        self.focused = snapshot.focused;
         self.committed = snapshot.committed;
         self.origin = Some(snapshot.origin);
         self.demonstrated = snapshot.demonstrated;
@@ -201,11 +213,11 @@ impl Surface for Browser {
             && self.evaluate(json!({"before":before,"edit":change,"expires":expires}))? == true;
         if !written
             || self
-                .focus
+                .approval
                 .as_ref()
                 .is_some_and(|(_, last)| last == &change.field)
         {
-            self.focus = None;
+            self.approval = None;
         }
         if written {
             Ok(())

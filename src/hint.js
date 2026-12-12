@@ -1,5 +1,5 @@
-(({suggest,index,timeout}, slots, current) => {
-  const target=slots.get(suggest[index].field)
+(({suggest,timeout}, slots, current) => {
+  let index=0
   const active=document.activeElement
   if (active!==slots.get(suggest[0].field)) return "hidden"
 
@@ -45,12 +45,16 @@
     slot.setAttribute("data-carry-blank","")
   }
   document.head.append(style)
-  const {box,text}=rows[index]
-  const end=Array.from(text.getClientRects()).at(-1)
-  if(!end){clear();return "hidden"}
-  marker.style.left=Math.max(2,Math.min(innerWidth-marker.offsetWidth-5,end.right+3))+"px"
-  marker.style.top=Math.min(innerHeight-marker.offsetHeight-3,
-    target.tagName==="TEXTAREA"?box.bottom-7:end.bottom-4)+"px"
+  const point=()=>{
+    const {box,text,slot}=rows[index]
+    const end=Array.from(text.getClientRects()).at(-1)
+    if(!end) return false
+    marker.style.left=Math.max(2,Math.min(innerWidth-marker.offsetWidth-5,end.right+3))+"px"
+    marker.style.top=Math.min(innerHeight-marker.offsetHeight-3,
+      slot.tagName==="TEXTAREA"?box.bottom-7:end.bottom-4)+"px"
+    return true
+  }
+  if(!point()){clear();return "hidden"}
 
   return new Promise(resolve=>{
     const controller=new AbortController()
@@ -87,7 +91,9 @@
       if(!current()) return finish("moved")
       event.preventDefault()
       event.stopImmediatePropagation()
-      finish(event.key==="Tab"?"tab":"escape")
+      if(event.key==="Escape") return finish("escape")
+      if(++index===rows.length) return finish({tab:index})
+      if(!point()) finish("moved")
     })
   })
 })

@@ -36,7 +36,7 @@ pub fn hint(
             }
             last = Instant::now();
         }
-        clicked.then_some(Key::Tab)
+        clicked.then_some(Key::Tab(1))
     });
     ui.hide();
     result
@@ -80,19 +80,22 @@ fn wait(pid: u32, mut check: impl FnMut() -> Option<Key>) -> Key {
         CGEventTapOptions::Default,
         vec![CGEventType::KeyDown, CGEventType::ScrollWheel],
         |_, kind, event| {
+            if answer.get().is_some() {
+                return CallbackResult::Keep;
+            }
             let plain = matches!(kind, CGEventType::KeyDown)
                 && (event.get_flags() & modifiers).is_empty()
                 && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0
                 && active();
             let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
             let key = if plain && code == i64::from(KeyCode::TAB) {
-                Key::Tab
+                Key::Tab(1)
             } else if plain && code == i64::from(KeyCode::ESCAPE) {
                 Key::Escape
             } else {
                 Key::Moved
             };
-            let take = matches!(key, Key::Tab | Key::Escape);
+            let take = matches!(key, Key::Tab(_) | Key::Escape);
             answer.set(Some(key));
             if take {
                 CallbackResult::Drop
