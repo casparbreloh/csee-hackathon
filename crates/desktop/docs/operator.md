@@ -142,7 +142,7 @@ Screenshots of one successful run, exactly as the model saw them: [step 0](opera
 
 - Only the main display is captured and clickable.
 - Hands off isn't covered for every app. A background or non-frontmost window may ignore per-pid clicks, and apps that need the mouse to hover or drag will get a refusal unless `--real-mouse` is set. The refusal and `--real-mouse` paths were checked offline only, not live.
-- Typing via pid goes to the frontmost app, which is usually the app the model just clicked. The pid click doesn't activate a background app, so a model that clicks into a non-frontmost window and then types will type into the frontmost one. The read-back catches this.
+- Typing via pid goes to the frontmost app, which is usually the app the model just clicked. A pid click may not activate a background app (not measured), so a model that clicks into a non-frontmost window and then types could type into the frontmost one. The read-back catches this.
 - The cursor animation adds about 0.2 s a step. It could overlap the settle.
 - No modifier keys, drag or scroll yet. Add them as new `Act` variants with tests first.
 - Esc is polled every 10 ms through `CGEventSourceKeyState`. An in-flight model call isn't cancelled; the action it returns is dropped.
