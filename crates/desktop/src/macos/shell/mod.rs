@@ -71,9 +71,6 @@ pub(super) trait Watch {
     }
 
     fn forget(&mut self, _index: Option<usize>) {}
-
-    fn clear(&mut self) {}
-
     fn recheck(&mut self) {}
 
     fn operate(&mut self) -> Option<(String, std::path::PathBuf)> {
@@ -172,8 +169,6 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
                 shown.island.clear();
                 println!("Chat cleared");
                 shown.show(mtm);
-                drop(shown);
-                source.clear();
             }
             Input::Settings(pane) => {
                 println!("Open Settings · {pane:?}");

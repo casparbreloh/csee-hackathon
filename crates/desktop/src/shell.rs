@@ -1,8 +1,6 @@
 use carry_observation::live_source::{ProgressState, WorkflowProgress};
 use std::{
     collections::VecDeque,
-    sync::mpsc::{Receiver, Sender, channel},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -296,66 +294,5 @@ impl Wakes {
         })?;
         self.checked = Some(now);
         Some(wake)
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Answer<T> {
-    Current(T),
-    Stale(T),
-}
-
-pub struct Answers<T> {
-    sender: Sender<(u64, T)>,
-    receiver: Receiver<(u64, T)>,
-    asked: u64,
-    awaited: Option<u64>,
-}
-
-impl<T> Default for Answers<T> {
-    fn default() -> Self {
-        let (sender, receiver) = channel();
-        Self {
-            sender,
-            receiver,
-            asked: 0,
-            awaited: None,
-        }
-    }
-}
-
-impl<T: Send + 'static> Answers<T> {
-    pub fn ask(
-        &mut self,
-        work: impl FnOnce() -> T + Send + 'static,
-        arrived: impl FnOnce() + Send + 'static,
-    ) {
-        self.asked += 1;
-        let ticket = self.asked;
-        self.awaited = Some(ticket);
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            if sender.send((ticket, work())).is_ok() {
-                arrived();
-            }
-        });
-    }
-
-    pub fn forget(&mut self) {
-        self.awaited = None;
-    }
-
-    pub fn waiting(&self) -> bool {
-        self.awaited.is_some()
-    }
-
-    pub fn take(&mut self) -> Option<Answer<T>> {
-        let (ticket, answer) = self.receiver.try_recv().ok()?;
-        if self.awaited == Some(ticket) {
-            self.awaited = None;
-            Some(Answer::Current(answer))
-        } else {
-            Some(Answer::Stale(answer))
-        }
     }
 }

@@ -324,9 +324,6 @@ impl Island {
 
     pub fn clear(&mut self) {
         self.history.clear();
-        if matches!(self.view, View::Thinking { .. }) {
-            self.view = View::Compact;
-        }
     }
 
     pub fn hear_key(&mut self, hears: bool, key: &'static str) {
