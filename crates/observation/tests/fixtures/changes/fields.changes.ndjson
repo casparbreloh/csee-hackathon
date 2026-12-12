@@ -1,0 +1,2 @@
+{"session_id":"fields","sequence":1,"at_ms":1765000002000,"app":{"bundle_id":"com.example.intake","name":"Intake"},"window":"Request R-201","change":{"kind":"field","label":"Owner","role":"AXTextField","before":"","after":"Mira Okafor"}}
+{"session_id":"fields","sequence":2,"at_ms":1765000003200,"app":{"bundle_id":"com.example.intake","name":"Intake"},"window":"Request R-202","change":{"kind":"field","label":"Owner","role":"AXTextField","before":"","after":"Mira Okafor"}}

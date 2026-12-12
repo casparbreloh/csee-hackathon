@@ -4,7 +4,8 @@ mod infra;
 
 pub use app::{CaptureSession, MacosCapture};
 pub use domain::{
-    AppIdentity, Change, Context, FocusedElement, NativeEvent, Observation, Selection, Source,
+    AppIdentity, CellRange, Change, Context, Field, FocusedElement, NativeEvent, Observation,
+    SECURE_TEXT_FIELD, Selection, Source, TableSnapshot,
 };
 pub use infra::CaptureOptions;
 pub(crate) use infra::CaptureStop;
