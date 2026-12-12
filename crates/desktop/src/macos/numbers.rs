@@ -7,14 +7,18 @@ use carry_agent::{
     Adapter, Cell, Change, Decision, Request, Target, Trace,
     table::{Edit, Sheet, Table, place},
 };
+use carry_desktop::sample::{self, Sample};
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleScript, NSDictionary, NSPoint, NSString};
 use std::error::Error;
 
-const DESTINATION: &str = "Vendor review";
+const SEPARATOR: char = '\u{1f}';
+
+type Grid = Vec<Vec<String>>;
 
 pub(super) struct Numbers {
     id: String,
+    read: Option<(String, Grid)>,
 }
 
 fn quoted(text: &str) -> String {
@@ -27,35 +31,28 @@ fn quoted(text: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-fn script(operation: &str, id: &str) -> Result<String> {
-    edit(operation, id, "", &[])
+fn list(items: impl IntoIterator<Item = String>) -> String {
+    format!("{{{}}}", items.into_iter().collect::<Vec<_>>().join(", "))
 }
 
-fn edit(operation: &str, id: &str, table: &str, edits: &[Edit]) -> Result<String> {
-    let edits = edits
+fn run(operation: &str, id: &str, table: &str, settings: &[(&str, String)]) -> Result<String> {
+    let settings = settings
         .iter()
-        .map(|edit| {
-            format!(
-                "{{{}, {}, {}, {}, {}}}",
-                edit.row + 1,
-                edit.column + 1,
-                quoted(&edit.key),
-                quoted(&edit.before),
-                quoted(&edit.value)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+        .map(|(name, value)| format!("set {name} to {value}\n"))
+        .collect::<String>();
     let source = format!(
-        "set operation to {}\nset bookID to {}\nset tableName to {}\nset edits to {{{edits}}}\n{}",
+        "set operation to {}\nset bookID to {}\nset tableName to {}\nset edits to {{}}\nset shape to {{0, 0}}\n{settings}{}",
         quoted(operation),
         quoted(id),
         quoted(table),
         include_str!("numbers.applescript")
     );
-    let script =
-        NSAppleScript::initWithSource(NSAppleScript::alloc(), &NSString::from_str(&source))
-            .ok_or("Could not load Numbers script")?;
+    apple_script(&source).map_err(|message| format!("Numbers {operation} failed: {message}").into())
+}
+
+pub(super) fn apple_script(source: &str) -> std::result::Result<String, String> {
+    let script = NSAppleScript::initWithSource(NSAppleScript::alloc(), &NSString::from_str(source))
+        .ok_or("Could not load the script")?;
     let mut error: Option<Retained<NSDictionary<NSString, AnyObject>>> = None;
     let reply: Option<Retained<NSAppleEventDescriptor>> =
         unsafe { msg_send![&*script, executeAndReturnError: &mut error] };
@@ -63,54 +60,110 @@ fn edit(operation: &str, id: &str, table: &str, edits: &[Edit]) -> Result<String
         .and_then(|r| r.stringValue())
         .map(|s| s.to_string())
         .ok_or_else(|| {
-            let message = error
+            error
                 .and_then(|error| {
                     error.objectForKey(&NSString::from_str("NSAppleScriptErrorMessage"))
                 })
                 .and_then(|message| message.downcast::<NSString>().ok())
-                .map_or_else(|| "unknown error".to_owned(), |message| message.to_string());
-            format!("Numbers {operation} failed: {message}").into()
+                .map_or_else(|| "unknown error".to_owned(), |message| message.to_string())
         })
+}
+
+fn parsed(reply: &str, prefix: &str) -> Result<(String, Grid)> {
+    let Some(data) = reply.strip_prefix(prefix) else {
+        return Err(reply.trim_start_matches("error:").into());
+    };
+    let mut parts = data.split(SEPARATOR);
+    let marker = parts.next().unwrap_or_default().to_owned();
+    let across: usize = parts.next().unwrap_or_default().parse()?;
+    let cells = parts.map(str::to_owned).collect::<Vec<_>>();
+    if across == 0 {
+        return Ok((marker, Vec::new()));
+    }
+    Ok((
+        marker,
+        cells.chunks(across).map(<[String]>::to_vec).collect(),
+    ))
 }
 
 impl Numbers {
     pub(super) fn open() -> Result<Self> {
-        let id = script("create", "")?;
+        let sample = sample::p104();
+        let rows = sample
+            .rows
+            .iter()
+            .map(|row| list(row.iter().map(|cell| quoted(cell))));
+        let id = run(
+            "create",
+            "",
+            &sample.table,
+            &[
+                ("sheetName", quoted(&sample.sheet)),
+                ("sample", list(rows)),
+                ("widths", list(sample.widths.iter().map(u32::to_string))),
+                ("selectCell", quoted("A1")),
+            ],
+        )?;
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
             return Err("Invalid Numbers document ID".into());
         }
-        println!("Select C6 in the new Numbers sheet");
-        Ok(Self { id })
+        if let Some(trigger) = sample.trigger() {
+            println!("Select {trigger} in the new Numbers sheet");
+        }
+        Ok(Self { id, read: None })
     }
 
     pub(super) fn front() -> Self {
-        Self { id: String::new() }
+        Self {
+            id: String::new(),
+            read: None,
+        }
     }
 
-    fn intact(&self, operation: &str) -> Result<bool> {
-        Ok(self.id.is_empty() || !script(operation, &self.id)?.is_empty())
+    fn fetch(&self, table: &str) -> Result<(String, Grid)> {
+        parsed(&run("grid", &self.id, table, &[])?, "grid:")
+    }
+
+    fn focus(&self, table: &str) -> Result<Option<(String, Grid)>> {
+        Ok(parsed(&run("focus", &self.id, table, &[])?, "focus:").ok())
     }
 }
 
 impl Sheet for Numbers {
     type Error = Box<dyn Error>;
 
-    fn grid(&mut self, table: &str) -> Result<Vec<Vec<String>>> {
-        let reply = edit("grid", &self.id, table, &[])?;
-        let Some(data) = reply.strip_prefix("grid:") else {
-            return Err(reply.trim_start_matches("error:").into());
-        };
-        let mut parts = data.split('\u{1f}');
-        let across: usize = parts.next().unwrap_or_default().parse()?;
-        let cells = parts.map(str::to_owned).collect::<Vec<_>>();
-        if across == 0 {
-            return Ok(Vec::new());
+    fn grid(&mut self, table: &str) -> Result<Grid> {
+        let (id, grid) = self.fetch(table)?;
+        if self.id.is_empty() {
+            self.id = id;
         }
-        Ok(cells.chunks(across).map(<[String]>::to_vec).collect())
+        self.read = Some((table.to_owned(), grid.clone()));
+        Ok(grid)
     }
 
     fn write(&mut self, table: &str, edits: &[Edit]) -> Result<bool> {
-        match edit("write", &self.id, table, edits)?.as_str() {
+        let Some((_, grid)) = self.read.as_ref().filter(|(read, _)| read == table) else {
+            return Err(format!("Numbers writes only to the table {table} it just read").into());
+        };
+        let headers = grid.first().cloned().unwrap_or_default();
+        let edits = edits.iter().map(|edit| {
+            list([
+                (edit.row + 1).to_string(),
+                (edit.column + 1).to_string(),
+                quoted(&edit.key),
+                quoted(headers.get(edit.column).map_or("", String::as_str)),
+                quoted(&edit.before),
+                quoted(&edit.value),
+            ])
+        });
+        let settings = [
+            ("edits", list(edits)),
+            (
+                "shape",
+                list([grid.len().to_string(), headers.len().to_string()]),
+            ),
+        ];
+        match run("write", &self.id, table, &settings)?.as_str() {
             "filled" => Ok(true),
             "changed" => Ok(false),
             reply => Err(reply.trim_start_matches("error:").into()),
@@ -118,41 +171,52 @@ impl Sheet for Numbers {
     }
 }
 
-pub(super) fn decide(data: &str) -> Option<(Decision, Trace)> {
-    let cells: Vec<_> = data.split('\t').collect();
-    let (rows, [id, _, category]) = cells.as_chunks::<4>() else {
-        return None;
-    };
-    if *id != "P-104" || cells.iter().any(|cell| cell.trim().is_empty()) {
+fn routed(sample: &Sample, grid: &[Vec<String>]) -> Option<(Decision, Trace)> {
+    if grid != sample.with("") {
         return None;
     }
-    let rows: &[_; 4] = rows.try_into().ok()?;
-    let request = |id: &str, queue: &str| Request {
-        id: id.into(),
-        queue: queue.into(),
+    let fact = sample.fact_of(grid)?;
+    let history = sample.history();
+    let history = history
+        .iter()
+        .map(|(fact, request)| (fact.as_str(), request.clone()))
+        .collect::<Vec<_>>();
+    let destinations = sample
+        .destinations
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let request = Request {
+        id: sample.item.clone(),
+        queue: sample.queue.clone(),
     };
-    let history = rows.map(|[item, _, key, queue]| (key, request(item, queue)));
-    Some(Trace::route_exact(
-        &request(id, "Intake"),
-        category,
-        &history,
-        &[DESTINATION],
-    ))
+    Some(Trace::route_exact(&request, &fact, &history, &destinations))
 }
 
-impl Demo<String> for Numbers {
+pub(super) fn decide(grid: &[Vec<String>]) -> Option<(Decision, Trace)> {
+    routed(sample::p104(), grid)
+}
+
+impl Demo<Grid> for Numbers {
     const APP: &'static str = "com.apple.Numbers";
 
-    fn cell(&self, evidence: &String) -> Result<Option<(Area, &'static str)>> {
-        if script("check", &self.id)? != *evidence {
-            return Ok(None);
+    fn cell(&self, evidence: &Grid) -> Result<Option<(Area, &'static str)>> {
+        let sample = sample::p104();
+        match self.focus(&sample.table)? {
+            Some((_, grid)) if grid == *evidence => self.target(sample),
+            _ => Ok(None),
         }
-        self.d6()
     }
 
-    fn observe(&self) -> Result<Option<(NSPoint, String)>> {
-        let data = script("check", &self.id)?;
-        if data.is_empty() {
+    fn observe(&self) -> Result<Option<(NSPoint, Grid)>> {
+        let sample = sample::p104();
+        let Some(trigger) = sample.trigger() else {
+            return Ok(None);
+        };
+        let Some((selection, grid)) = self.focus(&sample.table)? else {
+            return Ok(None);
+        };
+        if selection != format!("{trigger}:{trigger}") || grid != sample.with("") {
             return Ok(None);
         }
         let filter = WindowFilter {
@@ -167,7 +231,7 @@ impl Demo<String> for Numbers {
             bounds.x + (bounds.width - 184.).min(724.),
             bounds.y + (bounds.height - 56.).min(515.),
         );
-        Ok(Some((anchor, data)))
+        Ok(Some((anchor, grid)))
     }
 }
 
@@ -200,11 +264,11 @@ fn sizes(text: &str) -> Result<Vec<f64>> {
 
 impl Numbers {
     fn layout(&self, table: &str) -> Result<(f64, f64, Vec<f64>, Vec<f64>)> {
-        let reply = edit("layout", &self.id, table, &[])?;
+        let reply = run("layout", &self.id, table, &[])?;
         let Some(data) = reply.strip_prefix("layout:") else {
             return Err(reply.trim_start_matches("error:").into());
         };
-        let parts = data.split('\u{1f}').collect::<Vec<_>>();
+        let parts = data.split(SEPARATOR).collect::<Vec<_>>();
         let [x, y, widths, heights] = parts.as_slice() else {
             return Err("Unexpected Numbers layout".into());
         };
@@ -216,7 +280,7 @@ impl Numbers {
         ))
     }
 
-    pub(super) fn cells_at(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
+    fn areas(&self, change: &Change, grid: &[Vec<String>]) -> Result<Vec<Option<Area>>> {
         let Target::Cells { table, values, .. } = &change.target else {
             return Ok(Vec::new());
         };
@@ -228,8 +292,7 @@ impl Numbers {
         let Some(window) = windows.first().and_then(|window| window.bounds) else {
             return Ok(vec![None; values.len()]);
         };
-        let grid = self.grid(table)?;
-        let Ok(places) = place::<()>(&grid, change) else {
+        let Ok(places) = place::<()>(grid, change) else {
             return Ok(vec![None; values.len()]);
         };
         let (x, y, widths, heights) = self.layout(table)?;
@@ -247,17 +310,32 @@ impl Numbers {
             })
             .collect())
     }
-}
 
-impl Numbers {
-    pub(super) fn probe(&self) -> Result<Option<(Area, &'static str)>> {
-        if script("probe", &self.id)? != "ready" {
-            return Ok(None);
-        }
-        self.d6()
+    pub(super) fn cells_at(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
+        let Target::Cells { table, .. } = &change.target else {
+            return Ok(Vec::new());
+        };
+        let grid = self.grid(table)?;
+        self.areas(change, &grid)
     }
 
-    fn d6(&self) -> Result<Option<(Area, &'static str)>> {
+    pub(super) fn probe(&self) -> Result<Option<(Area, &'static str)>> {
+        let sample = sample::p104();
+        match self.focus(&sample.table)? {
+            Some((_, grid)) if grid == sample.with("") => self.target(sample),
+            _ => Ok(None),
+        }
+    }
+
+    fn proposed(&self, sample: &Sample, value: &str) -> Change {
+        let request = Request {
+            id: sample.item.clone(),
+            queue: sample.queue.clone(),
+        };
+        self.change(&request, value)
+    }
+
+    fn target(&self, sample: &Sample) -> Result<Option<(Area, &'static str)>> {
         let filter = WindowFilter {
             app: Some(Self::APP.into()),
             focused_only: true,
@@ -273,8 +351,10 @@ impl Numbers {
             ..TreeOptions::default()
         };
         if let Ok(tree) = desktop.get_tree(window, &options, Deadline::standard()?)
-            && let (Some(row), Some(column)) =
-                (cell_with(&tree, "P-104"), cell_with(&tree, "Queue"))
+            && let (Some(row), Some(column)) = (
+                cell_with(&tree, &sample.item),
+                cell_with(&tree, &sample.column),
+            )
             && row.height > 0.
             && column.width > 0.
         {
@@ -286,28 +366,30 @@ impl Numbers {
             };
             return Ok(Some((cell, "accessibility")));
         }
-        Ok(window.bounds.map(|bounds| {
-            let cell = Area {
-                x: bounds.x + 633.,
-                y: bounds.y + 443.,
-                width: 237.,
-                height: 55.,
-            };
-            (cell, "layout estimate")
-        }))
+        let value = sample.destinations.first().map_or("", String::as_str);
+        let change = self.proposed(sample, value);
+        let (_, grid) = self.fetch(&sample.table)?;
+        Ok(self
+            .areas(&change, &grid)?
+            .into_iter()
+            .next()
+            .flatten()
+            .map(|cell| (cell, "table layout")))
     }
 }
 
 impl Surface for Numbers {
     fn change(&self, request: &Request, destination: &str) -> Change {
+        let sample = sample::p104();
+        let column = sample.column.to_lowercase();
         Change {
             app: "Numbers".into(),
-            summary: format!("Set {}'s queue to {destination}", request.id),
+            summary: format!("Set {}'s {column} to {destination}", request.id),
             target: Target::Cells {
-                table: "Purchase requests".into(),
+                table: sample.table.clone(),
                 row: request.id.clone(),
                 values: vec![Cell {
-                    column: "Queue".into(),
+                    column: sample.column.clone(),
                     value: destination.into(),
                     before: Some(String::new()),
                     guessed: false,
@@ -317,7 +399,8 @@ impl Surface for Numbers {
     }
 
     fn follow_on(&self, destination: &str) -> String {
-        format!("set its queue to {destination} in Numbers")
+        let column = sample::p104().column.to_lowercase();
+        format!("set its {column} to {destination} in Numbers")
     }
 
     fn ready(&self) -> Result<bool> {
@@ -329,9 +412,6 @@ impl Adapter for Numbers {
     type Error = Box<dyn Error>;
 
     fn current(&mut self, change: &Change) -> Result<bool> {
-        if !self.intact("check")? {
-            return Ok(false);
-        }
         Table::new(self)
             .current(change)
             .map_err(|e| e.to_string().into())
@@ -344,9 +424,8 @@ impl Adapter for Numbers {
     }
 
     fn holds(&mut self, change: &Change) -> Result<bool> {
-        let held = Table::new(&mut *self)
+        Table::new(self)
             .holds(change)
-            .map_err(|e| e.to_string())?;
-        Ok(held && self.intact("read")?)
+            .map_err(|e| e.to_string().into())
     }
 }

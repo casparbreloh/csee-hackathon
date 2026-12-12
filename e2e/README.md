@@ -20,6 +20,16 @@ e2e/p104.sh tab   # accept: D6 and Finder both change
 e2e/p104.sh esc   # dismiss: nothing changes
 ```
 
+Generic adapter scenarios run `carry-desktop --offer` on fixtures in `crates/desktop/tests/fixtures`:
+
+```sh
+e2e/file.sh tab|esc|stale take    # Finder: Take-23.wav, Imports → Voices
+e2e/file.sh tab|esc|stale lease   # Finder: Lease 14 Elm St.pdf, Inbox/Contracts → Signed/2026
+e2e/stock.sh tab|esc|stale        # Numbers: three cells in SKU-0417 of "Stock count"
+```
+
+`file.sh` creates a fresh root under `$TMPDIR`, selects the file in Finder and passes the root as `CARRY_FILE_ROOT`. `stale` edits the file or cell after the offer appears and before Tab. The scenario then expects `Something changed. Nothing was done.` and no write.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `E2E_BIN` | `target/debug/carry-desktop`, built with `cargo build --locked -p carry-desktop` if missing | Binary to test. Rebuild yourself after changes. |

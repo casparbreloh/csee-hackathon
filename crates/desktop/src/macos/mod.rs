@@ -60,13 +60,18 @@ fn demonstration(event: Activity, queue: &str) -> Demonstration {
     }
 }
 
-fn context(demonstrations: Vec<Demonstration>, recent: Activity) -> Context {
+fn context(
+    demonstrations: Vec<Demonstration>,
+    recent: Activity,
+    queue: &str,
+    destinations: &[String],
+) -> Context {
     Context {
         demonstrations,
-        destinations: vec!["Vendor review".into()],
+        destinations: destinations.to_vec(),
         selected: Some(Request {
             id: recent.item.clone(),
-            queue: "Intake".into(),
+            queue: queue.into(),
         }),
         recent: vec![recent],
     }
@@ -160,7 +165,9 @@ fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
         cell.x, cell.y, cell.width, cell.height
     );
     let chip = ["Preview · D6".to_owned()];
-    ui::linger(ui::ghost(&cell, "Vendor review", &chip, mtm), 10.);
+    let sample = carry_desktop::sample::p104();
+    let value = sample.destinations.first().map_or("", String::as_str);
+    ui::linger(ui::ghost(&cell, value, &chip, mtm), 10.);
     Ok(())
 }
 

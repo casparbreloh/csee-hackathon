@@ -1,72 +1,194 @@
-use super::{Demo, Result, Surface, context, demonstration, observation};
+use super::{
+    Demo, Result, Surface, context, demonstration,
+    numbers::apple_script,
+    observation,
+    ui::{self, Area},
+};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
 use agent_desktop_macos::MacOSAdapter;
 use carry_agent::{Adapter, Change, Context, Request, Target};
-use carry_desktop::filing::{CONTENT, FILE, PurchaseFile};
+use carry_desktop::{
+    filing::{Move, Root},
+    sample,
+};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSPoint, NSURL};
-use std::{
-    error::Error,
-    path::Path,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{error::Error, fs, path::PathBuf};
 
 pub(super) struct Finder {
-    file: PurchaseFile,
-    selected: bool,
+    file: Move,
+    session: Option<String>,
+    selection: bool,
+}
+
+struct Shown {
+    window: Rect,
+    row: Option<Rect>,
+}
+
+fn area(rect: Rect) -> Area {
+    Area {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
+fn root() -> Result<Root> {
+    let path = std::env::var_os("CARRY_FILE_ROOT")
+        .or_else(|| std::env::var_os("HOME"))
+        .ok_or("Set CARRY_FILE_ROOT to the folder Carry may move files in")?;
+    Ok(Root::open(path)?)
+}
+
+const SELECTION: &str = r#"tell application "Finder"
+    if (count of Finder windows) is 0 then return ""
+    set picked to selection
+    if (count of picked) is not 1 then return ""
+    return POSIX path of (item 1 of picked as alias)
+end tell"#;
+
+fn selection() -> Result<Option<PathBuf>> {
+    let path =
+        apple_script(SELECTION).map_err(|message| format!("Finder selection failed: {message}"))?;
+    Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+}
+
+fn named(node: &AccessibilityNode, name: &str) -> Option<Rect> {
+    let identity = &node.identity;
+    let matches = [&identity.name, &identity.value, &identity.description]
+        .into_iter()
+        .any(|field| field.as_deref() == Some(name));
+    node.presentation
+        .bounds
+        .filter(|bounds| matches && bounds.width > 0. && bounds.height > 0.)
+        .or_else(|| node.children.iter().find_map(|child| named(child, name)))
 }
 
 impl Finder {
+    pub(super) fn bind(change: &Change) -> Result<Self> {
+        Ok(Self {
+            file: root()?.bind(change)?,
+            session: None,
+            selection: false,
+        })
+    }
+
     pub(super) fn open() -> Result<Self> {
-        Self::create(true)
+        Self::sample(true)
     }
 
     pub(super) fn alongside() -> Result<Self> {
-        Self::create(false)
+        Self::sample(false)
     }
 
-    fn create(selected: bool) -> Result<Self> {
-        let root = tempfile::Builder::new().prefix("Carry-").tempdir()?;
-        let session = root.path().file_name().unwrap().to_string_lossy();
-        let file = PurchaseFile::create(
-            root.path().join(format!("Intake · {session}")),
-            root.path().join(format!("Vendor review · {session}")),
+    fn sample(selection: bool) -> Result<Self> {
+        let sample = sample::p104();
+        let temp = tempfile::Builder::new().prefix("Carry-").tempdir()?;
+        let session = temp
+            .path()
+            .file_name()
+            .ok_or("The sample folder has no name")?
+            .to_string_lossy()
+            .into_owned();
+        let destination = sample
+            .destinations
+            .first()
+            .ok_or("The sample has no destination")?;
+        let label = |label: &str| format!("{label} · {session}");
+        let (from, to) = (label(&sample.queue), label(destination));
+        fs::create_dir(temp.path().join(&from))?;
+        fs::create_dir(temp.path().join(&to))?;
+        fs::write(
+            temp.path().join(&from).join(&sample.file.name),
+            &sample.file.content,
         )?;
-        let intake = file.intake();
-        if !NSWorkspace::sharedWorkspace().openURL(&NSURL::from_directory_path(intake).unwrap()) {
+        let file = Root::open(temp.path())?.bind(&Change {
+            app: "Finder".into(),
+            summary: String::new(),
+            target: Target::File {
+                name: sample.file.name.clone(),
+                from,
+                to,
+            },
+        })?;
+        let finder = Self {
+            file,
+            session: Some(session),
+            selection,
+        };
+        let source = finder.file.source();
+        if !NSWorkspace::sharedWorkspace().openURL(&NSURL::from_directory_path(&source).unwrap()) {
             return Err("Could not open the demo folder in Finder".into());
         }
-        let _ = root.keep();
-        if selected {
-            println!("Select {FILE} in {}", intake.display());
+        let _ = temp.keep();
+        let name = finder.file.name();
+        if selection {
+            println!("Select {name} in {}", source.display());
         } else {
-            println!("Carry will move {FILE} from {}", intake.display());
+            println!("Carry will move {name} from {}", source.display());
         }
-        Ok(Self { file, selected })
+        Ok(finder)
     }
 
-    fn active(&self) -> Result<bool> {
-        Ok(!self.selected || Self::selected_in(self.file.intake())?.is_some())
+    fn folder(&self, label: &str) -> String {
+        match &self.session {
+            Some(session) => format!("{label} · {session}"),
+            None => label.to_owned(),
+        }
     }
 
-    fn selected_in(folder: &Path) -> Result<Option<Rect>> {
+    fn shown(&self) -> Result<Option<Shown>> {
+        if !selection()?.is_some_and(|path| self.file.is_at(&path)) {
+            return Ok(None);
+        }
         let filter = WindowFilter {
             app: Some(Self::APP.into()),
             focused_only: true,
         };
         let desktop = MacOSAdapter::new();
         let windows = desktop.list_windows(&filter, Deadline::standard()?)?;
-        let Some(window) = windows
+        let Some((window, bounds)) = windows
             .iter()
-            .find(|win| Some(win.title.as_ref()) == folder.file_name())
+            .find_map(|window| window.bounds.map(|bounds| (window, bounds)))
         else {
             return Ok(None);
         };
-        let tree = desktop.get_tree(window, &TreeOptions::default(), Deadline::standard()?)?;
-        Ok(window.bounds.filter(|_| selected_file(&tree, false)))
+        let options = TreeOptions {
+            include_bounds: true,
+            ..TreeOptions::default()
+        };
+        let row = desktop
+            .get_tree(window, &options, Deadline::standard()?)
+            .ok()
+            .and_then(|tree| named(&tree, self.file.name()));
+        Ok(Some(Shown {
+            window: bounds,
+            row,
+        }))
+    }
+
+    fn selected(&self) -> Result<bool> {
+        Ok(ui::frontmost(Self::APP) && self.shown()?.is_some())
+    }
+
+    pub(super) fn place(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
+        if !self.file.current(change)? {
+            return Err(format!("{} moved or changed since the offer", self.file.name()).into());
+        }
+        Ok(vec![
+            self.shown()?
+                .map(|shown| area(shown.row.unwrap_or(shown.window))),
+        ])
+    }
+
+    fn reveal(&self) {
+        let url = NSURL::from_file_path(self.file.destination().join(self.file.name())).unwrap();
+        NSWorkspace::sharedWorkspace()
+            .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
     }
 }
 
@@ -74,58 +196,43 @@ impl Demo for Finder {
     const APP: &'static str = "com.apple.finder";
 
     fn observe(&self) -> Result<Option<(NSPoint, Context)>> {
-        let Some(window) = Self::selected_in(self.file.intake())? else {
+        let Some(shown) = self.shown()? else {
             return Ok(None);
         };
         if !self.file.ready()? {
             return Ok(None);
         }
+        let window = shown.window;
         let anchor = NSPoint::new(window.x + window.width / 2., window.y + 148.);
+        let sample = sample::p104();
+        let example = &sample.example;
         let context = context(
             vec![demonstration(
-                observation("Finder", "P-103", "Selected a new vendor request in Intake"),
-                "Vendor review",
+                observation("Finder", &example.item, &example.activity),
+                &example.queue,
             )],
-            observation("Finder", "P-104", format!("Selected in Intake. {CONTENT}")),
+            observation(
+                "Finder",
+                &sample.item,
+                format!("Selected in {}. {}", sample.queue, sample.file.content),
+            ),
+            &sample.queue,
+            &sample.destinations,
         );
         Ok(Some((anchor, context)))
     }
 }
 
-fn selected_file(node: &AccessibilityNode, parent_selected: bool) -> bool {
-    let selected = parent_selected
-        || node
-            .presentation
-            .states
-            .iter()
-            .any(|state| state == "selected");
-    (selected && node.identity.value.as_deref() == Some(FILE))
-        || node
-            .children
-            .iter()
-            .any(|child| selected_file(child, selected))
-}
-
-fn movable(change: &Change) -> Result<()> {
-    match &change.target {
-        Target::File { name, from, to }
-            if name == FILE && from == "Intake" && to == "Vendor review" =>
-        {
-            Ok(())
-        }
-        _ => Err(format!("Finder can only move {FILE} from Intake to Vendor review").into()),
-    }
-}
-
 impl Surface for Finder {
     fn change(&self, request: &Request, destination: &str) -> Change {
+        let name = self.file.name();
         Change {
             app: "Finder".into(),
-            summary: format!("Move {FILE} to {destination}"),
+            summary: format!("Move {name} to {destination}"),
             target: Target::File {
-                name: FILE.into(),
-                from: request.queue.clone(),
-                to: destination.into(),
+                name: name.into(),
+                from: self.folder(&request.queue),
+                to: self.folder(destination),
             },
         }
     }
@@ -135,7 +242,7 @@ impl Surface for Finder {
     }
 
     fn ready(&self) -> Result<bool> {
-        Ok(self.active()? && self.file.ready()?)
+        Ok((!self.selection || self.shown()?.is_some()) && self.file.ready()?)
     }
 }
 
@@ -143,33 +250,19 @@ impl Adapter for Finder {
     type Error = Box<dyn Error>;
 
     fn current(&mut self, change: &Change) -> Result<bool> {
-        movable(change)?;
-        self.ready()
+        Ok(self.file.current(change)?)
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool> {
-        movable(change)?;
-        if !self.active()? {
-            return Ok(false);
-        }
-        let moved = self.file.apply()?;
-        if moved && self.selected {
-            let url = NSURL::from_file_path(self.file.destination().join(FILE)).unwrap();
-            NSWorkspace::sharedWorkspace()
-                .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+        let selected = self.selected()?;
+        let moved = self.file.apply(change)?;
+        if moved && selected {
+            self.reveal();
         }
         Ok(moved)
     }
 
     fn holds(&mut self, change: &Change) -> Result<bool> {
-        movable(change)?;
-        let start = Instant::now();
-        while self.selected && Self::selected_in(self.file.destination())?.is_none() {
-            if start.elapsed() >= Duration::from_secs(3) {
-                return Ok(false);
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        self.file.verified().map_err(Into::into)
+        Ok(self.file.holds(change)?)
     }
 }
