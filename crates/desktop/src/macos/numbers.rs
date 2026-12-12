@@ -552,3 +552,20 @@ impl Adapter for Numbers {
             .map_err(|e| e.to_string().into())
     }
 }
+
+const FRONT_TABLE: &str = r#"tell application id "com.apple.Numbers"
+    if (count of documents) is 0 then return ""
+    tell active sheet of front document
+        if (count of tables) is 0 then return ""
+        return name of table 1
+    end tell
+end tell"#;
+
+pub(super) fn front_table() -> Result<Option<(String, Snapshot)>> {
+    let table = apple_script(FRONT_TABLE).map_err(|reason| format!("Numbers table: {reason}"))?;
+    if table.is_empty() {
+        return Ok(None);
+    }
+    let snapshot = Numbers::front().survey(&table)?;
+    Ok(Some((table, snapshot)))
+}

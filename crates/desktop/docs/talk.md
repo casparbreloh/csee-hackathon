@@ -4,18 +4,19 @@ Hold a key, speak, and let go. Carry answers the way it always does: grey ghosts
 
 | Key | Intent | Example |
 | --- | --- | --- |
-| Hold **right ⌥** anywhere | **Do**: an explicit request about what is selected | Three Queue cells selected in Numbers: "Set these to Vendor review" |
+| Hold **right ⌥** anywhere | **Do**: an explicit request about what is selected or drawn | Three Queue cells selected in Numbers: "Set these to Vendor review" |
 | Hold **Tab** while a suggestion shows | **Correct** the visible suggestion | "No, Purchasing" |
 
 ## Keys
 
 - **Tab hold vs tap.** Tab held for at least `HOLD_MS` (250 ms) talks. A shorter press accepts, as before. Carry swallows the Tab down and decides on release or when the threshold passes, so a held Tab never reaches the app. Auto-repeat is ignored. The rule lives in `carry_desktop::talk::Press` and is covered by `tests/talk.rs`.
 - **Talk key setting.** The default is right ⌥. Set `TalkKey` in the user defaults of `carry-desktop` to `right-option`, `right-command`, `right-control` or `fn`. A listen-only event tap watches the key's device-specific modifier bit, so the left ⌥ never talks.
-- Talk runs only in the menu-bar shell's live loop (`--shell --live`) and stays off while Carry is paused.
+- **Right ⌥ tap vs hold.** A press shorter than `HOLD_MS` opens or closes the [island](island.md) chat. A longer one talks.
+- Talk runs only in the menu-bar shell's live loop (`--shell --live`). It keeps working while Carry is inactive, because it is an explicit request.
 
 ## Marker states
 
-The pill of the [marker](marker.md) shows `● listening` while the key is held. The transcript then appears briefly as grey text in the pill. Carry's answer replaces it with the usual ghost and `⇥ tab`. For Do, the marker appears next to the pointer, because there is no ghost yet. Unclear speech draws nothing new. For Correct, the original suggestion stays visible and Tab still accepts it.
+For Do, the [island](island.md) shows the waveform while the key is held, then the transcript, then the answer with `⇥ tab to apply`, and the usual ghosts and marker appear in the app. Unclear speech shows `Didn't catch that`. For Correct, the pill of the [marker](marker.md) shows `● listening` and the grey transcript. The original suggestion stays visible and Tab still accepts it.
 
 ## Speech
 

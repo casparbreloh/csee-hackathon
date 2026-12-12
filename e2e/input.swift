@@ -103,8 +103,29 @@ func display(_ x: Double, _ y: Double) {
     print(String(format: "%d %.0f %.0f %.2f", index, bounds.origin.x, bounds.origin.y, scale))
 }
 
+func drag(_ points: [CGPoint]) {
+    guard let first = points.first, let last = points.last else { usage() }
+    CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: first, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(150_000)
+    CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: first, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(60_000)
+    var previous = first
+    for point in points.dropFirst() {
+        let steps = max(1, Int(hypot(point.x - previous.x, point.y - previous.y) / 6))
+        for step in 1...steps {
+            let t = Double(step) / Double(steps)
+            let at = CGPoint(x: previous.x + (point.x - previous.x) * t, y: previous.y + (point.y - previous.y) * t)
+            CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(6_000)
+        }
+        previous = point
+    }
+    usleep(60_000)
+    CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: last, mouseButton: .left)?.post(tap: .cghidEventTap)
+}
+
 func usage() -> Never {
-    FileHandle.standardError.write("usage: input click X Y | tab | esc | return | type TEXT | key CODE [cmd|opt|shift|ctrl]... | hold tab|ropt SECONDS | display X Y\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: input click X Y | drag X,Y X,Y... | tab | esc | return | type TEXT | key CODE [cmd|opt|shift|ctrl]... | hold tab|ropt SECONDS | display X Y\n".data(using: .utf8)!)
     exit(2)
 }
 
@@ -117,6 +138,13 @@ switch args.count > 1 ? args[1] : "" {
 case "click":
     let (x, y) = point()
     click(x, y)
+case "drag" where args.count > 3:
+    let points = args.dropFirst(2).map { pair -> CGPoint in
+        let parts = pair.split(separator: ",").compactMap { Double($0) }
+        guard parts.count == 2 else { usage() }
+        return CGPoint(x: parts[0], y: parts[1])
+    }
+    drag(points)
 case "tab": key(48)
 case "hold":
     guard args.count > 3, let seconds = Double(args[3]) else { usage() }
