@@ -114,8 +114,6 @@ ask() {
     press return
 }
 
-spot() { grep -E "^Draw: $1 · Queue at " "$LOG" | tail -1 | sed -E 's/.* at //'; }
-
 e2e_start "chat-$MODE"
 SPEECH=$RUN_DIR/transcript.txt
 export CARRY_SPEECH_TRANSCRIPT=$SPEECH

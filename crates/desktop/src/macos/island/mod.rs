@@ -3,15 +3,12 @@ mod paint;
 mod preview;
 
 pub(crate) use self::{
-    keys::{Mode, Pressed, mode, pressed, watch},
+    keys::{Pressed, pressed, watch},
     preview::preview,
 };
 
 use self::paint::{NotchView, Scene, Spot, field_frame, measure, spots};
-use super::{
-    draw::Overlay,
-    ui::{cursor_colour, draws},
-};
+use super::ui::cursor_colour;
 use carry_agent::Question;
 use carry_desktop::{
     island::{Display, Island, Pane, Turn, View},
@@ -65,7 +62,6 @@ define_class!(
 pub(crate) enum Input {
     Choose(usize),
     Send(String),
-    Draw,
     Escape,
     Open,
     Clear,
@@ -77,7 +73,6 @@ impl Input {
         match self {
             Self::Choose(index) => format!("choice {}", index + 1),
             Self::Send(_) => "send".into(),
-            Self::Draw => "draw".into(),
             Self::Escape => "escape".into(),
             Self::Open => "open".into(),
             Self::Clear => "clear".into(),
@@ -91,7 +86,6 @@ struct Shown {
     face: Face,
     chat: bool,
     accent: u32,
-    draws: bool,
     word: String,
     turns: Vec<&'static str>,
 }
@@ -253,7 +247,6 @@ impl Panel {
             face: notch::face(island, listened),
             chat: island.chatting(),
             accent: notch::accent(cursor_colour()),
-            draws: draws(),
             word: word(island),
             turns: island.history().turns().map(Turn::word).collect(),
         };
@@ -268,7 +261,6 @@ impl Panel {
             face: shown.face.clone(),
             layout,
             accent: shown.accent,
-            draws: shown.draws,
             phase: self.began.elapsed().as_secs_f64(),
         };
         self.spots = spots(&scene);
@@ -401,7 +393,6 @@ fn word(island: &Island) -> String {
         View::Compact if island.hovering() => "hover".into(),
         View::Compact => match island.progress() {
             Some((step, of)) => format!("job · {step}/{of}"),
-            None if island.drawing() => "drawing".into(),
             None if island.active() => "watching".into(),
             None => "paused".into(),
         },
@@ -422,7 +413,6 @@ fn word(island: &Island) -> String {
 pub(crate) struct Front {
     pub(crate) island: Island,
     pub(crate) panel: Panel,
-    pub(crate) overlay: Option<Overlay>,
 }
 
 pub(crate) type Shared = Rc<RefCell<Front>>;
@@ -432,7 +422,6 @@ impl Front {
         Rc::new(RefCell::new(Self {
             island: Island::new(active),
             panel: Panel::new(mtm),
-            overlay: None,
         }))
     }
 
@@ -440,41 +429,10 @@ impl Front {
         self.island.hover(self.panel.under_mouse());
         self.panel.render(&self.island, mtm);
         self.panel.pulse();
-        mode(match self.island.view() {
-            View::Question { .. } if !self.island.chatting() => Mode::Question,
-            View::Compact | View::Missed(_) | View::Replied(_) | View::Done { .. }
-                if self.overlay.is_some() =>
-            {
-                Mode::Draw
-            }
-            _ => Mode::Off,
+        keys::listen(match self.island.view() {
+            View::Question { options, .. } if !self.island.chatting() => options.len(),
+            _ => 0,
         });
-    }
-
-    pub(crate) fn draw(&mut self, on: bool, mtm: MainThreadMarker) {
-        if on && !draws() {
-            println!("Draw: hidden; set the CarryDraw default to turn it on");
-            return;
-        }
-        match (on, self.overlay.take()) {
-            (true, None) => {
-                println!("Draw: on");
-                let mut overlay = Overlay::open(mtm);
-                overlay.prepare();
-                self.overlay = Some(overlay);
-            }
-            (true, Some(overlay)) => self.overlay = Some(overlay),
-            (false, Some(overlay)) => {
-                overlay.close();
-                println!("Draw: off");
-            }
-            (false, None) => {}
-        }
-        self.island.draw(self.overlay.is_some());
-        if on && self.island.chatting() {
-            self.island.escape();
-        }
-        self.show(mtm);
     }
 }
 
@@ -487,7 +445,6 @@ pub(crate) fn question(asked: &Question, mtm: MainThreadMarker) -> Option<String
     let mut front = Front {
         island: Island::new(true),
         panel: Panel::new(mtm),
-        overlay: None,
     };
     front.island.ask(&asked.question, asked.options.clone());
     front.show(mtm);
@@ -520,7 +477,7 @@ pub(crate) fn question(asked: &Question, mtm: MainThreadMarker) -> Option<String
             }
         }
     };
-    mode(Mode::Off);
+    keys::listen(0);
     match &chosen {
         Some(option) => println!("Chose: {option}"),
         None => println!("Question dismissed"),

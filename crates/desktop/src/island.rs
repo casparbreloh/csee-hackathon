@@ -9,6 +9,28 @@ use std::collections::VecDeque;
 pub const DONE_MS: u64 = 1_000;
 pub const SAID_MS: u64 = 4_000;
 pub const CHOICES: usize = 9;
+
+pub struct QuestionKeys {
+    owner: Option<i32>,
+    choices: usize,
+}
+
+impl QuestionKeys {
+    pub fn new(owner: Option<i32>, choices: usize) -> Self {
+        Self { owner, choices }
+    }
+
+    pub fn press(&mut self, current: Option<i32>, key: Option<char>, plain: bool) -> Option<char> {
+        let owner = self.owner.take()?;
+        let key = key?;
+        let offered = key == '\u{1b}'
+            || key
+                .to_digit(10)
+                .is_some_and(|digit| (1..=self.choices.min(CHOICES)).contains(&(digit as usize)));
+        (plain && current == Some(owner) && offered).then_some(key)
+    }
+}
+
 pub const FORGET_ALL: &str = "Forget all";
 const FORGET: &str = "✕ ";
 const RECALLS: [&str; 6] = [
@@ -220,7 +242,6 @@ pub struct Island {
     view: View,
     chat: bool,
     active: bool,
-    drawing: bool,
     since_ms: u64,
     history: History,
     key: &'static str,
@@ -235,7 +256,6 @@ impl Island {
             view: View::Compact,
             chat: false,
             active,
-            drawing: false,
             since_ms: 0,
             history: History::default(),
             key: "right ⌥",
@@ -287,10 +307,6 @@ impl Island {
         self.chat
     }
 
-    pub fn drawing(&self) -> bool {
-        self.drawing
-    }
-
     pub fn expanded(&self) -> bool {
         self.chat || self.view != View::Compact
     }
@@ -317,10 +333,6 @@ impl Island {
 
     pub fn activate(&mut self, active: bool) {
         self.active = active;
-    }
-
-    pub fn draw(&mut self, drawing: bool) {
-        self.drawing = drawing;
     }
 
     pub fn tap(&mut self) {

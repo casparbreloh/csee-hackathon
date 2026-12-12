@@ -1,11 +1,14 @@
 use super::{
-    Pick,
-    draw::{fade, frame, hex, overlay, text_field, tick, width},
+    AfterTab, Pick,
+    draw::{displays, fade, frame, hex, overlay, screen_height, text_field, tick, width},
     ghost::Ghost,
-    keys::hold_keys,
+    keys::{frontmost, hold_keys, pointer},
 };
 use carry_agent::OfferExit;
-use carry_desktop::marker::{CURSOR, Colour, Defaults, Placed, STALE, Steps, Tab, choose, colour};
+use carry_desktop::marker::{
+    CURSOR, Colour, Defaults, Handoff, Placed, Point, Rect, STALE, TIP, choose, colour, display_at,
+};
+use core_graphics::{display::CGDisplay, geometry::CGPoint};
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{NSColor, NSFont, NSPanel, NSView};
 use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
@@ -14,9 +17,13 @@ use objc2_quartz_core::{CALayer, CAShapeLayer, kCALineCapRound, kCALineJoinRound
 use std::error::Error;
 
 const PAD: f64 = 5.;
-const GAP: f64 = 2.;
 const PILL_FONT: f64 = 10.5;
-const KITE: [(f64, f64); 4] = [(5., 4.4), (18.6, 10.2), (12.2, 12.3), (9.6, 18.6)];
+const KITE: [(f64, f64); 4] = [
+    (TIP.0 * 24., TIP.1 * 24.),
+    (18.6, 10.2),
+    (12.2, 12.3),
+    (9.6, 18.6),
+];
 const TAB_ICON: [&[(f64, f64)]; 3] = [
     &[(2.5, 8.), (10.7, 8.)],
     &[(8., 5.3), (10.7, 8.), (8., 10.7)],
@@ -51,10 +58,6 @@ pub(crate) fn cursor_colour() -> Colour {
     colour(&Prefs)
 }
 
-pub(crate) fn draws() -> bool {
-    carry_desktop::draw::enabled(Prefs.read(carry_desktop::draw::DRAW_KEY).as_deref())
-}
-
 pub(crate) fn set_cursor_colour(chosen: Colour) {
     choose(&mut Prefs, chosen);
 }
@@ -80,6 +83,7 @@ enum Face<'a> {
 pub(crate) struct Marker {
     panel: Retained<NSPanel>,
     at: Placed,
+    cursor: Option<Retained<NSView>>,
     mark: Mark,
     ink: u32,
 }
@@ -147,7 +151,8 @@ impl Marker {
     }
 
     pub(crate) fn showing(at: Placed, mark: Mark, mtm: MainThreadMarker) -> Self {
-        let marker = Self {
+        let mut marker = Self {
+            cursor: None,
             panel: overlay(frame(at.x, at.y, 1., 1., mtm), mtm),
             at,
             mark,
@@ -173,17 +178,24 @@ impl Marker {
         self.ink
     }
 
-    pub(crate) fn place(&mut self, at: Placed, mtm: MainThreadMarker) {
-        self.at = at;
-        self.draw(mtm);
-    }
-
     pub(crate) fn mark(&mut self, mark: Mark, mtm: MainThreadMarker) {
         self.mark = mark;
         self.draw(mtm);
     }
 
-    fn draw(&self, mtm: MainThreadMarker) {
+    fn tip(&self, mtm: MainThreadMarker) -> Option<Point> {
+        let cursor = self.cursor.as_ref()?;
+        let size = self.at.size;
+        let point = NSPoint::new(TIP.0 * size, (1. - TIP.1) * size);
+        let point = self
+            .panel
+            .convertPointToScreen(cursor.convertPoint_toView(point, None));
+        self.panel
+            .isVisible()
+            .then_some((point.x, screen_height(mtm) - point.y))
+    }
+
+    fn draw(&mut self, mtm: MainThreadMarker) {
         let size = self.at.size;
         let scale = size / 24.;
         let em = PILL_FONT * size / CURSOR;
@@ -211,23 +223,32 @@ impl Marker {
             Face::Sign(sign) => (width(sign, &glyph, mtm) + 0.9 * em).max(pill_height),
             Face::Words(text, _) => width(text, &word, mtm) + 1.1 * em,
         };
-        let height = 2. * PAD + size.max(pill_height);
-        let total = match face {
-            Face::Bare => 2. * PAD + size,
-            _ => 2. * PAD + size + GAP + pill_width,
+        let at = self.at;
+        let pill = if matches!(face, Face::Bare) {
+            Rect {
+                x: at.x,
+                y: at.y,
+                width: 0.,
+                height: 0.,
+            }
+        } else {
+            let display =
+                display_at(&displays(mtm), at.tip()).unwrap_or_else(|| super::draw::screen(mtm));
+            at.pill(display, pill_width, pill_height)
         };
-        self.panel.setFrame_display(
-            frame(self.at.x - PAD, self.at.y - PAD, total, height, mtm),
-            true,
-        );
+        let left = at.x.min(pill.x) - PAD;
+        let top = at.y.min(pill.y) - PAD;
+        let total = (at.x + size).max(pill.x + pill.width) - left + PAD;
+        let height = (at.y + size).max(pill.y + pill.height) - top + PAD;
+        self.panel
+            .setFrame_display(frame(left, top, total, height, mtm), true);
         let (root, _) = layered(
             NSRect::new(NSPoint::new(0., 0.), NSSize::new(total, height)),
             mtm,
         );
-        let middle = height - PAD - size / 2.;
         let (cursor, layer) = layered(
             NSRect::new(
-                NSPoint::new(PAD, middle - size / 2.),
+                NSPoint::new(at.x - left, height - (at.y - top) - size),
                 NSSize::new(size, size),
             ),
             mtm,
@@ -240,13 +261,14 @@ impl Marker {
         let fill = ink.CGColor();
         layer.addSublayer(&shape(&kite, Some(&fill), &fill, 3.6 * scale));
         root.addSubview(&cursor);
+        self.cursor = Some(cursor);
         if matches!(face, Face::Bare) {
             self.panel.setContentView(Some(&root));
             return;
         }
         let (pill, paper_layer) = layered(
             NSRect::new(
-                NSPoint::new(PAD + size + GAP, middle - pill_height / 2.),
+                NSPoint::new(pill.x - left, height - (pill.y - top) - pill_height),
                 NSSize::new(pill_width, pill_height),
             ),
             mtm,
@@ -310,36 +332,41 @@ impl Marker {
     }
 }
 
-pub(crate) struct Stop {
-    pub(crate) at: Placed,
-    pub(crate) ghost: Option<usize>,
-}
-
 pub(crate) struct Offer {
     ghosts: Vec<Ghost>,
-    stops: Vec<Stop>,
     marker: Marker,
+    follow: bool,
     talk: bool,
+    handoff: Option<(String, Handoff)>,
 }
 
 impl Offer {
-    pub(crate) fn new(ghosts: Vec<Ghost>, stops: Vec<Stop>, mtm: MainThreadMarker) -> Option<Self> {
-        let first = stops.first()?.at;
-        Some(Self {
-            ghosts,
-            stops,
-            marker: Marker::new(first, mtm),
-            talk: false,
-        })
+    pub(crate) fn new(ghosts: Vec<Ghost>, active: usize, mtm: MainThreadMarker) -> Option<Self> {
+        let ghost = ghosts.get(active)?;
+        for value in &ghosts {
+            value.panel.orderFrontRegardless();
+        }
+        let mut offer = Self::pointing(ghost.at, mtm);
+        offer.follow = ghost.follow;
+        offer.ghosts = ghosts;
+        Some(offer)
     }
 
     pub(crate) fn pointing(at: Placed, mtm: MainThreadMarker) -> Self {
         Self {
             ghosts: Vec::new(),
-            stops: vec![Stop { at, ghost: None }],
             marker: Marker::new(at, mtm),
+            follow: false,
             talk: false,
+            handoff: None,
         }
+    }
+
+    fn visible(&self) -> bool {
+        let visible = |panel: &NSPanel| {
+            panel.isVisible() && panel.isOnActiveSpace() && panel.screen().is_some()
+        };
+        visible(self.marker.panel()) && self.ghosts.iter().all(|ghost| visible(&ghost.panel))
     }
 
     pub(crate) fn hold(
@@ -358,24 +385,22 @@ impl Offer {
         mtm: MainThreadMarker,
         mut retire: impl FnMut() -> Option<OfferExit>,
     ) -> Result<Pick, Box<dyn Error>> {
-        let mut steps = Steps::new(self.stops.len());
-        loop {
-            let pick = hold_keys(app, all, self.talk, &mut retire)?;
-            if pick != Pick::Primary {
-                return Ok(pick);
-            }
-            let accepted = self.stops[steps.at()].ghost;
-            match steps.tab() {
-                Tab::Finish => return Ok(pick),
-                Tab::Next(next) => {
-                    if let Some(ghost) = accepted.and_then(|index| self.ghosts.get(index)) {
-                        ghost.accept();
-                    }
-                    self.marker.place(self.stops[next].at, mtm);
-                    println!("Marker at stop {} of {}", next + 1, self.stops.len());
-                }
-            }
+        self.handoff = None;
+        let active = || frontmost(app) && self.visible();
+        if !active() {
+            return Ok(Pick::Interrupted);
         }
+        let (pick, origin) = hold_keys(all, self.talk, || {
+            retire().or_else(|| (!active()).then_some(OfferExit::ContextChanged))
+        })?;
+        if matches!(pick, Pick::Primary | Pick::All) && !active() {
+            return Ok(Pick::Interrupted);
+        }
+        if pick == Pick::Primary && self.follow {
+            self.handoff = Handoff::new(self.marker.tip(mtm), origin, &displays(mtm))
+                .map(|handoff| (app.to_owned(), handoff));
+        }
+        Ok(pick)
     }
 
     pub(crate) fn talking(&mut self) {
@@ -400,7 +425,16 @@ impl Offer {
         self.marker.mark(Mark::Tab, mtm);
     }
 
-    pub(crate) fn settle(mut self, verified: bool, mtm: MainThreadMarker) {
+    pub(crate) fn settle(mut self, verified: bool, action: AfterTab, mtm: MainThreadMarker) {
+        if let Some((app, handoff)) = &self.handoff
+            && frontmost(app)
+            && self.visible()
+            && let Some((x, y)) = handoff.destination(action, verified, pointer(), &displays(mtm))
+            && self.marker.tip(mtm) == Some((x, y))
+            && let Err(error) = CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, y))
+        {
+            eprintln!("Could not move the pointer to the verified suggestion ({error})");
+        }
         let mut panels = self
             .ghosts
             .iter()

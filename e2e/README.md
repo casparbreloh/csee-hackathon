@@ -137,7 +137,7 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Own write | Selecting an example row commits the cell Carry wrote. The log reports it as Carry's own write, not an example. No offer follows, and the history stays at 2. |
 | Esc | Selecting T-205 offers it. Esc writes nothing. |
 | Disagreement | `Refund` on X-11 and `Exchange` on X-12, then X-13: Carry stays quiet and writes nothing. |
-| Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. Tab through both writes them, and System Events reads them back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
+| Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. One plain Tab fills both fields. System Events reads each value back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
 | Finder | Scan-01 and Scan-02 moved from Inbox to Filed with ⌘C and ⌥⌘V. Selecting Scan-03 offers the move. Tab moves it, and the read-back shows Scan-04 still in Inbox. Carry's own move is not an example, with no new offer. Only the three accepted offers wrote. |
 
 ## What `demo` proves
@@ -216,7 +216,7 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 
 ## What `island` proves
 
-`e2e/island.sh` starts the live shell with `purchase.json` and drives the [Carry island](../crates/desktop/docs/island.md) with real key and mouse events: `input hold ropt 0.06` taps right ⌥, `input type` and `return` chat, and with `E2E_DRAW=1` `input drag X,Y …` draws. Speech goes through `CARRY_SPEECH_TRANSCRIPT`. The data is the fictional purchase table P-100 to P-110. Island screenshots are cropped to the island's logged frame.
+`e2e/island.sh` starts the live shell with `purchase.json` and drives the [Carry island](../crates/desktop/docs/island.md) with real key and mouse events. `input hold ropt 0.06` taps right ⌥. `input type` and `return` send the chat request. Speech goes through `CARRY_SPEECH_TRANSCRIPT`. The data is the fictional purchase table P-100 to P-110. Island screenshots are cropped to the island's logged frame.
 
 | Step | Proves |
 | --- | --- |
@@ -224,8 +224,7 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 | (a) Carry active | Off: `Carry · paused`, and a Finder → Numbers handoff gives no trigger and no offer. A tap still opens the chat without taking the front app. On: the handoff offers again, on the marker only. Esc writes nothing. |
 | (b) chat | P-104 to P-106's Queue selected, "set these to Vendor review": the island answers `Set 3 rows to Vendor review`, three ghosts appear, Numbers stays in front and nothing is written. Tab verifies all three, the island shows done and collapses, and the read-back matches. |
 | (c) question | Supplier to Queue selected for two rows, "set these to Hold": the island asks `Which column gets Hold?`. Key 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |
-| (d) draw hidden | By default the menu has no **Draw mode** and the island never says `Carry · drawing`. With `E2E_DRAW=1` the script sets the `CarryDraw` default and runs the drawing case instead: draw mode maps the table, a dragged ring around P-108 to P-110's Queue marks three cells, "set these to Vendor review" shows three ghosts, and Esc writes nothing. |
-| (e) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows the `not understood` miss. Esc in the chat sends nothing. Only the accepted chat wrote. |
+| (d) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows the `not understood` miss. Esc in the chat sends nothing. Only the accepted chat wrote. |
 
 ## What `chat` proves
 

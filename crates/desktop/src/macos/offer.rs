@@ -3,14 +3,15 @@ use super::{
     finder::Finder,
     numbers::Numbers,
     text::Accessibility,
-    ui::{self, Area, Offer, Pick, Stop},
+    ui::{self, Area, Offer, Pick},
 };
 use carry_agent::{
     Adapter, Change, OfferExit, Plan, Proposal, Step, Target, Trace, receipt, text::Text,
 };
 use carry_desktop::{
-    marker::{Spot, place},
-    preview::Targets,
+    marker::active_marker,
+    preview::{Targets, items},
+    talk::form::FocusedField,
 };
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSWorkspace;
@@ -66,6 +67,14 @@ impl Kind for Numbers {
     }
 }
 
+pub(super) fn for_field(change: &Change, field: &FocusedField) -> Result<Box<dyn Kind>> {
+    if !field.matches(change) {
+        return Err("The requested field changed".into());
+    }
+    let form = Accessibility::bound(&change.app, field.clone())?;
+    Ok(Box::new(Fill(Text::new(form))))
+}
+
 pub(super) fn adapter(change: &Change) -> Result<Box<dyn Kind>> {
     match &change.target {
         Target::Text { .. } => Ok(Box::new(Fill(Text::new(Accessibility::of(Some(
@@ -107,7 +116,7 @@ fn placed(kind: &mut dyn Kind, change: &Change, app: &str) -> Result<Vec<Option<
     loop {
         if ui::frontmost(app) {
             match kind.locate(change) {
-                Ok(areas) if areas.iter().any(Option::is_some) => return Ok(areas),
+                Ok(areas) if active_marker(&change.target, &areas).is_some() => return Ok(areas),
                 Ok(_) => {}
                 Err(error) => {
                     let reason = error.to_string();
@@ -129,37 +138,25 @@ pub(super) fn shown(
     change: &Change,
     areas: &[Option<Area>],
     mtm: MainThreadMarker,
-) -> (Vec<ui::Ghost>, Vec<Stop>) {
-    let screen = ui::screen(mtm);
-    let mut ghosts = Vec::new();
-    let mut stops = Vec::new();
+) -> Option<(Vec<ui::Ghost>, usize)> {
+    let active = active_marker(&change.target, areas)?;
+    let mut ghosts = Vec::with_capacity(areas.len());
     match &change.target {
         Target::Text { fields } => {
-            for (area, field) in areas
-                .iter()
-                .zip(fields)
-                .filter_map(|(area, field)| area.as_ref().map(|area| (area, field)))
-            {
+            for (area, field) in areas.iter().zip(fields) {
+                let area = area.as_ref()?;
+                let ghost = ui::text(area, field, mtm)?;
                 println!(
                     "Showing ghost text for {} at x {:.0}, y {:.0}, {:.0} × {:.0}",
                     field.label, area.x, area.y, area.width, area.height
                 );
-                let ghost = ui::text(area, field, mtm);
-                let spot = Spot::text(&area.rect());
-                stops.push(Stop {
-                    at: place(spot, area.rect(), ghost.end, screen),
-                    ghost: Some(ghosts.len()),
-                });
                 ghosts.push(ghost);
             }
         }
         Target::Cells { row, values, .. } => {
-            let mut last = None;
-            for (area, cell) in areas
-                .iter()
-                .zip(values)
-                .filter_map(|(area, cell)| area.as_ref().map(|area| (area, cell)))
-            {
+            for (area, cell) in areas.iter().zip(values) {
+                let area = area.as_ref()?;
+                let ghost = ui::cell(area, cell, mtm)?;
                 println!(
                     "Showing ghost cell {row} · {}{} at x {:.0}, y {:.0}, {:.0} × {:.0}",
                     cell.column,
@@ -169,28 +166,20 @@ pub(super) fn shown(
                     area.width,
                     area.height
                 );
-                let ghost = ui::cell(area, cell, mtm);
-                last = Some(place(Spot::Cell, area.rect(), ghost.end, screen));
                 ghosts.push(ghost);
             }
-            stops.extend(last.map(|at| Stop { at, ghost: None }));
         }
         Target::File { name, from, to } => {
-            for area in areas.iter().flatten() {
-                println!(
-                    "Showing file move {name} · {from} → {to} at x {:.0}, y {:.0}, {:.0} × {:.0}",
-                    area.x, area.y, area.width, area.height
-                );
-                let ghost = ui::file(area, name, to, mtm);
-                stops.push(Stop {
-                    at: place(Spot::File, area.rect(), ghost.end, screen),
-                    ghost: None,
-                });
-                ghosts.push(ghost);
-            }
+            let area = areas.first()?.as_ref()?;
+            let ghost = ui::file(area, name, to, mtm)?;
+            println!(
+                "Showing file move {name} · {from} → {to} at x {:.0}, y {:.0}, {:.0} × {:.0}",
+                area.x, area.y, area.width, area.height
+            );
+            ghosts.push(ghost);
         }
     }
-    (ghosts, stops)
+    Some((ghosts, active))
 }
 
 pub(super) fn retained(
@@ -199,9 +188,13 @@ pub(super) fn retained(
     move |change| Ok(targets.take(change)?)
 }
 
-pub(super) fn staged(change: &Change, areas: &[Option<Area>], mtm: MainThreadMarker) -> Offer {
-    let (ghosts, stops) = shown(change, areas, mtm);
-    Offer::new(ghosts, stops, mtm).unwrap_or_else(|| ui::anchored(mtm))
+pub(super) fn staged(
+    change: &Change,
+    areas: &[Option<Area>],
+    mtm: MainThreadMarker,
+) -> Option<Offer> {
+    let (ghosts, active) = shown(change, areas, mtm)?;
+    Offer::new(ghosts, active, mtm)
 }
 
 pub(super) struct Staged {
@@ -266,7 +259,7 @@ impl Staged {
             return Ok(None);
         }
         let areas = kind.locate(change)?;
-        Ok(areas.iter().any(Option::is_some).then_some(areas))
+        Ok(active_marker(&change.target, &areas).map(|_| areas))
     }
 
     pub(super) async fn present(
@@ -282,14 +275,29 @@ impl Staged {
             app,
         } = self;
         let change = &plan.changes[shown];
-        let (mut ghosts, stops) = self::shown(change, &areas, mtm);
+        let Some((mut ghosts, active)) = self::shown(change, &areas, mtm) else {
+            return Ok(None);
+        };
+        let mut all = rows.len() > 1;
         for &row in rows.iter().filter(|&&row| row != shown) {
             let more = kinds[row].locate(&plan.changes[row]).unwrap_or_default();
-            ghosts.extend(self::shown(&plan.changes[row], &more, mtm).0);
+            if let Some((extra, _)) = self::shown(&plan.changes[row], &more, mtm) {
+                ghosts.extend(extra);
+            } else {
+                all = false;
+            }
         }
-        let mut offer = Offer::new(ghosts, stops, mtm).ok_or("Nothing to show")?;
+        if rows.len() < plan.changes.len() {
+            let Some(preview) = items(&plan.changes, |_| true) else {
+                return Ok(None);
+            };
+            for item in preview {
+                println!("Offer · {item}");
+            }
+        }
+        let mut offer = Offer::new(ghosts, active, mtm).ok_or("Nothing to show")?;
         let (trace, approval) = Trace::scenario(&plan.changes);
-        let pick = offer.hold(&app, rows.len() > 1, mtm)?;
+        let pick = offer.hold(&app, all, mtm)?;
         let chosen = match pick {
             Pick::Primary => (0..plan.changes.len())
                 .filter(|i| *i == shown || !rows.contains(i))
@@ -335,7 +343,7 @@ impl Staged {
                 }
                 let receipt = receipt(&changes, &applied);
                 println!("{}", receipt.title);
-                offer.settle(receipt.verified, mtm);
+                offer.settle(receipt.verified, ui::AfterTab::Follow, mtm);
                 settled = Some(Settled {
                     offer: format!("{} · {}", change.app, change.summary),
                     receipt,

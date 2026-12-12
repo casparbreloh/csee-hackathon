@@ -1212,6 +1212,10 @@ impl Coordinator {
         if !request.valid() {
             return false;
         }
+        if request::cancels(&request.transcript) {
+            self.interrupt();
+            return false;
+        }
         let correcting = request.correcting();
         let pending = Pending {
             attempt: None,
