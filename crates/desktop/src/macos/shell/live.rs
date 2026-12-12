@@ -233,15 +233,16 @@ pub(super) struct Live {
     learns: bool,
 }
 
-fn said(turn: &Turn) -> String {
-    match turn {
+fn said(turn: &Turn) -> Option<String> {
+    Some(match turn {
         Turn::You(text) => format!("you: {text}"),
         Turn::Answer(lines) => format!("carry: {}", lines.join(" ")),
         Turn::Question { question, .. } => format!("carry asked: {question}"),
         Turn::Reply(text) => format!("carry: {text}"),
         Turn::Missed(miss) => format!("carry missed: {}", miss.word()),
         Turn::Done { line, .. } => format!("carry: {line}"),
-    }
+        Turn::Pending => return None,
+    })
 }
 
 fn now_ms() -> u64 {
@@ -521,7 +522,7 @@ impl Live {
             let front = self.front.borrow();
             (
                 front.island.active(),
-                front.island.history().turns().map(said).collect(),
+                front.island.history().turns().filter_map(said).collect(),
             )
         };
         self.coordinator.situate(Situation {
