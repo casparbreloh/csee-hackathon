@@ -1,4 +1,4 @@
-use carry_agent::{MatchContext, Matcher, model_name, openai_client};
+use carry_agent::{MatchContext, Matcher, openai};
 use std::{error::Error, io};
 
 const USAGE: &str = "Usage: replay_match [--live [--identity KEY]...]";
@@ -18,9 +18,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     _ => return Err(USAGE.into()),
                 }
             }
+            let (client, model) = openai()?;
             Matcher::Description {
-                client: &openai_client()?,
-                model: &model_name(),
+                client: &client,
+                model: &model,
                 identity: &identity,
             }
             .select(&context)

@@ -9,7 +9,7 @@ use self::{
 };
 use carry_agent::{
     Change, Context, Decision, DecisionError, Demonstration, OfferExit, Proposal, PurchaseDesk,
-    Request, Trace, model_name, openai_client,
+    Request, Trace, openai,
 };
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
@@ -122,9 +122,8 @@ pub(super) async fn run() -> Result<()> {
             .await
         }
         Mode::Finder => {
-            let client = openai_client()?;
+            let (client, model) = openai()?;
             run_demo(Finder::open()?, vec![], true, mtm, async |context| {
-                let model = model_name();
                 println!("Checking selection with {model}");
                 Some(Trace::decide(&client, &model, context).await)
             })

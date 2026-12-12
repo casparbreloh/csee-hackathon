@@ -2,8 +2,7 @@ mod cases;
 mod routine;
 
 use carry_agent::{
-    Decision, Langfuse, Matcher, OfferExit, Outcome, RoutineCase, RoutineKind, Trace, model_name,
-    openai_client,
+    Decision, Langfuse, Matcher, OfferExit, Outcome, RoutineCase, RoutineKind, Trace, openai,
 };
 use cases::{Action, Case, cases};
 use serde::Serialize;
@@ -100,9 +99,8 @@ impl Evaluation {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1).peekable();
-    let model = model_name();
     let Some(flag) = args.next() else {
-        let client = openai_client()?;
+        let (client, model) = openai()?;
         let runs = cases().into_iter().map(async |mut case| {
             let (decision, trace) = Trace::decide(&client, &model, &case.input).await;
             let assessment = match decision {
@@ -161,17 +159,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
             Ok(case)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let client = live.then(openai_client).transpose()?;
-    let matcher = match &client {
-        Some(client) => Matcher::Description {
-            client,
-            model: &model,
-            identity: &identity,
-        },
-        None => Matcher::Identity,
+    let provider = live.then(openai).transpose()?;
+    let (matcher, model) = match &provider {
+        Some((client, model)) => (
+            Matcher::Description {
+                client,
+                model,
+                identity: &identity,
+            },
+            model.as_str(),
+        ),
+        None => (Matcher::Identity, "identity"),
     };
     evaluate(
-        if live { &model } else { "identity" },
+        model,
         fixtures
             .into_iter()
             .map(|case| routine::replay(case, matcher)),

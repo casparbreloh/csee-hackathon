@@ -1,4 +1,4 @@
-use carry_model::{OpenAI, completed_openai_text, model_name, openai_client};
+use carry_model::{OpenAI, completed_openai_text, openai};
 use rig_core::completion::CompletionRequest;
 
 use super::{DecisionProvider, DecisionRequest, ProviderReply, ProviderUnavailable};
@@ -12,7 +12,8 @@ pub struct OpenAiDecisionProvider {
 
 impl OpenAiDecisionProvider {
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
-        Ok(Self::new(openai_client()?, model_name()))
+        let (client, model) = openai()?;
+        Ok(Self::new(client, model))
     }
 
     pub fn new(client: OpenAI, model: String) -> Self {
