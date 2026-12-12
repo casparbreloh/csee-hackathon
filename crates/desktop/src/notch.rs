@@ -170,7 +170,7 @@ fn idle(island: &Island) -> Face {
             Hint::Allow(_) => "tap to chat",
         };
         return Face {
-            left: Some(Mark::Glyph(Glyph::Cursor)),
+            left: None,
             right: Some(Mark::Words(words.into())),
             below: Below::Nothing,
         };
@@ -230,7 +230,7 @@ pub fn face(island: &Island, listened_ms: u64) -> Face {
             },
         },
         View::Thinking { .. } => Face {
-            left: Some(Mark::Glyph(Glyph::Cursor)),
+            left: None,
             right: Some(Mark::Glyph(Glyph::Dots)),
             below: Below::Nothing,
         },
