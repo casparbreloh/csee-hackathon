@@ -282,13 +282,34 @@ pub fn answer(changes: &[Change]) -> Vec<String> {
 }
 
 pub fn remembered(rule: &Rule) -> Vec<String> {
-    let place = match rule {
-        Rule::Cells { app, table, .. } | Rule::Never { app, table, .. } => {
-            format!("{table} · {app}")
+    match rule {
+        Rule::Cells {
+            app,
+            table,
+            when,
+            column,
+            value,
+        } => vec![
+            format!("Remember {} → {value}", when.value),
+            format!("{} → {column} · {table} · {app}", when.column),
+        ],
+        Rule::Never {
+            app,
+            table,
+            column,
+            value,
+            ..
+        } => vec![
+            format!("Never suggest {value}"),
+            format!("{column} · {table} · {app}"),
+        ],
+        Rule::Form { app, label, value } => {
+            vec![format!("Remember {label} → {value}"), app.clone()]
         }
-        other => other.app().to_owned(),
-    };
-    vec![format!("Remember: {}", rule.describe()), place]
+        Rule::File { app, from, to } => {
+            vec![format!("Remember {from} → {to}"), format!("Files · {app}")]
+        }
+    }
 }
 
 pub fn recalls(text: &str) -> bool {

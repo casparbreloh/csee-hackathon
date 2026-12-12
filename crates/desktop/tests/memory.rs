@@ -27,8 +27,8 @@ fn the_island_shows_a_parsed_rule_in_plain_words() {
     assert_eq!(
         remembered(&renewal()),
         [
-            "Remember: Category Renewal → Queue Purchasing".to_owned(),
-            "Lantern requests · Numbers".to_owned(),
+            "Remember Renewal → Purchasing".to_owned(),
+            "Category → Queue · Lantern requests · Numbers".to_owned(),
         ]
     );
 }

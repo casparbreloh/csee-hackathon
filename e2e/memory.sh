@@ -204,7 +204,7 @@ mark
 "$E2E_INPUT" hold tab 1.6
 wait_next '^Corrected$' 20
 check "(a) holding Tab corrects the suggestion" $? "$(grep -E '^(Heard|Talk|Corrected|Carry)' "$LOG" | tail -3 | paste -sd ';' -)" || finish
-grep '^Offer change: ' "$LOG" | tail -1 | grep '"row":"L-504"' | grep -q '"value":"Purchasing"'
+wait_next '^Offer change: .*"row":"L-504".*"value":"Purchasing"' 10
 check "(a) the ghost now says Purchasing" $? "$(grep '^Offer change: ' "$LOG" | tail -1)"
 empty 6 && ! memory_has Renewal
 check "(a) nothing written or remembered before Tab" $?
@@ -259,7 +259,7 @@ select_range D8
 nap 2
 mark
 ask "remember: new vendors go to Vendor review"
-wait_next "^Island: answer · Remember: $RULE_VENDOR$" 15
+wait_next "^Island: answer · Remember New vendor → Vendor review$" 15
 check "(c) the island shows the parsed rule" $? "$(grep -E '^(Chat|Talk|Island|Carry)' "$LOG" | tail -3 | paste -sd ';' -)" || finish
 wait_next '^Remember shown: ' 5
 island_shot remember
@@ -334,9 +334,10 @@ osascript -e 'on run {dir}' -e 'tell application "Finder"' -e 'activate' \
     -e 'set here to folder (POSIX file dir as alias)' \
     -e 'select {file "L-601.txt" of here, file "L-602.txt" of here}' -e 'end tell' -e 'end run' "$DEMO/$INTAKE" > /dev/null 2>&1
 nap 1
-PICKED=$(osascript -e 'tell application "Finder" to get name of every item of (get selection)' 2>&1)
+PICKED=$(osascript -e 'tell application "Finder"' -e 'set out to {}' -e 'repeat with picked in (get selection as alias list)' \
+    -e 'set end of out to name of (info for picked)' -e 'end repeat' -e 'return out' -e 'end tell' 2>&1)
 [ "$PICKED" = "L-601.txt, L-602.txt" ]
-check "(e) two files are selected in Finder" $? "$PICKED" || finish
+check "(e) two files are selected in Finder" $? "$PICKED"
 WRITES=$(writes)
 ask "move these to Vendor review"
 wait_next '^Offer shown: 2 changes' 15
