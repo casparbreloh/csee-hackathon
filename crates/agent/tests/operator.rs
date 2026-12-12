@@ -441,6 +441,33 @@ async fn write_applies_an_expected_change_through_its_adapter_with_precheck_and_
 }
 
 #[tokio::test]
+async fn a_verified_write_is_not_read_back_again_before_the_final_verification() {
+    let mut run = Run::new();
+    run.writes = true;
+    let pilot = Script::new([vec![step(Act::Write { write: 0 }, None)]]);
+    let (report, _) = run.go(pilot, &never).await;
+    assert!(report.verified());
+    assert_eq!(
+        run.world.borrow().reads,
+        3,
+        "precheck, the executor's own read-back, final verification"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_plan_is_a_mismatch_that_gets_one_replan() {
+    let run = Run::new();
+    let pilot = Script::new([Vec::new(), fill()]);
+    let mismatches = pilot.mismatches.clone();
+    let (report, _) = run.go(pilot, &never).await;
+    assert!(report.verified());
+    assert_eq!(
+        mismatches.borrow()[1].as_deref(),
+        Some("the plan had no action")
+    );
+}
+
+#[tokio::test]
 async fn write_is_refused_for_a_change_whose_adapter_only_reads() {
     let run = Run::new();
     let pilot = Script::new([vec![step(Act::Write { write: 0 }, None)], fill()]);

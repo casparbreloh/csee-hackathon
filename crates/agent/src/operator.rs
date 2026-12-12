@@ -388,9 +388,12 @@ fn verify<E>(steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
     execute(&mut performed)
 }
 
-fn all_hold<E: fmt::Display>(steps: &mut [Step<'_, E>]) -> Result<bool, String> {
-    for (change, adapter) in steps.iter_mut() {
-        if !adapter.holds(change).map_err(|error| error.to_string())? {
+fn all_hold<E: fmt::Display>(
+    steps: &mut [Step<'_, E>],
+    verified: Option<usize>,
+) -> Result<bool, String> {
+    for (index, (change, adapter)) in steps.iter_mut().enumerate() {
+        if Some(index) != verified && !adapter.holds(change).map_err(|error| error.to_string())? {
             return Ok(false);
         }
     }
@@ -435,7 +438,7 @@ impl<P: Pilot, D: Screen + Hands> Operator<P, D> {
         let start = Instant::now();
         let mut turns = Vec::new();
         let mut calls = 0;
-        let stop = match all_hold(steps) {
+        let stop = match all_hold(steps, None) {
             Ok(true) => Stop::AlreadyDone,
             Ok(false) => {
                 self.drive(task, steps, (&mut turns, &mut calls), (start, abort), seen)
@@ -550,10 +553,10 @@ impl<P: Pilot, D: Screen + Hands> Operator<P, D> {
             };
             *calls += 1;
             let mut think = thinking.elapsed();
-            if batch.steps.is_empty() {
-                return Stop::Failed("the model planned no action".into());
-            }
-            let mut missed = None;
+            let mut missed = batch
+                .steps
+                .is_empty()
+                .then(|| "the plan had no action".to_owned());
             let count = batch.steps.len().min(BATCH);
             for (index, planned) in batch.steps.into_iter().take(BATCH).enumerate() {
                 if let Some(stop) = self.halted(turns, start, abort) {
@@ -586,8 +589,14 @@ impl<P: Pilot, D: Screen + Hands> Operator<P, D> {
                     || planned.expect.is_none()
                     || unmet.is_some()
                     || by == Some(Actuator::Adapter);
-                let holds =
-                    refused.is_none() && !finished && settled && all_hold(steps).unwrap_or(false);
+                let written = match (&planned.act, by) {
+                    (Act::Write { write }, Some(Actuator::Adapter)) => Some(*write),
+                    _ => None,
+                };
+                let holds = refused.is_none()
+                    && !finished
+                    && settled
+                    && all_hold(steps, written).unwrap_or(false);
                 let unmet = unmet.filter(|_| !holds);
                 let turn = Turn {
                     act: planned.act,
@@ -628,6 +637,7 @@ Address elements by id:
 - {\"focus\": id} focuses an element. {\"select_row\": id} selects a row or cell.
 - {\"type\": \"...\"} types into the focused element. {\"key\": name} presses return, tab, delete, space or an arrow.
 - {\"write\": n} applies expected change n through Carry's own verified adapter, which checks the item and reads it back. Prefer it for any change listed with write true. It needs no selection or typing, only that the change's app and window are in front, so it can directly follow, in the same batch, the action that brings that window to front.
+When every expected change is writable and its window is already in front, the whole plan is just those writes: do not click, select or type first.
 - {\"click\": {\"x\", \"y\"}} clicks a pixel. Use it only for things that have no id, such as a spreadsheet cell or a canvas.
 - {\"done\": true} means every expected change is now visible.
 Give each action an expect when its effect can be read back: {\"id\": id, \"value\": \"...\"} for the element's value after the action, or {\"window\": \"title\"} for the front window's title. Use null when nothing can be read back.
