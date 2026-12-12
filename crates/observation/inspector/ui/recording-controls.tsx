@@ -18,7 +18,6 @@ export function RecordingControls({ recording, available, purchaseMode, onRecord
       <Button size="xs" variant={recording.status === 'ready' ? 'filled' : 'default'} disabled={recording.status !== 'ready'} leftSection={<IconDownload size={15}/>} onClick={onDownload}>Download</Button>
     </div>
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted" role="status">
-      {recording.status === 'idle' && <span>Use fictional data. Nothing is saved automatically.</span>}
       {recording.status === 'recording' && <><Badge color="red" variant="light" size="sm" tt="none">Recording</Badge><span>{recording.count} events</span></>}
       {recording.status === 'ready' && <><Badge color="teal" variant="light" size="sm" tt="none">{purchaseMode ? 'Ready to replay' : 'Ready to download'}</Badge><span>{recording.count} events</span></>}
       {recording.status === 'incomplete' && <><Badge color="yellow" variant="light" size="sm" tt="none">Incomplete</Badge><span>{recording.reason} Record again to download.</span></>}
