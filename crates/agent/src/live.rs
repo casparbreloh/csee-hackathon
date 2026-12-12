@@ -1,5 +1,7 @@
 use crate::{
-    Change, Executed, Matcher, OfferExit, Prepared, Routine, RoutineOffer, Trace, text::Slot,
+    Change, Executed, Matcher, OfferExit, Prepared, Routine, RoutineOffer, Trace,
+    learn::{self, Landing, Learned, ObservedEdit},
+    text::Slot,
     text::same_label,
 };
 use carry_observation::{
@@ -17,6 +19,7 @@ use std::{
 };
 
 const REMEMBERED: usize = 256;
+const LEARNED: &str = "learned";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -185,7 +188,7 @@ impl SlotTemplate {
     }
 }
 
-fn position(header: &[String], name: &str) -> Option<usize> {
+pub(crate) fn position(header: &[String], name: &str) -> Option<usize> {
     let mut found = header
         .iter()
         .enumerate()
@@ -320,6 +323,42 @@ impl RoutineTemplate {
         Routine::from_json(&bytes).ok()?;
         Some((bytes, revision(row)))
     }
+}
+
+#[derive(Clone)]
+enum Source {
+    Workflow(RoutineTemplate),
+    Learned(Learned),
+}
+
+impl Source {
+    fn anchor(&self) -> &str {
+        match self {
+            Self::Workflow(template) => template.anchor(),
+            Self::Learned(learned) => learned.app(),
+        }
+    }
+
+    fn reads_focus(&self) -> bool {
+        match self {
+            Self::Workflow(template) => template.reads_focus(),
+            Self::Learned(learned) => learned.reads_focus(),
+        }
+    }
+
+    fn model(&self) -> bool {
+        match self {
+            Self::Workflow(template) => template.model,
+            Self::Learned(_) => false,
+        }
+    }
+
+    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Vec<u8>, u64)> {
+        match self {
+            Self::Workflow(template) => template.build(item, session, desk),
+            Self::Learned(learned) => learned.build(item, session, desk),
+        }
+    }
 
     fn fresh<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<Routine> {
         Routine::from_json(&self.build(item, session, desk)?.0).ok()
@@ -348,7 +387,7 @@ struct Key {
 }
 
 struct Pending {
-    template: usize,
+    source: Source,
     identity: Identity,
     evidence: Evidence,
     deadline_ms: u64,
@@ -357,7 +396,7 @@ struct Pending {
 
 struct Context {
     generation: u64,
-    template: RoutineTemplate,
+    source: Source,
     identity: Identity,
     evidence: Evidence,
     deadline_ms: u64,
@@ -410,7 +449,7 @@ impl Offered {
     }
 
     pub fn app(&self) -> &str {
-        self.context.template.anchor()
+        self.context.source.anchor()
     }
 
     pub fn trace_id(&self) -> &str {
@@ -433,6 +472,7 @@ pub struct Coordinator {
     decided: HashSet<Key>,
     order: VecDeque<Key>,
     links: VecDeque<(String, Evidence)>,
+    history: learn::History,
 }
 
 fn revision(row: &[String]) -> u64 {
@@ -479,20 +519,11 @@ impl Coordinator {
             .map(|fact| fact.observed_at_ms)
             .max()
             .unwrap_or_default();
-        let kept = self.in_flight.as_ref() == Some(&identity)
-            || self.pending.as_ref().is_some_and(|pending| {
-                pending.identity == identity && pending.deadline_ms >= matched_ms
-            })
-            || self.warm.as_ref().is_some_and(|warm| {
-                warm.context.identity == identity && warm.context.deadline_ms >= matched_ms
-            });
-        if kept {
+        if self.keeps(&identity, matched_ms) {
             return true;
         }
-        self.generation += 1;
-        self.warm = None;
-        self.pending = Some(Pending {
-            template,
+        self.start(Pending {
+            source: Source::Workflow(self.templates[template].clone()),
             identity,
             evidence: Evidence {
                 workflow_id: trigger.candidate.workflow_id,
@@ -506,15 +537,66 @@ impl Coordinator {
         true
     }
 
+    pub fn record(&mut self, edit: ObservedEdit) -> bool {
+        self.history.record(edit)
+    }
+
+    pub fn history(&self) -> &learn::History {
+        &self.history
+    }
+
+    pub fn forget(&mut self) {
+        self.history.clear();
+    }
+
+    pub fn land(&mut self, landing: Landing) -> bool {
+        let Some(learned) = self.history.learned(&landing) else {
+            return false;
+        };
+        let identity = Identity {
+            item: landing.item.as_str().to_owned(),
+            session: landing.session_id.clone(),
+        };
+        if self.keeps(&identity, landing.at_ms) {
+            return true;
+        }
+        let evidence = Evidence {
+            workflow_id: LEARNED.to_owned(),
+            session_id: landing.session_id,
+            cursor: landing.at_ms,
+            evidence_event_ids: learned.evidence(),
+        };
+        self.start(Pending {
+            source: Source::Learned(learned),
+            identity,
+            evidence,
+            deadline_ms: landing.expires_at_ms,
+            tried: false,
+        });
+        true
+    }
+
+    fn keeps(&self, identity: &Identity, at_ms: u64) -> bool {
+        self.in_flight.as_ref() == Some(identity)
+            || self.pending.as_ref().is_some_and(|pending| {
+                pending.identity == *identity && pending.deadline_ms >= at_ms
+            })
+            || self.warm.as_ref().is_some_and(|warm| {
+                warm.context.identity == *identity && warm.context.deadline_ms >= at_ms
+            })
+    }
+
+    fn start(&mut self, pending: Pending) {
+        self.generation += 1;
+        self.warm = None;
+        self.pending = Some(pending);
+    }
+
     pub fn waiting(&self) -> Option<&str> {
         self.pending
             .as_ref()
-            .map(|pending| self.templates[pending.template].anchor())
-            .or_else(|| {
-                self.warm
-                    .as_ref()
-                    .map(|warm| warm.context.template.anchor())
-            })
+            .map(|pending| pending.source.anchor())
+            .or_else(|| self.warm.as_ref().map(|warm| warm.context.source.anchor()))
     }
 
     pub fn prepared(&self) -> bool {
@@ -539,7 +621,7 @@ impl Coordinator {
         if let Some(warm) = &self.warm {
             if now_ms > warm.context.deadline_ms || warm.context.generation != self.generation {
                 self.warm = None;
-            } else if !desk.frontmost(warm.context.template.anchor()) {
+            } else if !desk.frontmost(warm.context.source.anchor()) {
                 return None;
             } else {
                 let Warm {
@@ -561,15 +643,15 @@ impl Coordinator {
             self.pending = None;
             return None;
         }
-        let template = &self.templates[pending.template];
-        if !desk.frontmost(template.anchor()) {
-            if pending.tried || template.reads_focus() {
+        let source = &pending.source;
+        if !desk.frontmost(source.anchor()) {
+            if pending.tried || source.reads_focus() {
                 return None;
             }
             pending.tried = true;
         }
         let Identity { item, session, .. } = &pending.identity;
-        let (routine, revision) = template.build(item, session, desk)?;
+        let (routine, revision) = pending.source.build(item, session, desk)?;
         let key = Key {
             item: item.clone(),
             session: session.clone(),
@@ -583,7 +665,7 @@ impl Coordinator {
         Some(Ready {
             context: Context {
                 generation: self.generation,
-                template: self.templates[pending.template].clone(),
+                source: pending.source,
                 identity: pending.identity,
                 evidence: pending.evidence,
                 deadline_ms: pending.deadline_ms,
@@ -609,7 +691,7 @@ impl Coordinator {
         };
         let attempts = [
             Some(Matcher::Identity),
-            model.filter(|_| context.template.model),
+            model.filter(|_| context.source.model()),
         ];
         let mut outcome = (None, None);
         for matcher in attempts.into_iter().flatten() {
@@ -673,7 +755,7 @@ impl Coordinator {
         if context.generation != self.generation || now_ms > context.deadline_ms {
             return None;
         }
-        let anchor = context.template.anchor();
+        let anchor = context.source.anchor();
         if !desk.frontmost(anchor) {
             self.warm = Some(Warm {
                 context,
@@ -684,7 +766,7 @@ impl Coordinator {
             return None;
         }
         let Identity { item, session, .. } = &context.identity;
-        let Some(current) = context.template.fresh(item, session, desk) else {
+        let Some(current) = context.source.fresh(item, session, desk) else {
             self.remember(key);
             return None;
         };
@@ -730,7 +812,7 @@ impl Coordinator {
             return (Err(Declined::Changed), trace);
         }
         let Identity { item, session, .. } = &context.identity;
-        let Some(current) = context.template.fresh(item, session, desk) else {
+        let Some(current) = context.source.fresh(item, session, desk) else {
             offer.end(OfferExit::RefreshError);
             return (Err(Declined::Unread), trace);
         };
