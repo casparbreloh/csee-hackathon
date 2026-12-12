@@ -14,11 +14,12 @@ use super::{
     offer::{self, Kind},
     ui::AgentCursor,
 };
+use carry_agent::operator::warm;
 use carry_agent::{
     Adapter, Change, OpenAI, Step, Target,
     operator::{
-        Act, Actuator, Demonstration, Expect, Failure, Handled, Hands, Limits, ModelPilot,
-        Observation, Operator, Screen, Stop, Task, Turn,
+        Act, Actuator, Demonstration, Detail, Edited, Expect, Failure, Handled, Hands, Limits,
+        ModelPilot, Observation, Operator, Replay, Screen, Stop, Task, Tier, Turn,
     },
     receipt,
 };
@@ -27,7 +28,7 @@ use carry_desktop::{
     marks::{MAX_PIXELS, View},
 };
 use carry_observation::{
-    changes::ChangeConfig,
+    changes::{ChangeConfig, Edit},
     demonstrations::{NoKeyframes, Recorder},
 };
 use objc2::MainThreadMarker;
@@ -117,6 +118,8 @@ struct Shown {
     steps: Vec<String>,
     #[serde(default)]
     keyframes: Vec<PathBuf>,
+    #[serde(default)]
+    edits: Vec<Edited>,
 }
 
 fn recorded(case: &str) -> Result<Demonstration> {
@@ -127,7 +130,26 @@ fn recorded(case: &str) -> Result<Demonstration> {
         .find(|found| found.id == case)
         .ok_or_else(|| format!("No recorded demonstration {case}"))?;
     let (steps, keyframes) = recorder.store().demonstration(found)?.operator_input();
-    Ok(Demonstration { steps, keyframes })
+    let edits = found.steps.iter().map(edited).collect();
+    Ok(Demonstration {
+        steps,
+        keyframes,
+        edits,
+    })
+}
+
+fn edited(step: &carry_observation::demonstrations::Step) -> Edited {
+    let (role, label) = match &step.change {
+        Edit::Field { label, role, .. } => (role.clone(), label.clone()),
+        Edit::Cell { column, .. } => (None, Some(column.clone())),
+        Edit::FileMove { .. } => (None, None),
+    };
+    Edited {
+        app: step.app.name.clone(),
+        window: step.window.clone(),
+        role,
+        label,
+    }
 }
 
 fn demonstration(shown: Shown, folder: &Path) -> Result<Demonstration> {
@@ -138,6 +160,7 @@ fn demonstration(shown: Shown, folder: &Path) -> Result<Demonstration> {
             .iter()
             .map(|path| fs::read(folder.join(path)))
             .collect::<std::io::Result<_>>()?,
+        edits: shown.edits,
     })
 }
 
@@ -257,7 +280,9 @@ pub(super) async fn run(
         .into_iter()
         .map(|(surface, can)| (surface, can && writes))
         .unzip();
+    let warming = (setting("CARRY_OPERATOR_WARM", 1) != 0).then(|| warm(&client));
     tokio::time::sleep(Duration::from_secs(setting("CARRY_OPERATOR_SETTLE", 2))).await;
+    let warmed = warming.map(|warming| warming.is_finished());
     let screen = main_screen(mtm);
     let limits = Limits {
         steps: setting("CARRY_OPERATOR_STEPS", Limits::default().steps),
@@ -267,6 +292,15 @@ pub(super) async fn run(
     let effort = Some(setting("CARRY_OPERATOR_EFFORT", "low".to_owned())).filter(|e| !e.is_empty());
     let replan = Some(setting("CARRY_OPERATOR_REPLAN_EFFORT", "medium".to_owned()))
         .filter(|e| !e.is_empty());
+    let fallback = env::var("CARRY_OPERATOR_FALLBACK_MODEL")
+        .ok()
+        .filter(|fallback| !fallback.trim().is_empty() && *fallback != model);
+    let detail = match setting("CARRY_OPERATOR_DETAIL", "high".to_owned()).as_str() {
+        "low" => Detail::Low,
+        "hidden" => Detail::Hidden,
+        _ => Detail::High,
+    };
+    let replay = setting("CARRY_OPERATOR_REPLAY", 1) != 0;
     println!(
         "Operating with {model} (reasoning {effort:?}, {}, Esc stops): {}",
         if real_mouse {
@@ -277,7 +311,13 @@ pub(super) async fn run(
         task.goal
     );
     let mut operator = Operator {
-        pilot: ModelPilot::new(client, &model, effort.clone()).replanning_at(replan),
+        pilot: Replay::new(
+            ModelPilot::new(client, &model, effort.clone())
+                .replanning_at(replan)
+                .falling_back_to(fallback.clone())
+                .seeing(detail),
+            window.clone().filter(|_| replay),
+        ),
         desk: Mac {
             display: Display {
                 shots: env::var_os("CARRY_OPERATOR_SHOTS").map(PathBuf::from),
@@ -294,7 +334,12 @@ pub(super) async fn run(
         },
         limits,
         writable,
-        demonstration: shown,
+        demonstration: shown.map(|mut shown| {
+            if !replay {
+                shown.edits.clear();
+            }
+            shown
+        }),
     };
     let escape = escape_watch();
     let mut shown = 0;
@@ -359,6 +404,10 @@ pub(super) async fn run(
             .collect();
     let summary = json!({
         "model": model,
+        "fallback": fallback,
+        "detail": format!("{detail:?}").to_lowercase(),
+        "warmed": warmed,
+        "replayed": operator.pilot.replayed,
         "effort": effort,
         "stop": format!("{:?}", report.stop),
         "verified": report.verified(),
@@ -379,13 +428,16 @@ pub(super) async fn run(
                 "encode_ms": ms(looked.encode),
                 "bytes": looked.bytes,
             })).collect::<Vec<_>>(),
-            "model": operator.pilot.timings.iter().map(|timing| json!({
+            "model": operator.pilot.inner.timings().iter().map(|timing| json!({
+                "tier": match timing.model {
+                    Tier::Planning => "planning",
+                    Tier::Fallback => "fallback",
+                },
                 "encode_ms": ms(timing.encode),
-                "first_event_ms": timing.first_event.map(ms),
                 "first_text_ms": timing.first_text.map(ms),
                 "first_step_ms": timing.first_step.map(ms),
                 "total_ms": ms(timing.total),
-                "parse_ms": ms(timing.parse),
+                "finished": timing.finished,
                 "input_tokens": timing.input_tokens,
                 "output_tokens": timing.output_tokens,
             })).collect::<Vec<_>>(),

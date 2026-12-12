@@ -2,7 +2,8 @@ pub mod json;
 mod responses;
 
 pub use responses::{
-    Detail, Output, Response, Screenshot, Streaming, respond, respond_seeing, stream_seeing, warm,
+    Chunk, Detail, Output, Response, Screenshot, Streaming, respond, respond_seeing, stream_seeing,
+    warm,
 };
 pub use rig_core::providers::openai::OpenAI;
 use rig_core::providers::openai::OpenAIConfig;

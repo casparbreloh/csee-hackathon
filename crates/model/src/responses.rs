@@ -12,7 +12,13 @@ use serde_json::json;
 use std::{
     future::poll_fn,
     pin::Pin,
+    sync::OnceLock,
     time::{Duration, Instant},
+};
+use tokio::{
+    runtime::{self, Runtime},
+    sync::mpsc,
+    task::JoinHandle,
 };
 
 pub enum Output {
@@ -113,10 +119,16 @@ pub async fn respond_seeing(
     send(client, model, request).await
 }
 
+pub enum Chunk {
+    Text(String),
+    Finished(Response),
+    Failed(Option<http::StatusCode>),
+}
+
 pub struct Streaming {
-    reply: CompletionStream,
+    chunks: mpsc::UnboundedReceiver<(Duration, Chunk)>,
+    task: JoinHandle<()>,
     started: Instant,
-    first_event: Option<Duration>,
 }
 
 impl Streaming {
@@ -124,31 +136,56 @@ impl Streaming {
         self.started
     }
 
-    pub fn first_event(&self) -> Option<Duration> {
-        self.first_event
+    pub async fn next(&mut self) -> Option<(Duration, Chunk)> {
+        self.chunks.recv().await
     }
 
-    pub async fn text(&mut self) -> Option<Result<String, Option<http::StatusCode>>> {
-        loop {
-            let item = poll_fn(|cx| Pin::new(&mut self.reply).poll_next(cx)).await?;
-            self.first_event
-                .get_or_insert_with(|| self.started.elapsed());
-            match item {
-                Ok(Item::Event(StreamEvent::Text { text, .. })) => return Some(Ok(text)),
-                Ok(_) => {}
-                Err(error) => return Some(Err(error.provider_response_status())),
+    pub fn arrived(&mut self) -> Option<(Duration, Chunk)> {
+        self.chunks.try_recv().ok()
+    }
+}
+
+impl Drop for Streaming {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn background() -> &'static Runtime {
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("carry-model")
+            .enable_all()
+            .build()
+            .unwrap_or_else(|error| panic!("could not start the model runtime: {error}"))
+    })
+}
+
+async fn relay(
+    mut reply: CompletionStream,
+    started: Instant,
+    chunks: mpsc::UnboundedSender<(Duration, Chunk)>,
+) {
+    let send = |chunk| chunks.send((started.elapsed(), chunk)).is_ok();
+    while let Some(item) = poll_fn(|cx| Pin::new(&mut reply).poll_next(cx)).await {
+        let open = match item {
+            Ok(Item::Event(StreamEvent::Text { text, .. })) => send(Chunk::Text(text)),
+            Ok(_) => true,
+            Err(error) => {
+                send(Chunk::Failed(error.provider_response_status()));
+                return;
             }
+        };
+        if !open {
+            return;
         }
     }
-
-    pub async fn finish(self) -> Result<Response, Option<http::StatusCode>> {
-        let reply = self
-            .reply
-            .finish()
-            .await
-            .map_err(|error| error.provider_response_status())?;
-        Ok(answered(&reply))
-    }
+    send(match reply.finish().await {
+        Ok(reply) => Chunk::Finished(answered(&reply)),
+        Err(error) => Chunk::Failed(error.provider_response_status()),
+    });
 }
 
 pub fn stream_seeing(
@@ -164,15 +201,19 @@ pub fn stream_seeing(
         .completion(model)
         .stream(request)
         .map_err(|error| error.provider_response_status())?;
+    let started = Instant::now();
+    let (sender, chunks) = mpsc::unbounded_channel();
+    let task = background().spawn(relay(reply, started, sender));
     Ok(Streaming {
-        reply,
-        started: Instant::now(),
-        first_event: None,
+        chunks,
+        task,
+        started,
     })
 }
 
-pub async fn warm(client: &OpenAI) -> bool {
-    client.verify().await.is_ok()
+pub fn warm(client: &OpenAI) -> JoinHandle<bool> {
+    let client = client.clone();
+    background().spawn(async move { client.verify().await.is_ok() })
 }
 
 async fn send(
