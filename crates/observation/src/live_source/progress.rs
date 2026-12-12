@@ -164,7 +164,13 @@ impl WorkflowProgress {
                 };
                 self.step(state, label, signal, &[event.into()]);
             }
-            Transition::Candidate(candidate) => {
+            Transition::Candidate {
+                candidate,
+                bind_fact,
+            } => {
+                if bind_fact.is_some() {
+                    self.steps.clear();
+                }
                 self.step(
                     Candidate,
                     "Candidate ready",
