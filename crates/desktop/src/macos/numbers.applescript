@@ -35,7 +35,7 @@ tell application id "com.apple.Numbers"
         return id of book
     end if
 
-    if operation is "grid" or operation is "write" then
+    if operation is "grid" or operation is "write" or operation is "layout" then
         try
             if (count of documents) is 0 then return "error:No Numbers document is open"
             if bookID is "" then
@@ -52,12 +52,30 @@ tell application id "com.apple.Numbers"
             if (count of found) is 0 then return "error:No table named " & tableName
             if (count of found) > 1 then return "error:More than one table named " & tableName
             tell item 1 of found
+                if operation is "layout" then
+                    set {tableLeft, tableTop} to position
+                    set columnWidths to width of every column
+                    set rowHeights to height of every row
+                    set widths to {}
+                    repeat with i from 1 to count of columnWidths
+                        set end of widths to (round ((item i of columnWidths) * 100))
+                    end repeat
+                    set heights to {}
+                    repeat with i from 1 to count of rowHeights
+                        set end of heights to (round ((item i of rowHeights) * 100))
+                    end repeat
+                    set AppleScript's text item delimiters to ","
+                    set widths to widths as text
+                    set heights to heights as text
+                    set AppleScript's text item delimiters to (character id 31)
+                    return "layout:" & ({round (tableLeft * 100), round (tableTop * 100), widths, heights} as text)
+                end if
                 if operation is "grid" then
                     set across to column count
                     set flat to value of every cell
                     set texts to {}
                     repeat with entry in flat
-                        set end of texts to my plain(contents of entry)
+                        set end of texts to my cellText(contents of entry)
                     end repeat
                     set AppleScript's text item delimiters to (character id 31)
                     return "grid:" & across & (character id 31) & (texts as text)
@@ -65,8 +83,8 @@ tell application id "com.apple.Numbers"
                 considering case
                     repeat with edit in edits
                         set {r, c, rowKey, oldValue, newValue} to contents of edit
-                        if my plain(value of cell 1 of row r) is not rowKey then return "changed"
-                        if my plain(value of cell c of row r) is not oldValue then return "changed"
+                        if my cellText(value of cell 1 of row r) is not rowKey then return "changed"
+                        if my cellText(value of cell c of row r) is not oldValue then return "changed"
                         if formula of cell c of row r is not missing value then return "changed"
                     end repeat
                 end considering
@@ -108,7 +126,7 @@ tell application id "com.apple.Numbers"
     end try
 end tell
 
-on plain(entry)
+on cellText(entry)
     if entry is missing value then return ""
     return entry as text
-end plain
+end cellText

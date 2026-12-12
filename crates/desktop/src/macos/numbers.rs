@@ -5,7 +5,7 @@ use agent_desktop_core::{
 use agent_desktop_macos::MacOSAdapter;
 use carry_agent::{
     Adapter, Cell, Change, Context, Request, Target,
-    table::{Edit, Sheet, Table},
+    table::{Edit, Sheet, Table, place},
 };
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleScript, NSDictionary, NSPoint, NSString};
@@ -60,7 +60,15 @@ fn edit(operation: &str, id: &str, table: &str, edits: &[Edit]) -> Result<String
     reply
         .and_then(|r| r.stringValue())
         .map(|s| s.to_string())
-        .ok_or_else(|| format!("Numbers {operation} failed: {error:?}").into())
+        .ok_or_else(|| {
+            let message = error
+                .and_then(|error| {
+                    error.objectForKey(&NSString::from_str("NSAppleScriptErrorMessage"))
+                })
+                .and_then(|message| message.downcast::<NSString>().ok())
+                .map_or_else(|| "unknown error".to_owned(), |message| message.to_string());
+            format!("Numbers {operation} failed: {message}").into()
+        })
 }
 
 impl Numbers {
@@ -166,66 +174,61 @@ fn cell_with(node: &AccessibilityNode, text: &str) -> Option<Rect> {
         .find_map(|child| cell_with(child, text))
 }
 
-fn cells_with(node: &AccessibilityNode, text: &str, found: &mut Vec<Rect>) {
-    if node.role == "cell"
-        && let Some(bounds) = node.presentation.bounds
-        && holds(node, text)
-    {
-        found.push(bounds);
-    }
-    for child in &node.children {
-        cells_with(child, text, found);
-    }
-}
+const ZOOM: f64 = 1.25;
+const MARGIN: f64 = 40.;
+const CANVAS_TOP: f64 = 94.;
 
-fn leftmost(node: &AccessibilityNode, text: &str) -> Option<Rect> {
-    let mut found = Vec::new();
-    cells_with(node, text, &mut found);
-    found
-        .into_iter()
-        .filter(|rect| rect.width > 0. && rect.height > 0.)
-        .min_by(|a, b| a.x.total_cmp(&b.x))
-}
-
-fn topmost(node: &AccessibilityNode, text: &str) -> Option<Rect> {
-    let mut found = Vec::new();
-    cells_with(node, text, &mut found);
-    found
-        .into_iter()
-        .filter(|rect| rect.width > 0. && rect.height > 0.)
-        .min_by(|a, b| a.y.total_cmp(&b.y))
+fn sizes(text: &str) -> Result<Vec<f64>> {
+    text.split(',')
+        .map(|size| Ok(size.trim().parse::<f64>()? / 100.))
+        .collect()
 }
 
 impl Numbers {
-    pub(super) fn cells_at(&self, change: &Change) -> Result<Vec<Option<Area>>> {
-        let Target::Cells { row, values, .. } = &change.target else {
+    fn layout(&self, table: &str) -> Result<(f64, f64, Vec<f64>, Vec<f64>)> {
+        let reply = edit("layout", &self.id, table, &[])?;
+        let Some(data) = reply.strip_prefix("layout:") else {
+            return Err(reply.trim_start_matches("error:").into());
+        };
+        let parts = data.split('\u{1f}').collect::<Vec<_>>();
+        let [x, y, widths, heights] = parts.as_slice() else {
+            return Err("Unexpected Numbers layout".into());
+        };
+        Ok((
+            x.parse::<f64>()? / 100.,
+            y.parse::<f64>()? / 100.,
+            sizes(widths)?,
+            sizes(heights)?,
+        ))
+    }
+
+    pub(super) fn cells_at(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
+        let Target::Cells { table, values, .. } = &change.target else {
             return Ok(Vec::new());
         };
         let filter = WindowFilter {
             app: Some(Self::APP.into()),
             focused_only: true,
         };
-        let desktop = MacOSAdapter::new();
-        let windows = desktop.list_windows(&filter, Deadline::standard()?)?;
-        let Some(window) = windows.first() else {
+        let windows = MacOSAdapter::new().list_windows(&filter, Deadline::standard()?)?;
+        let Some(window) = windows.first().and_then(|window| window.bounds) else {
             return Ok(vec![None; values.len()]);
         };
-        let options = TreeOptions {
-            include_bounds: true,
-            max_depth: 40,
-            ..TreeOptions::default()
+        let grid = self.grid(table)?;
+        let Ok(places) = place::<()>(&grid, change) else {
+            return Ok(vec![None; values.len()]);
         };
-        let tree = desktop.get_tree(window, &options, Deadline::standard()?)?;
-        let line = leftmost(&tree, row);
-        Ok(values
+        let (x, y, widths, heights) = self.layout(table)?;
+        Ok(places
             .iter()
-            .map(|cell| {
-                let (line, column) = (line?, topmost(&tree, &cell.column)?);
+            .map(|place| {
+                let left: f64 = widths.get(..place.column)?.iter().sum();
+                let top: f64 = heights.get(..place.row)?.iter().sum();
                 Some(Area {
-                    x: column.x,
-                    y: line.y,
-                    width: column.width,
-                    height: line.height,
+                    x: window.x + MARGIN + ZOOM * (x + left),
+                    y: window.y + CANVAS_TOP + MARGIN + ZOOM * (y + top),
+                    width: ZOOM * widths.get(place.column)?,
+                    height: ZOOM * heights.get(place.row)?,
                 })
             })
             .collect())

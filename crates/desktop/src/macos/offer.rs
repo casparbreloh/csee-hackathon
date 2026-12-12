@@ -247,7 +247,11 @@ pub(super) async fn run(proposal: Proposal, mtm: MainThreadMarker) -> Result<()>
         }
         let receipt = Card::applied(&changes, &applied);
         println!("{}", receipt.title);
-        let anchor = NSPoint::new(top.x + top.width / 2., top.y + top.height + 6.);
+        let below = match change.target {
+            Target::Cells { .. } => bottom,
+            _ => top.y + top.height,
+        };
+        let anchor = NSPoint::new(top.x + top.width / 2., below + 6.);
         ui::show(anchor, &receipt, 3., mtm);
     }
     if let Err(error) = trace.export_if_configured().await {

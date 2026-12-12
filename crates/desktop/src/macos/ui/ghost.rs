@@ -54,7 +54,7 @@ pub(crate) fn ghost_cells(
 
 fn shade(cell: &Area, value: &str, guessed: bool, mtm: MainThreadMarker) -> Retained<NSPanel> {
     let indigo = rgb(79. / 255., 70. / 255., 229. / 255.);
-    let tint = NSColor::colorWithSRGBRed_green_blue_alpha(238. / 255., 240. / 255., 1., 0.94);
+    let tint = NSColor::colorWithSRGBRed_green_blue_alpha(238. / 255., 240. / 255., 1., 1.);
     let ghost = overlay(cell, mtm);
     let view = ghost.contentView().unwrap();
     let layer: Retained<objc2_quartz_core::CALayer> = view.layer().unwrap();
