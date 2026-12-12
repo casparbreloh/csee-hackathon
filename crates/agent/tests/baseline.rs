@@ -132,10 +132,21 @@ async fn malformed_questions_do_not_interrupt() {
     }
 }
 
+async fn assert_local_wait(input: &Context) {
+    let http = RecordingHttpClient::new(response(json!({"kind":"wait"})).to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    assert!(
+        matches!(
+            decide(&client, "test", input).await.unwrap(),
+            Decision::Wait
+        ),
+        "{input:?}"
+    );
+    assert!(http.requests().is_empty(), "{input:?}");
+}
+
 #[tokio::test]
 async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
-    let http = RecordingHttpClient::new("");
-    let client = OpenAIConfig::new("test").connect(http.clone());
     let mutations: &[fn(&mut Context)] = &[
         |c| c.selected = None,
         |c| c.selected.as_mut().unwrap().queue.clear(),
@@ -151,8 +162,30 @@ async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
         |c| c.recent.clear(),
         |c| c.recent.reverse(),
         |c| c.recent.last_mut().unwrap().item = "P-105".into(),
+        |c| {
+            c.selected.as_mut().unwrap().id = "Café".into();
+            c.recent[0].item = "Cafe\u{301}".into();
+            c.recent[0].activity = "Withdrawn by the requester".into();
+            c.recent[1].item = "Café".into();
+        },
+        |c| c.recent[0].item = "\u{2800}".into(),
+        |c| c.recent[1].activity = " \u{200b}\t".into(),
+        |c| c.demonstrations[0].events[0].app = "Ma\u{200b}il".into(),
+        |c| c.demonstrations[1].events[0].activity = "\u{200d}\u{fe0f}".into(),
         |c| c.destinations.clear(),
         |c| c.destinations = vec!["Approved".into()],
+        |c| c.destinations.push("\u{200b}".into()),
+        |c| {
+            c.selected.as_mut().unwrap().queue = "Café".into();
+            c.destinations.push("Cafe\u{301}".into());
+        },
+        |c| c.destinations.extend(["Café".into(), "Cafe\u{301}".into()]),
+        |c| c.selected.as_mut().unwrap().queue = "\u{fe0f}".into(),
+        |c| c.demonstrations[0].result.queue = "\u{200b}".into(),
+        |c| {
+            c.destinations[0] = "\u{200b}".into();
+            c.demonstrations[0].result.queue = c.destinations[0].clone();
+        },
         |c| c.demonstrations.clear(),
         |c| c.demonstrations[0].events.clear(),
         |c| c.demonstrations[0].events.reverse(),
@@ -167,15 +200,50 @@ async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
     for mutate in mutations {
         let mut input = context();
         mutate(&mut input);
-        assert!(
-            matches!(
-                decide(&client, "test", &input).await.unwrap(),
-                Decision::Wait
-            ),
-            "{input:?}"
-        );
+        assert_local_wait(&input).await;
     }
-    assert!(http.requests().is_empty());
+}
+
+#[tokio::test]
+async fn canonical_request_aliases_cannot_supply_independent_evidence() {
+    for (selected, second) in [("Café", "P-102"), ("P-104", "Café")] {
+        let mut input = context();
+        input.selected.as_mut().unwrap().id = selected.into();
+        input.recent.last_mut().unwrap().item = selected.into();
+        for (demo, id) in input.demonstrations.iter_mut().zip(["Cafe\u{301}", second]) {
+            demo.result.id = id.into();
+            for event in &mut demo.events {
+                event.item = id.into();
+            }
+        }
+        assert_local_wait(&input).await;
+    }
+}
+
+#[tokio::test]
+async fn routing_preserves_raw_names_and_requires_exact_permission() {
+    let mut input = context();
+    let id = " می‌روم  ✈️ ";
+    let queue = "Cafe\u{301}";
+    input.selected.as_mut().unwrap().id = id.into();
+    input.recent.last_mut().unwrap().item = id.into();
+    input.recent[0].activity = "Read\u{200f} request".into();
+    input.destinations = vec![queue.into(), "Purchasing".into(), "IntaKe".into()];
+    input.demonstrations[0].result.queue = queue.into();
+    input.demonstrations[1].result.queue = queue.into();
+    let cite = json!({"kind":"offer","source_id":"P-103"});
+    let Decision::Offer(offer) = decision(&input, cite.clone()).await else {
+        panic!("expected an offer")
+    };
+    assert_eq!(offer.request().id, id);
+    assert_eq!(offer.destination(), queue);
+    input.destinations[0] = "Café".into();
+    input.demonstrations[1].result.queue = "Purchasing".into();
+    let http = RecordingHttpClient::new(response(cite).to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let result = decide(&client, "test", &input).await.unwrap();
+    assert_eq!(http.requests().len(), 1);
+    assert!(matches!(result, Decision::Wait));
 }
 
 #[tokio::test]

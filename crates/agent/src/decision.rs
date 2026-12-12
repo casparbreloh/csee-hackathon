@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use carry_observation::Activity;
 use icu_normalizer::ComposingNormalizerBorrowed;
@@ -37,29 +37,35 @@ pub struct Context {
 fn valid_events(events: &[Activity]) -> bool {
     !events.is_empty()
         && events.is_sorted_by_key(|event| event.time_ms)
-        && events.iter().all(|event| {
-            !event.item.trim().is_empty()
-                && !event.app.trim().is_empty()
-                && !event.activity.trim().is_empty()
-        })
+        && events
+            .iter()
+            .all(|event| visible(&event.item) && visible(&event.app) && has_text(&event.activity))
 }
 
 impl Context {
     fn eligible_selection(&self) -> Option<&Request> {
         let selected = self.selected.as_ref()?;
-        if selected.queue.trim().is_empty()
-            || self.recent.last()?.item != selected.id
+        if self.recent.last()?.item != selected.id
             || !valid_events(&self.recent)
+            || self
+                .recent
+                .iter()
+                .any(|event| event.item != selected.id && same_identity(&event.item, &selected.id))
         {
             return None;
         }
-        let mut seen = HashSet::from([&selected.id]);
+        let ids = self
+            .demonstrations
+            .iter()
+            .map(|demo| demo.result.id.as_str());
+        let queues = self.destinations.iter().map(String::as_str);
+        canonical_keys(ids.chain([selected.id.as_str()]), visible)?;
+        canonical_keys(queues.chain([selected.queue.as_str()]), visible)?;
         let mut supported = false;
         for Demonstration { events, result } in &self.demonstrations {
-            if !seen.insert(&result.id)
-                || !valid_events(events)
+            if !valid_events(events)
                 || events.iter().any(|event| event.item != result.id)
-                || result.queue.trim().is_empty()
+                || !visible(&result.queue)
                 || selected.in_queue(&result.queue)
             {
                 return None;
@@ -124,8 +130,26 @@ pub(crate) fn visible_key(text: &str) -> String {
         .join(" ")
 }
 
+fn has_text(text: &str) -> bool {
+    visible_chars(text).any(|c| !c.is_whitespace())
+}
+
 pub(crate) fn visible(text: &str) -> bool {
-    safe_text(text) && !visible_key(text).is_empty()
+    safe_text(text) && has_text(text)
+}
+
+pub(crate) fn same_identity(left: &str, right: &str) -> bool {
+    NFC.normalize(left) == NFC.normalize(right)
+}
+
+pub(crate) fn canonical_keys<'a>(
+    mut labels: impl Iterator<Item = &'a str>,
+    valid: impl Fn(&str) -> bool,
+) -> Option<HashSet<Cow<'a, str>>> {
+    let mut keys = HashSet::new();
+    labels
+        .all(|label| valid(label) && keys.insert(NFC.normalize(label)))
+        .then_some(keys)
 }
 
 pub(crate) fn unique(values: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
