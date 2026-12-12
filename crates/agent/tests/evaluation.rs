@@ -257,30 +257,16 @@ fn score(batch: &[Value], name: &str) -> Option<f64> {
 }
 
 #[tokio::test]
-async fn identity_scores_each_kind_and_its_one_fact_quiet_twin_without_model_calls() {
-    let mut cases = Vec::new();
+async fn identity_scores_each_kind_and_its_quiet_twin_without_model_calls() {
     let kinds = ["cells", "text", "file", "compound"];
-    for i in 0..kinds.len() {
-        let mut case = routine();
-        if i < 3 {
-            for path in [
-                "/context/current/slots",
-                "/context/examples/0/changes",
-                "/expected/changes",
-            ] {
-                let items = case.pointer_mut(path).unwrap();
-                *items = json!([items[i]]);
-            }
-            case["context"]["current"]["focused"] =
-                case["context"]["current"]["slots"][0]["handle"].clone();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"));
+    command.arg("--routine");
+    for kind in kinds {
+        for decision in ["offer", "wait"] {
+            command.arg(format!("tests/fixtures/routines/{kind}-{decision}.json"));
         }
-        cases.push(case.clone());
-        case["context"]["current"]["facts"]["Type"] = json!("Paper");
-        case.as_object_mut().unwrap().remove("source_id");
-        case["expected"] = json!({"kind":"wait"});
-        cases.push(case);
     }
-    let run = replay(&cases, vec![], false).await;
+    let run = run(command, kinds.len() * 2, vec![]).await;
     assert!(run.passed);
     assert!(run.inputs.is_empty());
     assert_eq!(run.summary["quiet_cases"], 4);
