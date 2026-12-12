@@ -1,4 +1,16 @@
-# Live end-to-end checks
+# End-to-end checks
+
+## Browser form on loopback
+
+With Agent Browser 0.45.0 on PATH and an existing headless Chromium executable, run this from the repository root on macOS or Linux.
+
+```sh
+AGENT_BROWSER_EXECUTABLE_PATH=/absolute/path/to/chrome-headless-shell python3 -B e2e/browser.py
+```
+
+The runner opens its own temporary session against a fictional local form and checks the shipped page script. It tests literal insertion, duplicate controls, page changes, single use and readback with no submit event. It closes the session in a finally block. The Rust [browser scenarios](../crates/desktop/tests/browser.rs) separately exercise the command boundary and approval with a simulated CLI.
+
+## Live macOS checks
 
 These scripts drive the real `carry-desktop` app with real mouse and key events, record the screen, and verify the result. They read Numbers and the filesystem directly, so the result does not depend on Carry's own report.
 

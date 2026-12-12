@@ -9,7 +9,8 @@ Carry fills one or more labelled text fields in place. Before the user accepts, 
 | `Field`, `Target::Text`, `Change`, `Adapter`, `execute` | the shared contract in [`plan.rs`](../../agent/src/plan.rs) and [`execute.rs`](../../agent/src/execute.rs) | any |
 | `Text<F>`: label matching, `current`, `apply`, `holds` | [`crates/agent/src/text.rs`](../../agent/src/text.rs) | any |
 | `Form` trait: `slots()` reads `{label, value, secure}`, `write(label, value)` sets one field | same file | any |
-| `Accessibility`: a `Form` over one app's window, plus `locate` | [`src/macos/text.rs`](../src/macos/text.rs) | macOS |
+| `Accessibility` implements `Form` over an app or a selected window | [`src/native.rs`](../src/native.rs) | macOS, Linux, Windows |
+| Ghost placement in a native app | [`src/macos/text.rs`](../src/macos/text.rs) | macOS |
 | Ghost text panels | [`src/macos/ui/text.rs`](../src/macos/ui/text.rs) | macOS |
 | `--offer <scenario.json>`: model-free harness for any kind | [`src/macos/offer.rs`](../src/macos/offer.rs) | macOS |
 

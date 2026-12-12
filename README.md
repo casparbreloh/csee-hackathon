@@ -1,8 +1,25 @@
 # Carry
 
-A native macOS assistant for CSEE × OpenAI, designed to recognize recurring tasks and offer to complete them.
+A desktop assistant for CSEE × OpenAI. Ask Carry to fill an empty field, or run the macOS workflow watcher to suggest a recurring task. Review the change before Carry acts.
 
 [Vision and architecture](VISION.md) · [Contributor guide](AGENTS.md) · [Live observation inspector](crates/observation/docs/inspector.md)
+
+## Try the companion
+
+```sh
+cargo run --locked -p carry-desktop
+```
+
+Choose **Try an example** for an offline rehearsal. **Esc** dismisses the proposal. **Tab** inserts the text into an in-memory form and reads it back. For your own text, type or paste it, choose a window, then select an empty field. The default opens without model credentials or background capture.
+
+| Goal | Command after `cargo run --locked -p carry-desktop --` |
+| --- | --- |
+| Draft from an instruction | `--ai` |
+| Insert text in an existing, dedicated Agent Browser session | `--browser work` |
+| Draft for that session | `--browser work --ai` |
+| Watch the sample workflow on macOS | `--shell --live crates/desktop/live/purchase.json` |
+
+See [what runs locally, platform requirements and the review flow](crates/desktop/docs/companion/README.md) and [the macOS workflow setup](crates/desktop/docs/live-loop.md). The Rune companion builds for macOS, Linux and Windows. Individual apps must expose readable, editable controls. Verify access on your platform before using real data.
 
 ## Shared model settings
 
@@ -37,7 +54,7 @@ An unknown category, conflicting results or an unsupported queue produces no off
 ### Finder
 
 ```sh
-cargo run --locked -p carry-desktop
+cargo run --locked -p carry-desktop -- --finder
 ```
 
 Select `P-104.txt` in the newly opened Intake folder in Finder list view. **Tab** moves the sample to Vendor review after Carry rechecks its selection and contents. Carry uses the embedded Agent Desktop adapter to confirm Finder selected the destination file, then reads it back. The temporary folders remain available for inspection.

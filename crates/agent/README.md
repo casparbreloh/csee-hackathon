@@ -72,6 +72,14 @@ Each JSON line gives the case, expected and actual decisions, outcome, decision 
 
 A perfect run has eight correct decisions and **three verified moves out of five simulated accepts**. The two remaining cases check that Carry withholds success. Ask is scored by decision kind. Review the wording separately. Scripted responses test the evaluator and cannot establish model accuracy.
 
+## Direct requests
+
+`Trace::draft` takes ownership of a selected [form](src/text.rs). Its local mode proposes the literal request. With a model it checks the empty, unique, non-secure field before sending the typed request, then checks the field again. A draft can propose text for that field only. Both inputs and results must be visible and at most 4,096 UTF-8 bytes.
+
+Direct drafts and matched routines share the trace and presentation check. If a valid proposal loses its target before display, `Trace::superseded()` is true. There is no offer to dismiss, no acceptance score and no automatic second call. A completed generation can still have a latency sample. A local draft needs just one pre-display read.
+
+`Draft::accept` consumes the selected form and the displayed change together. Execution uses the same precheck, write and verification as a routine. `Draft::end` closes the offer without a write. See [the companion](../desktop/docs/companion/README.md) for the UI.
+
 ## Replay typed routines
 
 Pass one or more JSON files in replay order. Local exact matching needs no OpenAI credentials. Configured Langfuse export applies in either mode.

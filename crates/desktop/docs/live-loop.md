@@ -60,16 +60,16 @@ observe(trigger) → due(desk, now) → decide(ready, desk, model).await → set
 - **Item switches.** A trigger for another item supersedes the pending one. A decision that was already running for the old item ends `context_changed` in `settle`, and an offer already showing declines Tab. No adapter is built and nothing is written. A second workflow that completes for the same item keeps the first candidate.
 - **Once per evidence.** Each (item, session, revision of the item's row) is decided once, offer or wait. Dismissing an offer and repeating the same handoff stays quiet.
 - **Fresh reads.** `fresh` rereads before presentation and `accept` rereads on Tab, both through `changes_at`. A changed read declines with `Changed`, a failed read with `Unread`.
-- **One model owner.** `decide` tries `Matcher::Identity` first. It calls the host's description matcher only when the template sets `model` and no exact match exists. The shell passes none, so live runs make no model calls.
+- **One model owner.** `decide` tries `Matcher::Identity` first. It calls the host's description matcher only when the template sets `model` and no exact match exists. A selected preview that no longer matches the fresh read is superseded and cannot trigger inference. The shell passes no model, so live runs make no model calls.
 - **Telemetry.** The `Trace` exports kinds, counts and scores only. `Coordinator::evidence(trace_id)` returns the workflow, session, cursor and evidence ids, in process.
 
 ## Shell
 
 The shell polls `due` every 0.8 s while watching. Before `settle` and before Tab it drains new triggers, so a switch during a decision wins. **Pause** calls `LiveSource::pause` and drops the pending candidate. **Resume** starts a new capture session and discards triggers from before the pause. The state line shows `Offer waits for <app>` or the most recent workflow step.
 
-For a native read, Numbers tables come from the front document (`grid`), text fields from Accessibility, and folders from `CARRY_FILE_ROOT` (default `$HOME`) without following symlinks. Live file moves need the generic Finder adapter. Until it lands, a file change fails its precheck, so nothing is written.
+For a native read, Numbers tables come from the front document (`grid`), text fields from Accessibility, and folders from `CARRY_FILE_ROOT` (default `$HOME`) without following symlinks. The [Finder adapter](../src/macos/finder.rs) binds file moves under this root before execution.
 
 ## Verify
 
 - Offline: [`crates/agent/tests/live_loop.rs`](../../agent/tests/live_loop.rs) replays signal streams through `LiveSource` into the coordinator with fictional desks. It covers two workflows that each offer once, Tab verified, Esc with no writes, the prefix, an expired pair and a duplicate pair, a switch during a delayed decision and while an offer shows, the cross-app deadline, a stale or unreadable Tab, a text routine, the local trace link, and trigger facts kept out of the model and Langfuse.
-- Live: [`e2e/live-loop.sh`](../../../e2e/live-loop.sh) runs in a VM: Finder → Numbers with Tab and read-back, Numbers → Finder with the cross-app return and Esc, a quiet prefix, and pause and resume.
+- Live: [`e2e/live-loop.sh`](../../../e2e/live-loop.sh) runs in a VM: Numbers → Finder with the cross-app return, Tab and readback, Finder → Numbers with Esc, a quiet prefix, and pause and resume.

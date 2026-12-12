@@ -17,7 +17,7 @@ jobs:
   ci:
     name: Rust
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     env:
       CARGO_BUILD_WARNINGS: deny
       CARGO_INCREMENTAL: "0"
@@ -56,7 +56,7 @@ jobs:
   macos:
     name: macOS
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       CARGO_BUILD_WARNINGS: deny
       CARGO_INCREMENTAL: "0"
@@ -82,3 +82,21 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --all-features --no-deps
+
+  windows:
+    name: Windows companion
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_WARNINGS: deny
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check desktop and test targets
+        run: cargo check --locked -p carry-desktop --all-targets

@@ -20,7 +20,7 @@ Fix lints instead of silencing them. The [`no-suppressions`](lint/rules/no-suppr
 
 ## Verification
 
-Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust changes. CI repeats clippy, tests and docs on macOS, where `carry-desktop` compiles; on Linux it is a stub.
+Run [CI checks](.github/workflows/ci.yml) from the root before submitting Rust changes. CI runs Clippy, tests and docs on Linux and macOS and checks the desktop build on Windows.
 
 ```sh
 cargo fmt --all --check
