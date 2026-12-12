@@ -3,30 +3,193 @@ mod display;
 mod textedit;
 
 use self::{
-    desk::MacDesk,
-    display::{Display, Geometry, escape_watch},
+    desk::{MacDesk, front_title},
+    display::{Display, escape_watch, main_screen},
     textedit::TextEdit,
 };
-use super::{Result, finder::Finder, numbers::Numbers, ui::AgentCursor};
+use super::{
+    Result, demonstrations,
+    finder::Finder,
+    numbers::Numbers,
+    offer::{self, Kind},
+    ui::AgentCursor,
+};
 use carry_agent::{
-    Adapter, OpenAI, Step,
-    operator::{Actuator, Limits, ModelPilot, Operator, Stop, Task, Turn},
+    Adapter, Change, OpenAI, Step, Target,
+    operator::{
+        Act, Actuator, Demonstration, Expect, Failure, Handled, Hands, Limits, ModelPilot,
+        Observation, Operator, Screen, Stop, Task, Turn,
+    },
     receipt,
 };
-use carry_desktop::actuate::Actuators;
+use carry_desktop::{
+    actuate::Actuators,
+    marks::{MAX_PIXELS, View},
+};
+use carry_observation::{
+    changes::ChangeConfig,
+    demonstrations::{NoKeyframes, Recorder},
+};
 use objc2::MainThreadMarker;
+use serde::Deserialize;
 use serde_json::json;
-use std::{env, error::Error, fs, path::PathBuf, sync::atomic::Ordering, thread, time::Duration};
+use std::{
+    env,
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+    thread,
+    time::{Duration, Instant},
+};
 
 type Surface = Box<dyn Adapter<Error = Box<dyn Error>>>;
 
-fn surface(app: &str) -> Result<Surface> {
-    Ok(match app {
-        "Numbers" => Box::new(Numbers::open()?),
-        "Finder" => Box::new(Finder::alongside()?),
-        "TextEdit" => Box::new(TextEdit::open()?),
-        other => return Err(format!("Operator mode has no read-back for {other}").into()),
+struct InWindow {
+    inner: Box<dyn Kind>,
+    app: String,
+    window: String,
+}
+
+impl InWindow {
+    fn front(&self) -> Result<()> {
+        match front_title(&self.app) {
+            Some(title) if title == self.window => Ok(()),
+            Some(title) => {
+                Err(format!("{} shows “{title}”, not “{}”", self.app, self.window).into())
+            }
+            None => Err(format!("{} has no window in front", self.app).into()),
+        }
+    }
+}
+
+impl Adapter for InWindow {
+    type Error = Box<dyn Error>;
+
+    fn current(&mut self, change: &Change) -> Result<bool> {
+        self.front()?;
+        self.inner.current(change)
+    }
+
+    fn apply(&mut self, change: &Change) -> Result<bool> {
+        self.front()?;
+        self.inner.apply(change)
+    }
+
+    fn holds(&mut self, change: &Change) -> Result<bool> {
+        Ok(self.front().is_ok() && self.inner.holds(change)?)
+    }
+}
+
+fn surface(change: &Change, window: Option<&str>) -> Result<(Surface, bool)> {
+    Ok(match (change.app.as_str(), &change.target, window) {
+        ("Numbers", _, _) => (Box::new(Numbers::open()?), true),
+        ("Finder", _, _) => (Box::new(Finder::alongside()?), true),
+        ("TextEdit", _, _) => (Box::new(TextEdit::open()?), false),
+        (app, Target::Text { .. }, Some(window)) => (
+            Box::new(InWindow {
+                inner: offer::adapter(change)?,
+                app: app.to_owned(),
+                window: window.to_owned(),
+            }),
+            true,
+        ),
+        (other, _, _) => {
+            return Err(format!(
+                "Operator mode needs a window title to read {other} back. Add \"window\" to the scenario"
+            )
+            .into());
+        }
     })
+}
+
+#[derive(Default, Deserialize)]
+struct Scenario {
+    #[serde(default)]
+    window: Option<String>,
+    #[serde(default)]
+    demonstration: Option<Shown>,
+    #[serde(default)]
+    demonstration_case: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Shown {
+    steps: Vec<String>,
+    #[serde(default)]
+    keyframes: Vec<PathBuf>,
+}
+
+fn recorded(case: &str) -> Result<Demonstration> {
+    let recorder = Recorder::new(demonstrations::store()?, ChangeConfig::new(), NoKeyframes)?;
+    let found = recorder
+        .cases()
+        .iter()
+        .find(|found| found.id == case)
+        .ok_or_else(|| format!("No recorded demonstration {case}"))?;
+    let (steps, keyframes) = recorder.store().demonstration(found)?.operator_input();
+    Ok(Demonstration { steps, keyframes })
+}
+
+fn demonstration(shown: Shown, folder: &Path) -> Result<Demonstration> {
+    Ok(Demonstration {
+        steps: shown.steps,
+        keyframes: shown
+            .keyframes
+            .iter()
+            .map(|path| fs::read(folder.join(path)))
+            .collect::<std::io::Result<_>>()?,
+    })
+}
+
+struct Mac {
+    display: Display,
+    hands: Actuators<MacDesk, AgentCursor>,
+}
+
+impl Screen for Mac {
+    fn observe(&mut self) -> std::result::Result<Observation, Failure> {
+        let start = Instant::now();
+        let survey = self.hands.survey(MAX_PIXELS);
+        let view = survey
+            .view
+            .unwrap_or_else(|| View::screen(self.hands.screen, MAX_PIXELS));
+        let image = self.display.shoot(&view, &survey.marks)?;
+        self.display.timings.push(start.elapsed());
+        Ok(Observation {
+            image,
+            width: view.pixels.0,
+            height: view.pixels.1,
+            app: survey.app,
+            title: survey.title,
+            marks: survey.marks,
+        })
+    }
+}
+
+impl Hands for Mac {
+    fn perform(&mut self, act: &Act, frame: &Observation) -> std::result::Result<Handled, Failure> {
+        self.hands.perform(act, frame)
+    }
+
+    fn check(
+        &mut self,
+        expect: &Expect,
+        frame: &Observation,
+    ) -> std::result::Result<Option<String>, Failure> {
+        self.hands.check(expect, frame)
+    }
+}
+
+fn via(turn: &Turn) -> &'static str {
+    match (&turn.act, turn.by) {
+        (_, Some(Actuator::Adapter)) => "adapter",
+        (_, None) if turn.refused.is_some() => "refused",
+        (Act::Done { .. }, _) => "done",
+        (Act::Click { .. }, _) => "pixel",
+        (Act::Type { .. } | Act::Key { .. }, _) => "keys",
+        _ => "mark",
+    }
 }
 
 fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -43,20 +206,41 @@ pub(super) async fn run(
     model: String,
     mtm: MainThreadMarker,
 ) -> Result<()> {
-    let task: Task = serde_json::from_str(&fs::read_to_string(path)?)?;
-    let mut surfaces = task
+    let text = fs::read_to_string(path)?;
+    let task: Task = serde_json::from_str(&text)?;
+    let scenario: Scenario = serde_json::from_str(&text)?;
+    let folder = Path::new(path).parent().unwrap_or(Path::new("."));
+    let shown = match (scenario.demonstration, scenario.demonstration_case) {
+        (Some(shown), _) => Some(demonstration(shown, folder)?),
+        (None, Some(case)) => Some(recorded(&case)?),
+        (None, None) => None,
+    };
+    if let Some(shown) = &shown {
+        println!(
+            "Following a demonstration: {} steps, {} keyframes",
+            shown.steps.len(),
+            shown.keyframes.len()
+        );
+    }
+    let writes = setting("CARRY_OPERATOR_WRITES", 1) != 0;
+    let (mut surfaces, writable): (Vec<_>, Vec<_>) = task
         .changes
         .iter()
-        .map(|change| surface(&change.app))
-        .collect::<Result<Vec<_>>>()?;
+        .map(|change| surface(change, scenario.window.as_deref()))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .map(|(surface, can)| (surface, can && writes))
+        .unzip();
     thread::sleep(Duration::from_secs(setting("CARRY_OPERATOR_SETTLE", 2)));
-    let geometry = Geometry::main(mtm);
+    let screen = main_screen(mtm);
     let limits = Limits {
         steps: setting("CARRY_OPERATOR_STEPS", Limits::default().steps),
         budget: Duration::from_secs(setting("CARRY_OPERATOR_SECONDS", 120)),
     };
     let model = env::var("CARRY_OPERATOR_MODEL").unwrap_or(model);
     let effort = Some(setting("CARRY_OPERATOR_EFFORT", "low".to_owned())).filter(|e| !e.is_empty());
+    let replan = Some(setting("CARRY_OPERATOR_REPLAN_EFFORT", "medium".to_owned()))
+        .filter(|e| !e.is_empty());
     println!(
         "Operating with {model} (reasoning {effort:?}, {}, Esc stops): {}",
         if real_mouse {
@@ -67,20 +251,18 @@ pub(super) async fn run(
         task.goal
     );
     let mut operator = Operator {
-        pilot: ModelPilot::new(client, &model, effort.clone()),
-        screen: Display {
-            geometry,
-            shots: env::var_os("CARRY_OPERATOR_SHOTS").map(PathBuf::from),
-            frames: 0,
-            timings: Vec::new(),
+        pilot: ModelPilot::new(client, &model, effort.clone()).replanning_at(replan),
+        desk: Mac {
+            display: Display {
+                shots: env::var_os("CARRY_OPERATOR_SHOTS").map(PathBuf::from),
+                frames: 0,
+                timings: Vec::new(),
+            },
+            hands: Actuators::new(MacDesk::new(), AgentCursor::new(mtm), screen, real_mouse),
         },
-        hands: Actuators::new(
-            MacDesk::new(),
-            AgentCursor::new(mtm),
-            geometry.points,
-            real_mouse,
-        ),
         limits,
+        writable,
+        demonstration: shown,
     };
     let escape = escape_watch();
     let mut shown = 0;
@@ -91,9 +273,20 @@ pub(super) async fn run(
         .map(|(change, surface)| (change, &mut **surface as &mut dyn Adapter<Error = _>))
         .collect();
     let mut seen = |turn: &Turn| {
+        let expect = turn
+            .expect
+            .as_ref()
+            .map(|expect| format!(", expect {expect}"))
+            .unwrap_or_default();
+        let missed = turn
+            .mismatch
+            .as_ref()
+            .map(|why| format!(" MISMATCH {why}"))
+            .unwrap_or_default();
         println!(
-            "step {}: {turn} ({}) think {} ms, act {} ms",
+            "step {} (call {}): {turn}{expect}{missed} ({}) think {} ms, act {} ms",
             shown + 1,
+            turn.call,
             turn.reason,
             turn.think.as_millis(),
             turn.took.as_millis()
@@ -138,18 +331,21 @@ pub(super) async fn run(
         "stop": format!("{:?}", report.stop),
         "verified": report.verified(),
         "steps": report.turns.len(),
+        "calls": report.calls,
+        "via": report.turns.iter().map(via).collect::<Vec<_>>(),
+        "writes": writes,
         "elapsed_ms": report.elapsed.as_millis(),
         "think_ms": report.turns.iter().map(|turn| turn.think.as_millis()).collect::<Vec<_>>(),
         "act_ms": report.turns.iter().map(|turn| turn.took.as_millis()).collect::<Vec<_>>(),
-        "observe_ms": operator.screen.timings.iter().map(Duration::as_millis).collect::<Vec<_>>(),
+        "observe_ms": operator.desk.display.timings.iter().map(Duration::as_millis).collect::<Vec<_>>(),
         "actions": report.turns.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "real_mouse": real_mouse,
-        "means": operator.hands.steps.iter().map(|step| step.means.map(|means| means.to_string())).collect::<Vec<_>>(),
-        "tried": operator.hands.steps.iter().map(|step| step.tried.clone()).collect::<Vec<_>>(),
-        "cursor_moved": operator.hands.steps.iter().map(|step| step.cursor_moved).collect::<Vec<_>>(),
+        "means": operator.desk.hands.steps.iter().map(|step| step.means.map(|means| means.to_string())).collect::<Vec<_>>(),
+        "tried": operator.desk.hands.steps.iter().map(|step| step.tried.clone()).collect::<Vec<_>>(),
+        "cursor_moved": operator.desk.hands.steps.iter().map(|step| step.cursor_moved).collect::<Vec<_>>(),
         "mix": mix,
     });
     println!("OPERATOR {summary}");
-    operator.hands.pointer.settle(verified);
+    operator.desk.hands.pointer.settle(verified);
     Ok(())
 }
