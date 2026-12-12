@@ -313,6 +313,30 @@ async fn a_reversal_during_a_later_move_invalidates_joint_success() {
 }
 
 #[tokio::test]
+async fn a_stopped_route_rechecks_earlier_desks_and_reports_why_it_stopped() {
+    let failed = Applied::Failed("Private move");
+    let changed = Applied::Outcome(Outcome::ContextChanged);
+    let unverified = Applied::Outcome(Outcome::Unverified);
+    for (stop, result, reads, outcome) in [
+        (Behaviour::MoveError, failed, 0, "move_error"),
+        (Behaviour::Changed, changed, 0, "context_changed"),
+        (Behaviour::ReadError, unverified, 1, "unverified"),
+    ] {
+        check_execution(
+            [Behaviour::Reversed, stop, Behaviour::Works],
+            [
+                Applied::Outcome(Outcome::Unverified),
+                result,
+                Applied::Skipped,
+            ],
+            [(1, 2), (1, reads), (0, 0)],
+            outcome,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn one_tool_accounts_for_every_read_including_confirmations() {
     check_execution(
         [Behaviour::Works],
@@ -335,7 +359,7 @@ async fn a_change_that_cannot_be_confirmed_fails_verification_for_the_whole_offe
     check_execution(
         [Behaviour::Works, Behaviour::ReadError],
         [Outcome::Verified, Outcome::Unverified].map(Applied::Outcome),
-        [(1, 1), (1, 1)],
+        [(1, 2), (1, 1)],
         "unverified",
     )
     .await;

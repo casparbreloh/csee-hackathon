@@ -129,34 +129,29 @@ impl Card {
         changes: &[Change],
         applied: &[Applied<E>],
     ) -> Self {
+        if changes.is_empty() || changes.len() != applied.len() {
+            return Self::receipt("Check the result in each app", false);
+        }
         let verified = applied
             .iter()
             .all(|result| matches!(result, Applied::Outcome(Outcome::Verified)));
-        let failed = changes
-            .iter()
-            .zip(applied)
-            .find(|(_, result)| !matches!(result, Applied::Outcome(Outcome::Verified)));
-        let title = match (verified, failed, changes.len()) {
-            (true, _, 1) => "Verified in the app".to_owned(),
-            (true, _, 2) => "Both changes verified".to_owned(),
-            (true, _, n) => format!("All {n} changes verified"),
-            (false, Some((change, _)), _) => format!("Stopped at the {} change", change.app),
-            (false, None, _) => "Check the result in the app".to_owned(),
+        let title = match (verified, changes.len()) {
+            (true, 1) => "Verified in the app".to_owned(),
+            (true, 2) => "Both changes verified".to_owned(),
+            (true, n) => format!("All {n} changes verified"),
+            (false, _) => "Check the changes below".to_owned(),
         };
         Self {
-            title,
             items: changes
                 .iter()
                 .zip(applied)
                 .map(|(change, result)| applied_line(change, result))
                 .collect(),
-            lines: Vec::new(),
-            badge: if verified { "✓" } else { "!" }.into(),
-            tone: if verified { Tone::Done } else { Tone::Problem },
+            ..Self::receipt(title, verified)
         }
     }
 
-    pub(super) fn receipt(message: &str, verified: bool) -> Self {
+    pub(super) fn receipt(message: impl Into<String>, verified: bool) -> Self {
         Self {
             title: message.into(),
             items: Vec::new(),
@@ -492,7 +487,7 @@ pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
                 linger(ghost(&cell, &value, &chip, mtm), 6.);
             }
             let receipt = if plan.changes.is_empty() {
-                Card::receipt(&format!("Done: {}", plan.action.title()), true)
+                Card::receipt(format!("Done: {}", plan.action.title()), true)
             } else {
                 let verified: Vec<Applied<String>> = plan
                     .changes
