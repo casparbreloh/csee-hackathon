@@ -54,6 +54,14 @@ Carry finds D6 through Accessibility. It takes the column from the “Queue” h
 
 These demos run once. **Esc**, another key, a click or scrolling dismisses the suggestion. Carry also dismisses it when a focus check sees another app in front. A brief switch between checks can go unnoticed. It expires after 15 seconds. When run alone, Finder sends the sample observations to the model. A clarification shows on the card and in the terminal, then ends the run.
 
+### Menu bar
+
+```sh
+cargo run --locked -p carry-desktop -- --shell crates/agent/tests/fixtures/numbers-orders.json crates/agent/tests/fixtures/textedit-reminder.json
+```
+
+Carry stays in the menu bar and offers each scenario whenever its app is frontmost and the change still applies. After Tab or Esc it keeps watching. Pause, Recent receipts and Permissions are in the menu. See [the menu-bar shell](crates/desktop/docs/shell.md).
+
 ## Preview the offer card
 
 ```sh

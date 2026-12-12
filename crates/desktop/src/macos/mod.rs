@@ -1,6 +1,7 @@
 mod finder;
 mod numbers;
 mod offer;
+mod shell;
 mod text;
 mod ui;
 
@@ -81,6 +82,12 @@ enum Mode {
     Preview(Proposal),
     Suggest(String),
     Offer(Proposal),
+    Shell(Vec<String>),
+}
+
+struct Settled {
+    offer: String,
+    receipt: Card,
 }
 
 fn proposal(path: &str) -> Result<Proposal> {
@@ -100,9 +107,12 @@ pub(super) async fn run() -> Result<()> {
         ["--preview", path] => Mode::Preview(proposal(path)?),
         ["--suggest", path] => Mode::Suggest(path.into()),
         ["--offer", path] => Mode::Offer(proposal(path)?),
+        ["--shell", ref paths @ ..] if !paths.is_empty() => {
+            Mode::Shell(paths.iter().map(|path| (*path).to_owned()).collect())
+        }
         _ => {
             return Err(
-                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>]".into(),
+                "Usage: carry-desktop [--shell <scenario.json | folder>... | --numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>]".into(),
             );
         }
     };
@@ -120,6 +130,7 @@ pub(super) async fn run() -> Result<()> {
         Mode::ProbeD6 => probe_d6(mtm),
         Mode::TextProbe => text::probe(mtm),
         Mode::Offer(proposal) => offer::run(proposal, mtm).await,
+        Mode::Shell(paths) => shell::run(&paths, mtm).await,
         Mode::Numbers { card } | Mode::Both { card } => {
             let mut more: Vec<Box<dyn Surface>> = vec![];
             if matches!(mode, Mode::Both { .. }) {
@@ -248,6 +259,9 @@ fn present<E: Eq, D: Demo<E>>(
         .fold(plan.changes[0].summary.clone(), |title, next| {
             format!("{title} and {next}")
         });
+    let Some(approval) = offer.bind(&plan.changes) else {
+        return Ok(());
+    };
     println!("{} ({})", card.title, plan.reason);
     let pick = if let Some((cell, method)) = cell
         && let Some((target, chip)) = carry_desktop::preview::Ghost::Offer.cell(&plan)
@@ -268,7 +282,7 @@ fn present<E: Eq, D: Demo<E>>(
             }
             Err(error) => {
                 cancel("Couldn’t recheck the offer. Nothing was done.");
-                offer.end(OfferExit::RefreshError);
+                approval.end(OfferExit::RefreshError);
                 return Err(error);
             }
         },
@@ -277,7 +291,7 @@ fn present<E: Eq, D: Demo<E>>(
         Pick::Interrupted | Pick::Alternative | Pick::All => return Ok(()),
     };
     if let Some(exit) = exit {
-        offer.end(exit);
+        approval.end(exit);
         return Ok(());
     }
     let surfaces = std::iter::once(desk as &mut (dyn Surface + '_)).chain(
@@ -290,7 +304,7 @@ fn present<E: Eq, D: Demo<E>>(
         .zip(surfaces)
         .map(|(change, surface)| (change, surface as &mut dyn Adapter<Error = Box<dyn Error>>))
         .collect();
-    let applied = offer.accept_changes(&mut steps);
+    let applied = approval.accept_changes(&mut steps);
     for (change, result) in plan.changes.iter().zip(&applied) {
         println!("{}: {result:?}", change.app);
     }
