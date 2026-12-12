@@ -88,28 +88,34 @@ enum Choice {
 
 pub(crate) const NFC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfc();
 
+pub(crate) fn visible_char(c: char) -> bool {
+    !CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+        && c != '\u{2800}'
+        && (!c.is_control() || c.is_whitespace())
+}
+
 pub(crate) fn visible_chars(text: &str) -> impl Iterator<Item = char> {
-    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
-    text.chars().filter(move |&c| {
-        !ignorable.contains(c) && c != '\u{2800}' && (!c.is_control() || c.is_whitespace())
+    text.chars().filter(|&c| visible_char(c))
+}
+
+pub(crate) fn visible_key(text: &str) -> String {
+    NFC.normalize_iter(visible_chars(text))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn unique(values: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    let mut seen = HashSet::new();
+    values.into_iter().all(|value| {
+        let key = visible_key(value.as_ref());
+        !key.is_empty() && seen.insert(key)
     })
 }
 
 fn valid_question(question: &str, options: &[String]) -> bool {
-    let key = |text: &str| {
-        NFC.normalize_iter(visible_chars(text))
-            .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let mut seen = HashSet::new();
-    (2..=3).contains(&options.len())
-        && !key(question).is_empty()
-        && options.iter().all(|option| {
-            let option = key(option);
-            !option.is_empty() && seen.insert(option)
-        })
+    (2..=3).contains(&options.len()) && !visible_key(question).is_empty() && unique(options)
 }
 
 #[derive(Debug, thiserror::Error)]

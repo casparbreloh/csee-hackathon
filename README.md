@@ -58,6 +58,18 @@ A `Proposal` can be `wait`, `ask` (`question` and up to three `options`) or `off
 
 [Try the Numbers → Finder replay](crates/observation/docs/purchase-trigger.md#offline-replay) to see Observation stay quiet until a matching file is selected. No app or model is needed.
 
+## Replay a typed routine offline
+
+```sh
+cargo run --locked -p carry-agent --example replay_routine -- crates/agent/tests/fixtures/routine-preview.json
+```
+
+This example uses `routine.preview(Matcher::Identity)` locally. It prints a JSON preview for R2 with a cell edit, a guessed seat and a file move. It reads the file again before printing. Pass a second file to simulate a fresh snapshot. A changed session, history, focus, permission or value yields `{"kind":"wait"}`. No credentials, export or execution are involved.
+
+The caller supplies complete, trusted observations and ordered slots. Pass raw bytes to `Routine::from_json` so conflicting duplicate fields are rejected. Only `facts` participate in matching. Keep sensitive content out of these facts and declare identifiers locally when using a model. A `current` rule copies evidence from this item's `values`, `fixed` permits demonstrated choices and `fallback` marks an allowed guess when the named value is explicitly empty. Each edit needs an exact `observed` match to `replace` (empty by default). Conflicting examples or one unsupported change suppress the whole preview.
+
+Call `Preview::changes_at` with a fresh routine before display. Compare the app and each ordered target, including `before` and `guessed`. Summaries omit values, so show the full targets locally, including secondary effects. Snapshot equality alone cannot establish that the source is still live.
+
 ## Replay a decision
 
 ```sh
