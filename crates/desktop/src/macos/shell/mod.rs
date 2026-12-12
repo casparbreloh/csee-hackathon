@@ -77,6 +77,7 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
     let mut polled: Option<Instant> = None;
     let mut checked = Instant::now();
     let mut placed = false;
+    let mut noted = None;
     loop {
         let now = Instant::now();
         if let Some(status) = bar.render(&shell, now, mtm) {
@@ -137,7 +138,14 @@ async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
         if shell.tick(now) {
             source.rearm();
         }
-        shell.note(source.note());
+        let note = source.note();
+        if note != noted {
+            if let Some(line) = &note {
+                println!("Progress: {line}");
+            }
+            noted.clone_from(&note);
+        }
+        shell.note(note);
         if now.duration_since(checked) >= RECHECK {
             checked = now;
             shell.permit(permissions::trusted());
