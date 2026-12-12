@@ -191,6 +191,7 @@ fn add_timings(attrs: &mut Vec<Value>, effects: &[Effect]) {
             ));
         }
     };
+    record("precheck", |effect| &effect.precheck);
     record("move_if_current", |effect| &effect.movement);
     record("read_request", |effect| &effect.readback);
     attrs.push(attribute("metadata.effects", Value::Array(rows)));

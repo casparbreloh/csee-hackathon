@@ -207,6 +207,7 @@ impl Trace {
         let (applied, effects) = execute();
         let outcome = match applied
             .iter()
+            .skip_while(|result| matches!(result, Applied::Skipped))
             .find(|result| !matches!(result, Applied::Outcome(Outcome::Verified)))
             .or_else(|| applied.last())
         {

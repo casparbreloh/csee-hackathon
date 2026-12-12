@@ -6,7 +6,8 @@ use axum::{
     routing::post,
 };
 use carry_agent::{
-    Applied, Decision, ExportError, Langfuse, Outcome, PurchaseDesk, Request, Trace,
+    Adapter, Applied, Change, Decision, ExportError, Langfuse, Offer, Outcome, PurchaseDesk,
+    Request, Trace,
 };
 use rig_core::providers::openai::OpenAIConfig;
 use rig_http::test_utils::RecordingHttpClient;
@@ -187,6 +188,17 @@ fn attribute(span: &Value, key: &str) -> Option<Value> {
     Some(serde_json::from_str(attr["value"]["stringValue"].as_str().unwrap()).unwrap())
 }
 
+async fn offer_trace() -> (Offer, Trace, RecordingHttpClient) {
+    let reply = support::response(json!({"kind":"offer","source_id":"P-103"}));
+    let http = RecordingHttpClient::new(reply.to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let (result, trace) = Trace::decide(&client, "test-model", &support::context()).await;
+    let Ok(Decision::Offer(offer)) = result else {
+        panic!("expected an offer");
+    };
+    (offer, trace, http)
+}
+
 async fn check_execution<const N: usize>(
     behaviours: [Behaviour; N],
     expected: [Applied<&str>; N],
@@ -198,13 +210,7 @@ async fn check_execution<const N: usize>(
         moves: 0,
         reads: 0,
     });
-    let reply = support::response(json!({"kind":"offer","source_id":"P-103"}));
-    let http = RecordingHttpClient::new(reply.to_string());
-    let client = OpenAIConfig::new("test").connect(http.clone());
-    let (result, mut trace) = Trace::decide(&client, "test-model", &support::context()).await;
-    let Ok(Decision::Offer(offer)) = result else {
-        panic!("expected an offer");
-    };
+    let (offer, mut trace, http) = offer_trace().await;
     if let [desk] = &mut desks[..] {
         let result = trace.accept(offer, desk);
         assert_eq!(
@@ -221,6 +227,15 @@ async fn check_execution<const N: usize>(
 
     assert_eq!(http.requests().len(), 1);
     assert_eq!(desks.map(|d| (d.moves, d.reads)), calls);
+    assert_export(
+        &trace,
+        outcome,
+        &calls.map(|(moves, reads)| [1, moves, reads]),
+    )
+    .await;
+}
+
+async fn assert_export(trace: &Trace, outcome: &str, calls: &[[usize; 3]]) {
     let (tx, rx) = mpsc::channel();
     let capture = post(move |Json(body): Json<Value>| async move { tx.send(body).unwrap() });
     let router = Router::new()
@@ -228,7 +243,7 @@ async fn check_execution<const N: usize>(
         .route("/api/public/scores", capture);
     collector(router)
         .await
-        .export(&trace, None, &[])
+        .export(trace, None, &[])
         .await
         .unwrap();
     let body = rx.try_recv().unwrap();
@@ -254,29 +269,29 @@ async fn check_execution<const N: usize>(
     for span in [&spans[0], tool] {
         assert_eq!(attribute(span, "output").unwrap()["outcome"], outcome);
     }
-    assert_timings(tool, &calls);
+    assert_timings(tool, calls);
 }
 
-fn assert_timings(tool: &Value, expected: &[(usize, usize)]) {
+fn assert_timings(tool: &Value, expected: &[[usize; 3]]) {
     let effects = attribute(tool, "metadata.effects").expect("missing per-effect timings");
     let effects = effects.as_array().unwrap();
     assert_eq!(effects.len(), expected.len());
     let mut total_ms = 0.;
-    for name in ["move_if_current", "read_request"] {
+    for (index, name) in ["precheck", "move_if_current", "read_request"]
+        .into_iter()
+        .enumerate()
+    {
         let mut calls = 0;
         let mut elapsed = 0.;
-        for (effect, &(moves, reads)) in effects.iter().zip(expected) {
-            let count = if name == "move_if_current" {
-                moves
-            } else {
-                reads
-            };
-            assert_eq!(effect[format!("{name}_calls")], count);
+        for (effect, counts) in effects.iter().zip(expected) {
+            let count = counts[index];
+            assert_eq!(effect[format!("{name}_calls")], count, "{name}");
             let ms = effect
                 .get(format!("{name}_ms"))
                 .map(|v| v.as_f64().unwrap());
             assert_eq!(ms.is_some(), count > 0);
-            assert!(ms.unwrap_or_default() >= count as f64);
+            let minimum = if name == "precheck" { 0. } else { count as f64 };
+            assert!(ms.unwrap_or_default() >= minimum);
             calls += count;
             elapsed += ms.unwrap_or_default();
         }
@@ -294,6 +309,60 @@ fn assert_timings(tool: &Value, expected: &[(usize, usize)]) {
     let nanos = |key: &str| tool[key].as_str().unwrap().parse::<u64>().unwrap();
     let duration = nanos("endTimeUnixNano") - nanos("startTimeUnixNano");
     assert!((total_ms * 1e6).round() <= duration as f64);
+}
+
+struct Precheck(Option<Result<bool, &'static str>>);
+
+impl Adapter for Precheck {
+    type Error = &'static str;
+
+    fn current(&mut self, _: &Change) -> Result<bool, Self::Error> {
+        self.0.take().expect("unexpected precheck")
+    }
+
+    fn apply(&mut self, _: &Change) -> Result<bool, Self::Error> {
+        panic!("blocked changes must not be written")
+    }
+
+    fn holds(&mut self, _: &Change) -> Result<bool, Self::Error> {
+        panic!("blocked changes must not be read back")
+    }
+}
+
+async fn precheck(
+    first: Result<bool, &'static str>,
+    second: Option<Result<bool, &'static str>>,
+) -> (Trace, Vec<Applied<&'static str>>) {
+    let (_, mut trace, _) = offer_trace().await;
+    let mut fixture: Value =
+        serde_json::from_str(include_str!("fixtures/p104-two-changes.json")).unwrap();
+    let [cells, file]: [Change; 2] =
+        serde_json::from_value(fixture["expected"]["changes"].take()).unwrap();
+    let applied = trace.accept_changes(&mut [
+        (&cells, &mut Precheck(Some(first))),
+        (&file, &mut Precheck(second)),
+    ]);
+    (trace, applied)
+}
+
+#[tokio::test]
+async fn a_stale_later_precheck_reports_context_changed_despite_the_skipped_write() {
+    let (trace, applied) = precheck(Ok(true), Some(Ok(false))).await;
+    assert_eq!(
+        applied,
+        [Applied::Skipped, Applied::Outcome(Outcome::ContextChanged)]
+    );
+    assert_export(&trace, "context_changed", &[[1, 0, 0], [1, 0, 0]]).await;
+}
+
+#[tokio::test]
+async fn a_failed_precheck_reports_an_error_and_leaves_later_checks_untimed() {
+    let (trace, applied) = precheck(Err("Private error"), None).await;
+    assert_eq!(
+        applied,
+        [Applied::Failed("Private error"), Applied::Skipped]
+    );
+    assert_export(&trace, "move_error", &[[1, 0, 0], [0, 0, 0]]).await;
 }
 
 #[tokio::test]
@@ -342,7 +411,7 @@ async fn a_change_that_cannot_be_confirmed_fails_verification_for_the_whole_offe
 }
 
 #[tokio::test]
-async fn failed_moves_count_once_and_skipped_desks_have_no_timings() {
+async fn failed_moves_count_once_and_skipped_desks_have_only_precheck_timings() {
     check_execution(
         [Behaviour::MoveError, Behaviour::Works],
         [Applied::Failed("Private move"), Applied::Skipped],
