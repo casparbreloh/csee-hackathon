@@ -47,6 +47,7 @@ pub(crate) fn read_facts<'de, D: Deserializer<'de>>(input: D) -> Result<Facts, D
 pub struct MatchContext {
     #[serde(deserialize_with = "read_facts")]
     pub current: Facts,
+    #[serde(deserialize_with = "crate::plan::objects")]
     pub examples: Vec<ExampleFacts>,
 }
 
@@ -128,6 +129,10 @@ fn values(facts: &Facts) -> Option<Category<'_>> {
 }
 
 impl MatchContext {
+    pub fn from_reader(input: impl std::io::Read) -> Result<Self, &'static str> {
+        crate::decision::read_replay(input)
+    }
+
     fn project(&self, identity: &[&str]) -> (Self, Vec<usize>) {
         let describe = |facts: &Facts| {
             facts
