@@ -370,7 +370,7 @@ impl Layout {
             .collect::<Vec<_>>();
         older.sort();
         older.reverse();
-        for (_, path) in older.into_iter().skip(KEPT_BUILDS) {
+        for (_, path) in older.into_iter().skip(KEPT_BUILDS - 1) {
             remove_tree(&path)?;
         }
         Ok(target)

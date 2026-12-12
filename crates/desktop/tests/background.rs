@@ -363,6 +363,103 @@ async fn a_failed_job_is_not_offered() -> Result {
 }
 
 #[tokio::test]
+async fn the_first_change_that_fails_in_the_copy_stops_the_job() -> Result {
+    let desk = desk()?;
+    let one = |name: &str, to: &str| {
+        serde_json::json!({"app": "Finder", "summary": format!("File {name}"),
+            "target": {"kind": "file", "name": name, "from": "Inbox", "to": to}})
+    };
+    fs::write(
+        &desk.task,
+        serde_json::to_vec(&serde_json::json!({
+            "title": "File fictional scans",
+            "folder": desk.folder,
+            "work": [{"kind": "changes", "changes": [
+                one("Scan-01.pdf", "Invoices"),
+                one("Scan-404.pdf", "Receipts"),
+                one("Scan-02.pdf", "Receipts"),
+            ]}],
+        }))?,
+    )?;
+    let job = create(&desk)?;
+    let local = tempfile::tempdir()?;
+    let report = run(&job, &mut Tsv::new(), local.path(), |_| {}).await?;
+    let checks = report
+        .done
+        .iter()
+        .map(|done| done.check)
+        .collect::<Vec<_>>();
+    assert_eq!(checks.len(), 2, "{checks:?}");
+    assert_eq!(checks[0], Check::Verified);
+    assert_ne!(checks[1], Check::Verified);
+    assert!(
+        report
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Scan-404.pdf")
+    );
+    assert!(
+        !job.output().join("Scans").exists(),
+        "a failed job writes no output"
+    );
+    assert!(Ready::load(job)?.is_none());
+    assert!(desk.folder.join("Inbox/Scan-01.pdf").is_file());
+    Ok(())
+}
+
+#[test]
+fn a_build_is_installed_once_by_content_and_only_the_two_newest_stay() -> Result {
+    let desk = desk()?;
+    let layout = Layout::new(&desk.root);
+    let builds = tempfile::tempdir()?;
+    let mut installed = Vec::new();
+    for (at, bytes) in [(1, "fictional build one"), (2, "fictional build two")] {
+        let build = builds.path().join(format!("carry-desktop-{at}"));
+        fs::write(&build, bytes)?;
+        let target = layout.install(&build)?;
+        fs::File::options()
+            .write(true)
+            .open(&target)?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at))?;
+        installed.push(target);
+    }
+    let again = builds.path().join("carry-desktop-1");
+    assert_eq!(
+        layout.install(&again)?,
+        installed[0],
+        "the same bytes reuse their build"
+    );
+    let name = installed[0].file_name().ok_or("no name")?.to_string_lossy();
+    assert_eq!(name.len(), "carry-desktop-".len() + 16, "{name}");
+    assert_ne!(installed[0], installed[1]);
+    let third = builds.path().join("carry-desktop-3");
+    fs::write(&third, "fictional build three")?;
+    let newest = layout.install(&third)?;
+    let mut kept = fs::read_dir(layout.bin())?
+        .map(|entry| Ok(entry?.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    kept.sort();
+    let mut expected = vec![installed[1].clone(), newest];
+    expected.sort();
+    assert_eq!(kept, expected, "the oldest build is removed");
+    Ok(())
+}
+
+#[test]
+fn guest_paths_map_into_the_share_and_outside_paths_are_refused() -> Result {
+    let desk = desk()?;
+    let layout = Layout::new(&desk.root);
+    let job = layout.job("job-7");
+    assert_eq!(
+        layout.guest(job.path())?,
+        "/Volumes/My Shared Files/carry/jobs/job-7"
+    );
+    assert!(layout.guest(&desk.document).is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn tab_applies_to_unchanged_originals_and_reads_back() -> Result {
     let desk = desk()?;
     let (job, _) = worked(&desk).await?;
@@ -602,5 +699,37 @@ fn a_restart_waits_for_another_holder_and_never_runs_without_the_lock() -> Resul
     assert!(world.borrow().running);
     drop(other);
     assert!(!dir.path().join("vm.lock").exists());
+    Ok(())
+}
+
+#[test]
+fn guest_commands_run_as_the_gui_user_with_each_argument_quoted() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Rc::new(RefCell::new(World {
+        running: true,
+        shared: true,
+        ..World::default()
+    }));
+    let mut vm = vm(dir.path(), &world);
+    let ran = vm.guest(
+        "192.0.2.7",
+        &[
+            "/Volumes/My Shared Files/carry/bin/carry-desktop-0123",
+            "--background-job",
+            "/Volumes/My Shared Files/carry/jobs/Bob's job",
+        ],
+    )?;
+    assert!(ran.status.success());
+    let call = world.borrow().calls.last().cloned().ok_or("no call")?;
+    assert!(call.starts_with("ssh "), "{call}");
+    assert!(call.contains(" admin@192.0.2.7 "), "{call}");
+    assert!(
+        call.ends_with(
+            "sudo -n launchctl asuser 501 sudo -n -u admin env HOME=/Users/admin \
+             '/Volumes/My Shared Files/carry/bin/carry-desktop-0123' '--background-job' \
+             '/Volumes/My Shared Files/carry/jobs/Bob'\\''s job'"
+        ),
+        "{call}"
+    );
     Ok(())
 }
