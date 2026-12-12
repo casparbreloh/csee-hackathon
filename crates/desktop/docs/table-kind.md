@@ -34,13 +34,14 @@ Carry fills cells in a table row in place. Before the user accepts, it shows a g
 
 - **Tab** accepts the first row plus every change in another kind or app, such as a file move.
 - **⌘↵** (Return or keypad Enter with ⌘) accepts every change.
-- **Esc**, a click, or switching apps dismisses.
+- **Esc** dismisses. A click, another key or switching apps interrupts. Neither writes.
 
 ## Limits
 
 - **No new rows.** A whole row is filled only if its key already exists. Appending a row is not built.
 - Values are compared as text. Numbers may turn input such as `15 Dec` into a date or `1240` into a number, so the read-back can differ. The fixtures avoid such values.
 - The P-104 demo still places D6 with its own layout estimate as a fallback (`Numbers::d6`).
+- In the P-104 demo document, the same adapter also requires the complete sample: C6 selected, a 6 × 4 table and every other cell unchanged before writing, and the full sample with Vendor review in D6 when reading back.
 
 ## Live check
 

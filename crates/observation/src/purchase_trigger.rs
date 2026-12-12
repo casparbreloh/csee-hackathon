@@ -1,47 +1,21 @@
-use std::num::NonZeroU64;
-
 use crate::{
     capture::{AppIdentity, Change, Observation, Selection},
+    event_workflow::{Check, Checkpoint, EventStamp, SignalValue, Workflow, WorkflowEngine},
     request_profiles::{RequestApp, RequestProfiles},
 };
 
 pub mod replay;
 
-struct HandoffWindow(NonZeroU64);
+pub use crate::event_workflow::TriggerCandidate;
 
-impl Default for HandoffWindow {
-    fn default() -> Self {
-        Self(NonZeroU64::new(30_000).unwrap())
-    }
-}
-
-impl HandoffWindow {
-    fn expires_at(&self, start_ms: u64) -> u64 {
-        start_ms.saturating_add(self.0.get())
-    }
-}
+const NUMBERS_REQUEST: &str = "numbers.request_id";
+const FINDER_REQUEST: &str = "finder.request_id";
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PurchaseDecision {
     pub request_id: String,
     pub filename: String,
     pub evidence_event_ids: [String; 2],
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct TriggerCandidate {
-    pub schema_version: u32,
-    pub workflow_id: &'static str,
-    pub workflow_version: u32,
-    pub request_id: String,
-    pub evidence_event_ids: [String; 2],
-    pub expires_at_ms: u64,
-}
-
-impl TriggerCandidate {
-    pub fn is_stale_at(&self, now_ms: u64) -> bool {
-        now_ms > self.expires_at_ms
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -69,45 +43,104 @@ pub enum PurchaseOutcome {
 }
 
 struct MatchedPurchase {
-    decision: PurchaseDecision,
-    expires_at_ms: u64,
+    candidate: TriggerCandidate,
+    filename: String,
 }
 
-struct RequestSelection {
-    id: String,
-    event_id: String,
-    at_ms: u64,
+impl MatchedPurchase {
+    fn into_decision(self) -> PurchaseDecision {
+        PurchaseDecision {
+            request_id: self.candidate.request_id,
+            filename: self.filename,
+            evidence_event_ids: self.candidate.evidence_event_ids,
+        }
+    }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct FinderSelection {
     selection: Selection,
     event_id: String,
 }
 
-#[derive(Default)]
 pub struct PurchaseTrigger {
     profiles: RequestProfiles,
-    handoff_window: HandoffWindow,
-    session_id: String,
-    sequence: u64,
-    last_event_id: String,
+    engine: WorkflowEngine,
     granted: bool,
     app: Option<AppIdentity>,
-    request: Option<RequestSelection>,
     finder_baseline: Option<FinderSelection>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TriggerState {
+    #[serde(flatten)]
+    checkpoint: Checkpoint,
+    granted: bool,
+    app: Option<AppIdentity>,
+    finder_baseline: Option<FinderSelection>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ReplayContext {
+    PurchaseReplayContext {
+        schema_version: u32,
+        #[serde(flatten)]
+        state: TriggerState,
+    },
+}
+
+impl Default for PurchaseTrigger {
+    fn default() -> Self {
+        Self::with_profiles(RequestProfiles::default())
+    }
+}
+
 impl PurchaseTrigger {
-    pub fn with_profiles(profiles: RequestProfiles) -> Self {
-        Self {
-            profiles,
-            ..Self::default()
+    pub(crate) fn replay_context(&self) -> ReplayContext {
+        ReplayContext::PurchaseReplayContext {
+            schema_version: 1,
+            state: TriggerState {
+                checkpoint: self.engine.checkpoint(),
+                granted: self.granted,
+                app: self.app.clone(),
+                finder_baseline: self.finder_baseline.clone(),
+            },
         }
+    }
+
+    pub(crate) fn replay_profiles(&self) -> serde_json::Value {
+        self.profiles.replay_snapshot()
+    }
+
+    fn restore(&mut self, state: TriggerState, profiles: RequestProfiles) {
+        self.engine.restore(state.checkpoint);
+        self.granted = state.granted;
+        self.app = state.app;
+        self.finder_baseline = state.finder_baseline;
+        self.profiles = profiles;
+    }
+
+    pub fn with_profiles(profiles: RequestProfiles) -> Self {
+        let workflow = Workflow::from_json(include_str!("../workflows/numbers-finder.json"))
+            .expect("built-in Numbers to Finder workflow");
+        Self::with_workflow(profiles, workflow).expect("built-in Numbers to Finder signals")
+    }
+
+    fn with_workflow(profiles: RequestProfiles, workflow: Workflow) -> std::io::Result<Self> {
+        workflow.require_signals(NUMBERS_REQUEST, FINDER_REQUEST)?;
+        Ok(Self {
+            profiles,
+            engine: WorkflowEngine::new(workflow),
+            granted: false,
+            app: None,
+            finder_baseline: None,
+        })
     }
 
     pub fn ingest(&mut self, event: &Observation) -> Option<PurchaseDecision> {
         self.observe(event, |_, _| {})
-            .map(|matched| matched.decision)
+            .map(MatchedPurchase::into_decision)
     }
 
     pub fn ingest_for_handoff(
@@ -116,14 +149,7 @@ impl PurchaseTrigger {
         deliver: impl FnOnce(TriggerCandidate),
     ) {
         if let Some(matched) = self.observe(event, |_, _| {}) {
-            deliver(TriggerCandidate {
-                schema_version: 1,
-                workflow_id: "numbers-to-finder",
-                workflow_version: 1,
-                request_id: matched.decision.request_id,
-                evidence_event_ids: matched.decision.evidence_event_ids,
-                expires_at_ms: matched.expires_at_ms,
-            });
+            deliver(matched.candidate);
         }
     }
 
@@ -137,7 +163,7 @@ impl PurchaseTrigger {
             });
         });
         decision.map_or(outcome, |matched| {
-            PurchaseOutcome::Triggered(matched.decision)
+            PurchaseOutcome::Triggered(matched.into_decision())
         })
     }
 
@@ -148,32 +174,26 @@ impl PurchaseTrigger {
     ) -> Option<MatchedPurchase> {
         use PurchaseHoldReason::*;
 
-        if event.schema_version != 1 {
-            self.reset_stream();
+        let stamp = EventStamp::from(event);
+        let advance = self.engine.advance(&stamp);
+        if advance.reset {
+            self.granted = false;
+            self.app = None;
+            self.finder_baseline = None;
+        }
+        match advance.gap {
+            Some(Some(previous)) => hold(StreamGap, &[&previous]),
+            Some(None) => hold(StreamGap, &[]),
+            None => {}
+        }
+        if !advance.accept {
             return None;
         }
-        if self.session_id != event.session_id {
-            self.reset_stream();
-            self.session_id.clone_from(&event.session_id);
-        }
-        if self.sequence.checked_add(1) != Some(event.sequence) {
-            if self.sequence != 0 && self.last_event_id != event.event_id {
-                hold(StreamGap, &[&self.last_event_id]);
-            } else {
-                hold(StreamGap, &[]);
-            }
-            self.reset_context();
-            if event.sequence <= self.sequence {
-                return None;
-            }
-        }
-        self.sequence = event.sequence;
-        self.last_event_id.clone_from(&event.event_id);
 
         match &event.change {
             Change::AccessibilityPermission { granted } => {
                 self.granted = *granted;
-                self.request = None;
+                self.engine.clear_binding();
                 self.finder_baseline = None;
             }
             Change::AppActivated { app } => {
@@ -181,13 +201,13 @@ impl PurchaseTrigger {
                     != Some(RequestApp::Numbers)
                     || self.profiles.app(app) != Some(RequestApp::Finder)
                 {
-                    self.request = None;
+                    self.engine.clear_binding();
                 }
                 self.finder_baseline = None;
                 self.app = Some(app.clone());
             }
             Change::AccessibilityUnavailable { app, .. } if self.app.as_ref() == Some(app) => {
-                self.request = None;
+                self.engine.clear_binding();
                 self.finder_baseline = None;
             }
             Change::SelectionChanged {
@@ -196,7 +216,7 @@ impl PurchaseTrigger {
                 selection,
             } if self.granted && self.app.as_ref() == Some(app) => match self.profiles.app(app) {
                 Some(RequestApp::Numbers) => {
-                    self.request = None;
+                    self.engine.clear_binding();
                     let title = window_title.as_deref()?;
                     if !self.profiles.numbers_window(title) {
                         return None;
@@ -205,11 +225,11 @@ impl PurchaseTrigger {
                         hold(UnknownSelection, &[]);
                     }
                     if let Some(id) = self.profiles.numbers_id(selection) {
-                        self.request = Some(RequestSelection {
-                            id: id.to_owned(),
-                            event_id: event.event_id.clone(),
-                            at_ms: event.observed_at_ms,
-                        });
+                        self.engine.push(
+                            &stamp,
+                            NUMBERS_REQUEST,
+                            Some(&SignalValue::Text(id.into())),
+                        );
                     }
                 }
                 Some(RequestApp::Finder) => {
@@ -218,17 +238,15 @@ impl PurchaseTrigger {
                         .is_some_and(|title| self.profiles.finder_window(title))
                     {
                         if self.finder_baseline.take().is_some() {
-                            self.request = None;
+                            self.engine.clear_binding();
                         }
                         return None;
                     }
-                    let request = self.request.as_ref()?;
-                    let expires_at_ms = self.handoff_window.expires_at(request.at_ms);
-                    if !(request.at_ms..=expires_at_ms).contains(&event.observed_at_ms) {
+                    if let Some(request) = self.engine.expire_at(stamp.observed_at_ms) {
                         hold(ExpiredRequest, &[&request.event_id]);
-                        self.request = None;
                         return None;
                     }
+                    let request = self.engine.binding()?;
                     if *selection == Selection::Unknown {
                         hold(UnknownSelection, &[&request.event_id]);
                         self.finder_baseline = None;
@@ -241,8 +259,8 @@ impl PurchaseTrigger {
                     let Selection::Selected(filename) = selection else {
                         return None;
                     };
-                    let matches_request =
-                        self.profiles.finder_id(filename) == Some(request.id.as_str());
+                    let finder_id = self.profiles.finder_id(filename);
+                    let matches_request = finder_id == Some(request.id.as_str());
                     let Some(previous) = previous else {
                         if matches_request {
                             hold(AlreadySelectedMatchingFile, &[&request.event_id]);
@@ -256,38 +274,25 @@ impl PurchaseTrigger {
                         }
                         return None;
                     }
-                    if !matches_request {
-                        hold(IdMismatch, &evidence);
-                        return None;
+                    let value = finder_id.map(|id| SignalValue::Text(id.into()));
+                    match self.engine.push(&stamp, FINDER_REQUEST, value.as_ref()) {
+                        Check::Triggered(candidate) => {
+                            return Some(MatchedPurchase {
+                                candidate,
+                                filename: filename.clone(),
+                            });
+                        }
+                        Check::Mismatch => {
+                            let request = self.engine.binding()?;
+                            hold(IdMismatch, &[&request.event_id, &previous.event_id]);
+                        }
+                        Check::Ignored | Check::Progressed => {}
                     }
-                    let request = self.request.take()?;
-                    return Some(MatchedPurchase {
-                        decision: PurchaseDecision {
-                            request_id: request.id,
-                            filename: filename.clone(),
-                            evidence_event_ids: [request.event_id, event.event_id.clone()],
-                        },
-                        expires_at_ms,
-                    });
                 }
                 Some(RequestApp::Mail) | None => {}
             },
             _ => {}
         }
         None
-    }
-
-    fn reset_stream(&mut self) {
-        self.session_id.clear();
-        self.sequence = 0;
-        self.last_event_id.clear();
-        self.reset_context();
-    }
-
-    fn reset_context(&mut self) {
-        self.granted = false;
-        self.app = None;
-        self.request = None;
-        self.finder_baseline = None;
     }
 }

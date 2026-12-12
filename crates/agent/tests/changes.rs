@@ -135,7 +135,13 @@ async fn an_unconfirmed_change_is_reported_against_its_own_app() {
     let (applied, calls) = run(Behaviour::Works, Behaviour::Unreadable).await;
     assert_eq!(
         calls,
-        ["Numbers move", "Numbers read", "Finder move", "Finder read"]
+        [
+            "Numbers move",
+            "Numbers read",
+            "Finder move",
+            "Finder read",
+            "Numbers read"
+        ]
     );
     assert_eq!(
         applied,
@@ -155,7 +161,15 @@ async fn an_unconfirmed_change_is_reported_against_its_own_app() {
 #[tokio::test]
 async fn an_adapter_error_is_kept_with_the_change_that_failed() {
     let (applied, calls) = run(Behaviour::Works, Behaviour::Broken).await;
-    assert_eq!(calls, ["Numbers move", "Numbers read", "Finder move"]);
+    assert_eq!(
+        calls,
+        [
+            "Numbers move",
+            "Numbers read",
+            "Finder move",
+            "Numbers read"
+        ]
+    );
     assert_eq!(
         applied,
         [

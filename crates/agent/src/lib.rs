@@ -1,23 +1,27 @@
-mod credentials;
+mod binding;
 mod decision;
 mod execute;
 mod langfuse;
+mod matching;
 mod plan;
 mod receipt;
+mod routine_case;
 pub mod table;
 pub mod text;
 mod trace;
 
-pub use credentials::{openai_client, project_openai_config};
+pub use binding::{Preview, Routine, RoutineKind};
+pub use carry_model::{OpenAI, openai, project_openai_config};
 pub use execute::{Adapter, Applied, Step, execute};
 pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};
 pub use receipt::{Receipt, receipt};
-pub use trace::Trace;
+pub use routine_case::RoutineCase;
 use trace::Usage;
+pub use trace::{Approval, OfferExit, Trace};
 
 pub use decision::{Context, DecisionError, Demonstration};
-pub use rig_core::providers::openai::OpenAI;
+pub use matching::{ExampleFacts, Facts, MatchContext, Matcher};
 use serde::{Deserialize, Serialize};
 
 pub async fn decide(
@@ -28,14 +32,6 @@ pub async fn decide(
     decision::decide_inner(client, model, context, &mut None).await
 }
 
-pub fn model_name() -> String {
-    let configured = std::env::var("CARRY_MODEL").unwrap_or_default();
-    match configured.trim() {
-        "" => "gpt-6-luna".into(),
-        name => name.into(),
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Request {
     pub id: String,
@@ -44,7 +40,9 @@ pub struct Request {
 
 impl Request {
     fn in_queue(&self, name: &str) -> bool {
-        self.queue.trim().eq_ignore_ascii_case(name)
+        let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+        nfd.normalize(self.queue.trim())
+            .eq_ignore_ascii_case(&nfd.normalize(name.trim()))
     }
 }
 
@@ -59,15 +57,17 @@ pub enum Decision {
 impl Decision {
     pub fn proposal(&self) -> Proposal {
         match self {
-            Decision::Wait => Proposal::Wait,
+            Decision::Wait => Proposal::Wait {},
             Decision::Ask(question) => Proposal::Ask(question.clone()),
             Decision::Offer(offer) => Proposal::Offer(offer.plan()),
         }
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Offer {
+    #[serde(skip)]
+    feedback: Approval,
     request: Request,
     destination: String,
     reason: String,

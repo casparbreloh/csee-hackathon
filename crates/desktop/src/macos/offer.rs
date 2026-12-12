@@ -4,7 +4,7 @@ use super::{
     text::Accessibility,
     ui::{self, Area, Card, Pick},
 };
-use carry_agent::{Adapter, Change, Plan, Proposal, Step, Target, Trace, text::Text};
+use carry_agent::{Adapter, Change, OfferExit, Plan, Proposal, Step, Target, Trace, text::Text};
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSPanel, NSWorkspace};
 use objc2_foundation::NSPoint;
@@ -217,42 +217,50 @@ pub(super) async fn run(proposal: Proposal, mtm: MainThreadMarker) -> Result<()>
         ..first.clone()
     };
     panels.push(ui::note(&last, &chip(&plan, &rows), mtm));
-    let mut trace = Trace::scenario();
+    let (trace, approval) = Trace::scenario(&plan.changes);
     let pick = ui::hold_keys(&app, panels, false, rows.len() > 1)?;
     let chosen = match pick {
-        Some(Pick::Primary) => (0..plan.changes.len())
+        Pick::Primary => (0..plan.changes.len())
             .filter(|i| *i == shown || !rows.contains(i))
             .collect::<Vec<_>>(),
-        Some(Pick::All) => (0..plan.changes.len()).collect(),
+        Pick::All => (0..plan.changes.len()).collect(),
         _ => Vec::new(),
     };
-    if chosen.is_empty() {
-        println!("Dismissed");
-        trace.dismiss();
-    } else {
-        let changes = chosen
-            .iter()
-            .map(|&i| plan.changes[i].clone())
-            .collect::<Vec<_>>();
-        let mut steps: Vec<Step<'_, Box<dyn Error>>> = kinds
-            .iter_mut()
-            .enumerate()
-            .filter(|(i, _)| chosen.contains(i))
-            .zip(&changes)
-            .map(|((_, kind), change)| (change, &mut **kind as &mut dyn Adapter<Error = _>))
-            .collect();
-        let applied = trace.accept_changes(&mut steps);
-        for (change, result) in changes.iter().zip(&applied) {
-            println!("{}: {} · {result:?}", change.app, change.summary);
+    match pick {
+        Pick::Dismissed => {
+            println!("Dismissed");
+            approval.end(OfferExit::Dismissed);
         }
-        let receipt = Card::applied(&changes, &applied);
-        println!("{}", receipt.title);
-        let below = match change.target {
-            Target::Cells { .. } => bottom,
-            _ => top.y + top.height,
-        };
-        let anchor = NSPoint::new(top.x + top.width / 2., below + 6.);
-        ui::show(anchor, &receipt, 3., mtm);
+        Pick::TimedOut => {
+            println!("Timed out");
+            approval.end(OfferExit::TimedOut);
+        }
+        Pick::Interrupted | Pick::Alternative => println!("Interrupted"),
+        Pick::Primary | Pick::All => {
+            let changes = chosen
+                .iter()
+                .map(|&i| plan.changes[i].clone())
+                .collect::<Vec<_>>();
+            let mut steps: Vec<Step<'_, Box<dyn Error>>> = kinds
+                .iter_mut()
+                .enumerate()
+                .filter(|(i, _)| chosen.contains(i))
+                .zip(&changes)
+                .map(|((_, kind), change)| (change, &mut **kind as &mut dyn Adapter<Error = _>))
+                .collect();
+            let applied = approval.accept_changes(&mut steps);
+            for (change, result) in changes.iter().zip(&applied) {
+                println!("{}: {} · {result:?}", change.app, change.summary);
+            }
+            let receipt = Card::applied(&changes, &applied);
+            println!("{}", receipt.title);
+            let below = match change.target {
+                Target::Cells { .. } => bottom,
+                _ => top.y + top.height,
+            };
+            let anchor = NSPoint::new(top.x + top.width / 2., below + 6.);
+            ui::show(anchor, &receipt, 3., mtm);
+        }
     }
     if let Err(error) = trace.export_if_configured().await {
         eprintln!("{error}");

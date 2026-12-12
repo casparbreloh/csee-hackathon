@@ -4,9 +4,21 @@ A native macOS assistant for CSEE × OpenAI, designed to recognize recurring tas
 
 [Vision and architecture](VISION.md) · [Contributor guide](AGENTS.md) · [Live observation inspector](crates/observation/docs/inspector.md)
 
+## Shared model settings
+
+For live model calls, copy [.env.example](.env.example) to the main checkout’s ignored `.env`. Linked Git worktrees use that same file. To override the connection in your shell, export `OPENAI_API_KEY` and, for a custom endpoint, `OPENAI_BASE_URL` together. Carry never mixes a key from one source with an endpoint from another.
+
+| Variable | Purpose / default |
+| --- | --- |
+| `OPENAI_API_KEY` | Required for live model calls. No default. |
+| `OPENAI_BASE_URL` | Optional custom API endpoint. Defaults to the OpenAI API. |
+| `CARRY_MODEL` | Model ID. Defaults to `gpt-6-luna`. The shell value takes precedence. |
+
+Offline workflows do not read credentials or call a model. See [observation decision replay](crates/observation/docs/decision-step.md) for the opt-in workflow command.
+
 ## Try Carry on macOS
 
-Set `OPENAI_API_KEY` in your shell or in the main checkout’s ignored `.env`. Carry reads that key from linked Git worktrees too. The shell takes precedence. Set `CARRY_MODEL` in your shell to override `gpt-6-luna`. A custom `OPENAI_BASE_URL` requires an explicit shell key.
+`--numbers` and `--both` run without an OpenAI key. The standalone Finder demo uses the [shared model settings](#shared-model-settings).
 
 Use a dedicated Mac desktop session for interactive tests. Grant Accessibility to the app launching Carry. The [agent evaluation](crates/agent/README.md) runs without focusing apps or sending input.
 
@@ -17,10 +29,10 @@ cargo run --locked -p carry-desktop -- --numbers
 ```
 
 1. Allow Automation access to Numbers if macOS asks. Carry creates an unsaved document using the Blank template. Leave the sample at its default zoom (125% on the test Mac).
-2. Select **C6** (“New vendor”). Carry reads the four completed examples and the selected request from the sample table. It sends these observations to OpenAI to decide whether to offer **D6 → Vendor review**.
+2. Select **C6** (“New vendor”). Carry reads the four completed examples and the selected request from the sample table. Carry compares the Category cells locally. The two matching examples agree on **D6 → Vendor review**.
 3. Press **Tab** while the suggestion is visible. Carry rechecks the document, sheet, selection, sample values and blank destination, then fills D6. A checkmark means it read the value back from Numbers. Close the sample without saving when finished.
 
-The model matches the selection to completed examples. This sample adapter supports only Vendor review. The adapter only targets the generated sample. The panel position assumes the default table layout. Carry embeds Agent Desktop for window bounds and uses in-process AppleScript for Numbers cells.
+An unknown category, conflicting results or an unsupported queue produces no offer. This sample adapter supports only Vendor review. The adapter only targets the generated sample. The panel position assumes the default table layout. Carry embeds Agent Desktop for window bounds and uses in-process AppleScript for Numbers cells.
 
 ### Finder
 
@@ -36,11 +48,11 @@ Select `P-104.txt` in the newly opened Intake folder in Finder list view. **Tab*
 cargo run --locked -p carry-desktop -- --both
 ```
 
-Carry opens a temporary Intake folder holding `P-104.txt` in Finder, then the Numbers sample. Select **C6** as in the Numbers demo. Carry shows **Vendor review** as ghost text in D6, in indigo on a light tint with a 2px ring. A dark chip below the cell reads “Tab accept · Esc dismiss”, “+ also moves P-104.txt to Vendor review in Finder” and “like 2 past runs”. Only demonstrated runs that reached the offered destination count. Add `--card` (`--both --card`, `--numbers --card`) to show the floating card instead. Questions always use the card.
+Carry opens a temporary Intake folder holding `P-104.txt` in Finder, then the Numbers sample. Select **C6** as in the Numbers demo. Carry shows **Vendor review** as ghost text in D6, in indigo on a light tint with a 2px ring. A dark chip below the cell reads “Tab accept · Esc dismiss”, “+ also moves P-104.txt to Vendor review in Finder” and “like 2 past runs”. The count covers matching Numbers rows. The Finder move comes from choosing `--both`. Add `--card` (`--both --card`, `--numbers --card`) to show the floating card instead. Questions always use the card.
 
-Carry finds D6 through Accessibility. It takes the column from the “Queue” header cell and the row from the “P-104” cell. If Numbers exposes neither, it falls back to an estimate from the default layout at 125% zoom and says so in the terminal. Before recording, run `cargo run --locked -p carry-desktop -- --probe-d6`. It opens the sample, prints D6’s rectangle and how it was found, and shows the ghost and chip for ten seconds without a model call. `--preview` on a plan with an in-place value also shows the ghost on a mock cell after the card. On **Tab**, Carry first rechecks the Numbers selection and the file’s contents and location. If either changed, it does nothing. Otherwise it fills D6, reads it back, then moves the file and confirms Finder shows it in Vendor review. The result card shows ✓ for each change a fresh read confirmed. It stops at the first change that fails, names it, and marks later changes as not attempted. Agent scenarios for this are in `crates/agent/tests/changes.rs`.
+Carry finds D6 through Accessibility. It takes the column from the “Queue” header cell and the row from the “P-104” cell. If either is unavailable, it falls back to an estimate from the default layout at 125% zoom and says so in the terminal. Before recording, run `cargo run --locked -p carry-desktop -- --probe-d6`. It opens the sample, prints D6’s rectangle and how it was found, and shows the ghost and chip for ten seconds without a model call. On **Tab**, Carry first rechecks the Numbers selection and the file’s contents and location. If either changed, it does nothing. Otherwise it fills D6, reads it back, then moves the file and verifies its identity and contents on disk in Vendor review. It checks D6 once more before claiming both changes succeeded. The result card shows ✓ for each change a fresh read confirmed. It stops at the first change that fails, names it, and marks later changes as not attempted. Agent scenarios for this are in `crates/agent/tests/changes.rs`.
 
-These demos run once. **Esc**, another key, a click, scrolling or leaving the app dismisses the suggestion. It expires after 15 seconds. Only the sample observations go to the model. A clarification shows on the card and in the terminal, then ends the run.
+These demos run once. **Esc**, another key, a click or scrolling dismisses the suggestion. Carry also dismisses it when a focus check sees another app in front. A brief switch between checks can go unnoticed. It expires after 15 seconds. When run alone, Finder sends the sample observations to the model. A clarification shows on the card and in the terminal, then ends the run.
 
 ## Preview the offer card
 
@@ -50,13 +62,33 @@ cargo run --locked -p carry-desktop -- --preview crates/agent/tests/fixtures/inv
 cargo run --locked -p carry-desktop -- --preview crates/agent/tests/fixtures/p104-two-changes.json
 ```
 
-Shows the card for a scenario's expected proposal for six seconds, without a model call, Accessibility access or a target app. The file holds a `context` and an `expected` proposal, or only a proposal.
+Pass a proposal or a scenario with an `expected` proposal. Use JSON objects with unique field names for actions, changes and targets. Cell and text targets each need at least one edit. Preview shows the card for six seconds without calling a model, accessing other apps, applying changes or showing a receipt. A single known cell value can also appear on a mock cell alongside any file moves. Text and multi-cell changes stay on the card. A question mark flags changes with guessed values.
 
-The UI renders a `Proposal`: `wait`, `ask` (`question` and up to three `options`) or `offer` (a `Plan`). A plan names the `action` with its `branch` (`route`, `follow_up` or `remind`) and parameters, a `reason` quoting the observed text, `runs` (cited examples), an optional `alternative`, and `changes`, one `{app, summary}` per app it will touch, in order. When a plan has an alternative, **⌥Tab** picks it. `Decision::proposal()` converts a live decision. The invoice fixtures are Marble's two recorded runs with the reply text and the result added, plus a new case to decide; they are not yet wired to a native adapter.
+A `Proposal` can be `wait`, `ask` (`question` and up to three `options`) or `offer` (a `Plan`). A plan names the `action` with its `branch` (`route`, `follow_up` or `remind`) and parameters, a `reason` quoting the observed text, `runs` (cited examples), an optional `alternative`, and an ordered list of `changes`. Each change has an `app`, a `summary` and a `target` of kind `cells`, `text` or `file`. Cells and text fields can include the prior value (`before`) and `guessed: true`. The desktop adds these changes to the live offer’s display plan. The invoice fixtures are Marble's two recorded runs with the reply text and the result added, plus a new case to decide. They have no native adapter yet.
+
+## Suggest changes from demonstrations on macOS
+
+```sh
+cargo run --locked -p carry-desktop -- --suggest crates/agent/tests/fixtures/routine-preview.json
+```
+
+Pass a trusted [routine snapshot](#replay-a-typed-routine-offline). Carry matches demonstrations locally and rereads the file before showing a read-only card. The sample shows R2’s lane, guessed seat (`?`) and file destination, with the number of matching runs. Incomplete, unmatched or changed snapshots stay quiet. No model, telemetry, shortcuts or edits are involved.
 
 ## Replay a purchase trigger offline
 
 [Try the Numbers → Finder replay](crates/observation/docs/purchase-trigger.md#offline-replay) to see Observation stay quiet until a matching file is selected. No app or model is needed.
+
+## Replay a typed routine offline
+
+```sh
+cargo run --locked -p carry-agent --example replay_routine -- crates/agent/tests/fixtures/routine-preview.json
+```
+
+This example uses `routine.preview(Matcher::Identity)` locally. It prints a JSON preview for R2 with a cell edit, a guessed seat and a file move. It reads the file again before printing. Pass a second file to simulate a fresh snapshot. A changed session, history, focus, permission or value yields `{"kind":"wait"}`. No credentials, export or execution are involved.
+
+The caller supplies complete, trusted observations and ordered slots. Pass raw bytes to `Routine::from_json` so conflicting duplicate fields are rejected. Only `facts` participate in matching. Keep sensitive content out of these facts and declare identifiers locally when using a model. A `current` rule copies evidence from this item's `values`, `fixed` permits demonstrated choices and `fallback` marks an allowed guess when the named value is explicitly empty. Each edit needs an exact `observed` match to `replace` (empty by default). Conflicting examples or one unsupported change suppress the whole preview.
+
+Call `Preview::changes_at` with a fresh routine before display. Compare the app and each ordered target, including `before` and `guessed`. Summaries omit values, so show the full targets locally, including secondary effects. Snapshot equality alone cannot establish that the source is still live.
 
 ## Replay a decision
 

@@ -80,6 +80,16 @@ tell application id "com.apple.Numbers"
                     set AppleScript's text item delimiters to (character id 31)
                     return "grid:" & across & (character id 31) & (texts as text)
                 end if
+                if bookID is not "" then
+                    if name of selection range is not "C6:C6" or row count is not (count of sample) or column count is not 4 then return "changed"
+                    set expected to {}
+                    repeat with entries in sample
+                        set expected to expected & contents of entries
+                    end repeat
+                    considering case
+                        if (value of every cell of range "A1:D6") is not (expected & {missing value}) then return "changed"
+                    end considering
+                end if
                 considering case
                     repeat with edit in edits
                         set {r, c, rowKey, oldValue, newValue} to contents of edit
@@ -108,16 +118,23 @@ tell application id "com.apple.Numbers"
         set book to front document
         if id of book is not bookID or name of active sheet of book is not "Intake" then return ""
         tell table "Purchase requests" of sheet "Intake" of book
-            if name of selection range is not "C6:C6" then return ""
+            if operation is "check" then
+                if name of selection range is not "C6:C6" then return ""
+            end if
+            if row count is not (count of sample) or column count is not 4 then return ""
             set expected to {}
             repeat with entries in sample
                 set expected to expected & contents of entries
             end repeat
+            set queueValue to missing value
+            if operation is "read" then set queueValue to "Vendor review"
             set cellsNow to value of every cell of range "A1:D6"
             considering case
-                if cellsNow is not (expected & {missing value}) then return ""
+                if cellsNow is not (expected & {queueValue}) then return ""
             end considering
             if formula of cell "D6" is not missing value then return ""
+            if operation is "read" then return last item of cellsNow
+            if operation is "probe" then return "ready"
             set AppleScript's text item delimiters to tab
             return items 5 thru -2 of cellsNow as text
         end tell

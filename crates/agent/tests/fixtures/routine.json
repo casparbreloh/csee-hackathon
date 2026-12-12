@@ -1,0 +1,30 @@
+{
+  "context": {
+    "examples": [{
+      "item":"R1", "facts":{"Type":"Glass"}, "changes":[
+        {"app":"Grid","summary":"Old row","target":{"kind":"cells","row":"R1","table":"Orders","values":[{"column":"Lane","value":"Review"}]}},
+        {"app":"Notes","summary":"Old draft","target":{"kind":"text","fields":[{"label":"Seat","value":"Lobby"}]}},
+        {"app":"Files","summary":"Old document","target":{"kind":"file","name":"R1.pdf","from":"Intake","to":"Review"}}
+      ]
+    }],
+    "current": {
+      "item":"R2","session":"Private session","focused":"row","complete":true,
+      "facts":{"Type":"Glass"},"values":{"Seat":""},"slots":[
+        {"item":"R2","handle":"row","app":"Grid","target":{"kind":"cells","table":"Orders","row":"R2",
+          "columns":[{"label":"Lane","observed":"New","replace":"New","rule":{"fixed":["Review"]}}]}},
+        {"item":"R2","handle":"draft","app":"Notes","target":{"kind":"text","focus":"Seat",
+          "fields":[{"label":"Seat","observed":"","rule":{"fallback":{"fact":"Seat","allowed":["Lobby"]}}}]}},
+        {"item":"R2","handle":"document","app":"Files","target":{"kind":"file","name":"R2.pdf","from":"Intake","available":["Review"]}}
+      ]
+    }
+  },
+  "source_id":"R1",
+  "expected": {
+    "kind":"offer","action":{"branch":"route","item":"R2","destination":"Review"},
+    "reason":"Expected only","runs":1,"changes":[
+      {"app":"Grid","summary":"New row","target":{"kind":"cells","row":"R2","table":"Orders","values":[{"column":"Lane","value":"Review","before":"New"}]}},
+      {"app":"Notes","summary":"New draft","target":{"kind":"text","fields":[{"label":"Seat","value":"Lobby","before":"","guessed":true}]}},
+      {"app":"Files","summary":"New document","target":{"kind":"file","name":"R2.pdf","from":"Intake","to":"Review"}}
+    ]
+  }
+}

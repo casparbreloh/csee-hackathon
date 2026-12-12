@@ -57,6 +57,10 @@ async fn unsupported_and_missing_examples_cannot_authorize_an_offer() {
 #[tokio::test]
 async fn malformed_and_incomplete_model_answers_are_errors() {
     for invalid in [
+        json!(["wait"]),
+        json!(["ask", "Category?", ["New", "Renewal"]]),
+        json!(["offer", "P-103"]),
+        json!({"kind":"wait","Private field":"P-103"}),
         json!({"kind":"ask","options":["Yes", "No"]}),
         json!({"kind":"offer"}),
         json!({"kind":"offer","source_id":-1}),
@@ -64,10 +68,9 @@ async fn malformed_and_incomplete_model_answers_are_errors() {
     ] {
         let http = RecordingHttpClient::new(response(invalid).to_string());
         let client = OpenAIConfig::new("test").connect(http);
-        assert!(matches!(
-            decide(&client, "test", &context()).await,
-            Err(DecisionError::Json(_))
-        ));
+        let error = decide(&client, "test", &context()).await.unwrap_err();
+        assert!(matches!(error, DecisionError::Json(_)));
+        assert!(!format!("{error} {error:?}").contains("Private"));
     }
     let mut reply = response(json!({"kind":"offer","source_id":"P-103"}));
     reply["status"] = json!("incomplete");
@@ -80,6 +83,77 @@ async fn malformed_and_incomplete_model_answers_are_errors() {
 }
 
 #[tokio::test]
+async fn only_a_completed_assistant_answer_can_offer_a_route() {
+    let mut offer = response(json!({"kind":"offer","source_id":"P-103"}));
+    offer["error"] = json!(null);
+    offer["incomplete_details"] = json!(null);
+    offer["output"][0]["phase"] = json!("final_answer");
+    let message = &offer["output"][0];
+    let text = &message["content"][0]["text"];
+    for (field, invalid) in [
+        ("/status", json!(0)),
+        ("/status", json!(null)),
+        ("/error", json!({"message":"failed"})),
+        ("/incomplete_details", json!({"reason":"max_output_tokens"})),
+        ("/output/0/status", json!("incomplete")),
+        ("/output/0/role", json!("user")),
+        ("/output/0/phase", json!("commentary")),
+        (
+            "/output",
+            json!([{"type":"reasoning","status":"incomplete","summary":[]},message]),
+        ),
+        (
+            "/output",
+            json!([{"type":"reasoning","status":"in_progress","summary":[]},message]),
+        ),
+        (
+            "/output/0/content",
+            json!([{"type":"refusal","refusal":text}]),
+        ),
+        (
+            "/output/0/content",
+            json!([{"type":"output_text","text":text},{"type":"refusal","refusal":""}]),
+        ),
+        (
+            "/output",
+            json!([{"type":"message","role":"assistant","status":"completed","content":[]},message]),
+        ),
+    ] {
+        let mut reply = offer.clone();
+        *reply.pointer_mut(field).unwrap() = invalid;
+        let http = RecordingHttpClient::new(reply.to_string());
+        let client = OpenAIConfig::new("test").connect(http.clone());
+        assert!(
+            matches!(
+                decide(&client, "test", &context()).await,
+                Err(DecisionError::Incomplete)
+            ),
+            "{field}"
+        );
+        assert_eq!(http.requests().len(), 1);
+    }
+    let mut reply = offer;
+    reply["output"][0]["content"] = json!([
+        {"type":"output_text","text":r#"{"decision":"#},
+        {"type":"output_text","text":r#"{"kind":"offer","source_id":"P-103"}}"#}
+    ]);
+    reply["output"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"type":"reasoning","summary":[]}));
+    for status in [None, Some(json!(null)), Some(json!("completed"))] {
+        if let Some(value) = status {
+            reply["output"][0]["status"] = value;
+        }
+        let client = OpenAIConfig::new("test").connect(RecordingHttpClient::new(reply.to_string()));
+        assert!(matches!(
+            decide(&client, "test", &context()).await,
+            Ok(Decision::Offer(_))
+        ));
+    }
+}
+
+#[tokio::test]
 async fn ask_and_wait_are_distinct_ui_decisions() {
     let context = context();
     assert!(matches!(
@@ -87,6 +161,7 @@ async fn ask_and_wait_are_distinct_ui_decisions() {
         Decision::Wait
     ));
     for (options, expected) in [
+        (vec!["👩‍🔧", "✈️", "می‌روم"], vec!["👩‍🔧", "✈️", "می‌روم"]),
         (vec!["mW", "MW"], vec!["mW", "MW"]),
         (
             vec![" A.txt", "a.txt ", " New  file "],
@@ -108,11 +183,14 @@ async fn malformed_questions_do_not_interrupt() {
     for (question, options) in [
         ("  ", vec!["Yes", "No"]),
         ("\u{200b}", vec!["Yes", "No"]),
+        ("Ready\u{fff9}?", vec!["Yes", "No"]),
+        (question, vec!["Yes", "N\u{fffb}o"]),
         (question, vec![]),
         (question, vec!["Yes"]),
         (question, vec!["Yes", " ", "No"]),
         (question, vec!["Yes", "\u{200d}\u{2060}\u{feff}"]),
         (question, vec!["Yes", "Yes"]),
+        (question, vec!["Café", "Cafe\u{301}"]),
         (question, vec!["Yes", "Ye\u{200b}s"]),
         (question, vec!["Yes", "\u{2800}"]),
         (question, vec!["Yes", "No", " Yes "]),
@@ -128,10 +206,102 @@ async fn malformed_questions_do_not_interrupt() {
     }
 }
 
+async fn assert_local_wait(input: &Context) {
+    let http = RecordingHttpClient::new(response(json!({"kind":"wait"})).to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    assert!(
+        matches!(
+            decide(&client, "test", input).await.unwrap(),
+            Decision::Wait
+        ),
+        "{input:?}"
+    );
+    assert!(http.requests().is_empty(), "{input:?}");
+}
+
+#[tokio::test]
+async fn opposing_outcomes_for_the_same_actions_cannot_authorize_either_queue() {
+    let mut input = context();
+    input.demonstrations[0].events[0].activity = "Café".into();
+    input.demonstrations[1].events[0].activity = "Cafe\u{301}".into();
+    input.demonstrations[1].events[1].time_ms += 500;
+    assert_local_wait(&input).await;
+
+    let mut renewal = context().demonstrations.remove(1);
+    renewal.result.id = "P-101".into();
+    for event in &mut renewal.events {
+        event.item = renewal.result.id.clone();
+    }
+    input.demonstrations.push(renewal);
+    input.recent[0].activity = "Finished reading a renewal".into();
+    for id in ["P-103", "P-102"] {
+        assert!(matches!(
+            decision(&input, json!({"kind":"offer","source_id":id})).await,
+            Decision::Wait
+        ));
+    }
+    let cite = json!({"kind":"offer","source_id":"P-101"});
+    assert!(matches!(
+        decision(&input, cite.clone()).await,
+        Decision::Offer(_)
+    ));
+    input.recent[0].activity = "Café".into();
+    assert_local_wait(&input).await;
+    input.recent[0].item = "P-105".into();
+    assert!(matches!(decision(&input, cite).await, Decision::Offer(_)));
+}
+
+#[tokio::test]
+async fn a_disputed_blank_category_can_still_be_clarified_but_cannot_be_routed() {
+    let mut input = context();
+    input.recent[0].activity = "New or renewal? Category blank".into();
+    for (mut demo, id) in context().demonstrations.into_iter().zip(["P-101", "P-100"]) {
+        demo.events[0].activity = input.recent[0].activity.clone();
+        demo.result.id = id.into();
+        for event in &mut demo.events {
+            event.item = id.into();
+        }
+        input.demonstrations.push(demo);
+    }
+    let ask = json!({"kind":"ask","options":["New","Renewal"],"question":"Which category?"});
+    let cite = json!({"kind":"offer","source_id":"P-103"});
+    let mut unsupported = input.clone();
+    unsupported.demonstrations.pop();
+    unsupported.demonstrations[2].result.queue = "Unavailable".into();
+    for input in [input, unsupported] {
+        assert!(matches!(
+            decision(&input, ask.clone()).await,
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            decision(&input, cite.clone()).await,
+            Decision::Wait
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_literal_history_binds_the_citation_but_does_not_force_an_offer() {
+    let mut input = context();
+    input.recent[0].activity = input.demonstrations[0].events[0].activity.clone();
+    let cite = json!({"kind":"offer","source_id":"P-102"});
+    assert!(matches!(
+        decision(&input, cite.clone()).await,
+        Decision::Wait
+    ));
+    assert!(matches!(
+        decision(&input, json!({"kind":"wait"})).await,
+        Decision::Wait
+    ));
+    input.demonstrations[1].events[0].activity = input.recent[0].activity.clone();
+    input.destinations.pop();
+    assert_local_wait(&input).await;
+    input.demonstrations[1].result.queue = input.destinations[0].clone();
+    assert!(matches!(decision(&input, cite).await, Decision::Offer(_)));
+}
+
 #[tokio::test]
 async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
-    let http = RecordingHttpClient::new("");
-    let client = OpenAIConfig::new("test").connect(http.clone());
     let mutations: &[fn(&mut Context)] = &[
         |c| c.selected = None,
         |c| c.selected.as_mut().unwrap().queue.clear(),
@@ -139,11 +309,38 @@ async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
             c.selected.as_mut().unwrap().queue = " vendor REVIEW ".into();
             c.destinations.remove(0);
         },
+        |c| c.demonstrations[0].result.queue = "IntaKe".into(),
+        |c| {
+            c.selected.as_mut().unwrap().queue = "Cafe\u{301}".into();
+            c.demonstrations[0].result.queue = "CAFE\u{301}".into();
+        },
         |c| c.recent.clear(),
         |c| c.recent.reverse(),
         |c| c.recent.last_mut().unwrap().item = "P-105".into(),
+        |c| {
+            c.selected.as_mut().unwrap().id = "Café".into();
+            c.recent[0].item = "Cafe\u{301}".into();
+            c.recent[0].activity = "Withdrawn by the requester".into();
+            c.recent[1].item = "Café".into();
+        },
+        |c| c.recent[0].item = "\u{2800}".into(),
+        |c| c.recent[1].activity = " \u{200b}\t".into(),
+        |c| c.demonstrations[0].events[0].app = "Ma\u{200b}il".into(),
+        |c| c.demonstrations[1].events[0].activity = "\u{200d}\u{fe0f}".into(),
         |c| c.destinations.clear(),
         |c| c.destinations = vec!["Approved".into()],
+        |c| c.destinations.push("\u{200b}".into()),
+        |c| {
+            c.selected.as_mut().unwrap().queue = "Café".into();
+            c.destinations.push("Cafe\u{301}".into());
+        },
+        |c| c.destinations.extend(["Café".into(), "Cafe\u{301}".into()]),
+        |c| c.selected.as_mut().unwrap().queue = "\u{fe0f}".into(),
+        |c| c.demonstrations[0].result.queue = "\u{200b}".into(),
+        |c| {
+            c.destinations[0] = "\u{200b}".into();
+            c.demonstrations[0].result.queue = c.destinations[0].clone();
+        },
         |c| c.demonstrations.clear(),
         |c| c.demonstrations[0].events.clear(),
         |c| c.demonstrations[0].events.reverse(),
@@ -158,15 +355,50 @@ async fn incomplete_stale_or_already_routed_requests_skip_the_model() {
     for mutate in mutations {
         let mut input = context();
         mutate(&mut input);
-        assert!(
-            matches!(
-                decide(&client, "test", &input).await.unwrap(),
-                Decision::Wait
-            ),
-            "{input:?}"
-        );
+        assert_local_wait(&input).await;
     }
-    assert!(http.requests().is_empty());
+}
+
+#[tokio::test]
+async fn canonical_request_aliases_cannot_supply_independent_evidence() {
+    for (selected, second) in [("Café", "P-102"), ("P-104", "Café")] {
+        let mut input = context();
+        input.selected.as_mut().unwrap().id = selected.into();
+        input.recent.last_mut().unwrap().item = selected.into();
+        for (demo, id) in input.demonstrations.iter_mut().zip(["Cafe\u{301}", second]) {
+            demo.result.id = id.into();
+            for event in &mut demo.events {
+                event.item = id.into();
+            }
+        }
+        assert_local_wait(&input).await;
+    }
+}
+
+#[tokio::test]
+async fn routing_preserves_raw_names_and_requires_exact_permission() {
+    let mut input = context();
+    let id = " می‌روم  ✈️ ";
+    let queue = "Cafe\u{301}";
+    input.selected.as_mut().unwrap().id = id.into();
+    input.recent.last_mut().unwrap().item = id.into();
+    input.recent[0].activity = "Read\u{200f} request".into();
+    input.destinations = vec![queue.into(), "Purchasing".into(), "IntaKe".into()];
+    input.demonstrations[0].result.queue = queue.into();
+    input.demonstrations[1].result.queue = queue.into();
+    let cite = json!({"kind":"offer","source_id":"P-103"});
+    let Decision::Offer(offer) = decision(&input, cite.clone()).await else {
+        panic!("expected an offer")
+    };
+    assert_eq!(offer.request().id, id);
+    assert_eq!(offer.destination(), queue);
+    input.destinations[0] = "Café".into();
+    input.demonstrations[1].result.queue = "Purchasing".into();
+    let http = RecordingHttpClient::new(response(cite).to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let result = decide(&client, "test", &input).await.unwrap();
+    assert_eq!(http.requests().len(), 1);
+    assert!(matches!(result, Decision::Wait));
 }
 
 #[tokio::test]

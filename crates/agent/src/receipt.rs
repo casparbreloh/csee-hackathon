@@ -1,4 +1,4 @@
-use crate::{Applied, Change, Outcome};
+use crate::{Applied, Change, Outcome, Target};
 use std::fmt::Display;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -8,8 +8,17 @@ pub struct Receipt {
     pub verified: bool,
 }
 
+fn guessed(change: &Change) -> bool {
+    match &change.target {
+        Target::Cells { values, .. } => values.iter().any(|cell| cell.guessed),
+        Target::Text { fields } => fields.iter().any(|field| field.guessed),
+        Target::File { .. } => false,
+    }
+}
+
 fn line<E: Display>(change: &Change, applied: &Applied<E>) -> String {
-    let item = format!("{} · {}", change.app, change.summary);
+    let mark = if guessed(change) { "? " } else { "" };
+    let item = format!("{mark}{} · {}", change.app, change.summary);
     match applied {
         Applied::Outcome(Outcome::Verified) => format!("✓ {item}"),
         Applied::Outcome(Outcome::ContextChanged) => format!("✗ {item}: changed, nothing done"),
@@ -32,11 +41,17 @@ fn apps<'a, E>(
 }
 
 pub fn receipt<E: Display>(changes: &[Change], applied: &[Applied<E>]) -> Receipt {
+    if changes.is_empty() || changes.len() != applied.len() {
+        return Receipt {
+            title: "Check the result in each app".to_owned(),
+            lines: Vec::new(),
+            verified: false,
+        };
+    }
     let results: Vec<_> = changes.iter().zip(applied).collect();
-    let verified = !results.is_empty()
-        && results
-            .iter()
-            .all(|(_, result)| matches!(result, Applied::Outcome(Outcome::Verified)));
+    let verified = results
+        .iter()
+        .all(|(_, result)| matches!(result, Applied::Outcome(Outcome::Verified)));
     let touched = results.iter().any(|(_, result)| {
         matches!(
             result,

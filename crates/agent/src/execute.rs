@@ -1,5 +1,5 @@
 use crate::{
-    Offer, Outcome, PurchaseDesk, Request, Trace,
+    Approval, Offer, OfferExit, Outcome, PurchaseDesk, Request,
     plan::{Cell, Change, Target},
     trace::{Execution, Feedback},
 };
@@ -76,6 +76,7 @@ fn run<E>(steps: &mut [Step<'_, E>]) -> (Vec<Applied<E>>, Vec<Effect>) {
             }
         }
     }
+    let mut attempted = 0;
     for (index, ((change, adapter), effect)) in steps.iter_mut().zip(&mut effects).enumerate() {
         let result = match effect.movement.measure(|| adapter.apply(change)) {
             Err(error) => Applied::Failed(error),
@@ -84,15 +85,16 @@ fn run<E>(steps: &mut [Step<'_, E>]) -> (Vec<Applied<E>>, Vec<Effect>) {
         };
         let verified = matches!(result, Applied::Outcome(Outcome::Verified));
         applied[index] = result;
+        attempted = index + 1;
         if !verified {
-            return (applied, effects);
+            break;
         }
     }
     for (index, ((change, adapter), effect)) in steps
         .iter_mut()
         .zip(&mut effects)
         .enumerate()
-        .take(count.saturating_sub(1))
+        .take(attempted.saturating_sub(1))
     {
         applied[index] = Applied::Outcome(verify(*adapter, change, effect));
     }
@@ -122,6 +124,33 @@ impl<E> Adapter for Route<'_, E> {
     }
 }
 
+impl Approval {
+    pub fn accept_changes<E>(self, steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
+        let start = SystemTime::now();
+        let timer = Instant::now();
+        let (applied, effects) = run(steps);
+        let outcome = match applied
+            .iter()
+            .rfind(|step| !matches!(step, Applied::Outcome(Outcome::Verified) | Applied::Skipped))
+            .or_else(|| applied.last())
+        {
+            Some(Applied::Outcome(outcome)) => Some(*outcome),
+            _ => None,
+        };
+        self.record(Feedback::Executed(Execution {
+            start,
+            duration: timer.elapsed(),
+            outcome,
+            effects,
+        }));
+        applied
+    }
+
+    pub fn end(self, exit: OfferExit) {
+        self.record(Feedback::Closed(exit));
+    }
+}
+
 impl Offer {
     fn change(&self) -> Change {
         Change {
@@ -140,86 +169,43 @@ impl Offer {
         }
     }
 
+    pub fn end(self, exit: OfferExit) {
+        self.feedback.end(exit);
+    }
+
     pub fn accept<D: PurchaseDesk>(self, desk: &mut D) -> Result<Outcome, D::Error> {
-        single(self.accept_each(&mut [desk]))
+        match self.accept_each(&mut [desk]).pop() {
+            Some(Applied::Outcome(outcome)) => Ok(outcome),
+            Some(Applied::Failed(error)) => Err(error),
+            _ => unreachable!("a single desk always receives a move attempt"),
+        }
     }
 
     pub fn accept_each<E>(self, desks: &mut [&mut dyn PurchaseDesk<Error = E>]) -> Vec<Applied<E>> {
-        self.execute(desks).0
-    }
-
-    fn execute<E>(
-        &self,
-        desks: &mut [&mut dyn PurchaseDesk<Error = E>],
-    ) -> (Vec<Applied<E>>, Vec<Effect>) {
         let change = self.change();
+        let Self {
+            feedback,
+            request,
+            destination,
+            ..
+        } = self;
         let mut routes: Vec<Route<'_, E>> = desks
             .iter_mut()
             .map(|desk| Route {
                 desk: &mut **desk,
-                request: &self.request,
-                destination: &self.destination,
+                request: &request,
+                destination: &destination,
             })
             .collect();
         let mut steps: Vec<Step<'_, E>> = routes
             .iter_mut()
             .map(|route| (&change, route as &mut dyn Adapter<Error = E>))
             .collect();
-        run(&mut steps)
-    }
-}
-
-fn single<E>(mut applied: Vec<Applied<E>>) -> Result<Outcome, E> {
-    match applied.pop() {
-        Some(Applied::Outcome(outcome)) => Ok(outcome),
-        Some(Applied::Failed(error)) => Err(error),
-        _ => unreachable!("a single change always receives a move attempt"),
-    }
-}
-
-impl Trace {
-    pub fn accept<D: PurchaseDesk>(
-        &mut self,
-        offer: Offer,
-        desk: &mut D,
-    ) -> Result<Outcome, D::Error> {
-        single(self.accept_each(offer, &mut [desk]))
+        feedback.accept_changes(&mut steps)
     }
 
-    pub fn accept_each<E>(
-        &mut self,
-        offer: Offer,
-        desks: &mut [&mut dyn PurchaseDesk<Error = E>],
-    ) -> Vec<Applied<E>> {
-        self.record(|| offer.execute(desks))
-    }
-
-    pub fn accept_changes<E>(&mut self, steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
-        self.record(|| run(steps))
-    }
-
-    fn record<E>(
-        &mut self,
-        execute: impl FnOnce() -> (Vec<Applied<E>>, Vec<Effect>),
-    ) -> Vec<Applied<E>> {
-        let start = SystemTime::now();
-        let timer = Instant::now();
-        let (applied, effects) = execute();
-        let outcome = match applied
-            .iter()
-            .find(|result| !matches!(result, Applied::Outcome(Outcome::Verified)))
-            .or_else(|| applied.last())
-        {
-            Some(Applied::Outcome(outcome)) => Some(*outcome),
-            _ => None,
-        };
-        self.feedback = Feedback::Accepted(Execution {
-            start,
-            duration: timer.elapsed(),
-            outcome,
-            effects,
-        });
-        applied
+    pub fn accept_changes<E>(self, steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
+        self.feedback.accept_changes(steps)
     }
 }
 

@@ -1,15 +1,17 @@
-use super::{Demo, Result, Surface, context, demonstration, observation, ui::Area};
+use super::{Demo, Result, Surface, ui::Area};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
 use agent_desktop_macos::MacOSAdapter;
 use carry_agent::{
-    Adapter, Cell, Change, Context, Request, Target,
+    Adapter, Cell, Change, Decision, Request, Target, Trace,
     table::{Edit, Sheet, Table, place},
 };
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleScript, NSDictionary, NSPoint, NSString};
 use std::error::Error;
+
+const DESTINATION: &str = "Vendor review";
 
 pub(super) struct Numbers {
     id: String,
@@ -84,6 +86,10 @@ impl Numbers {
     pub(super) fn front() -> Self {
         Self { id: String::new() }
     }
+
+    fn intact(&self, operation: &str) -> Result<bool> {
+        Ok(self.id.is_empty() || !script(operation, &self.id)?.is_empty())
+    }
 }
 
 impl Sheet for Numbers {
@@ -112,10 +118,39 @@ impl Sheet for Numbers {
     }
 }
 
-impl Demo for Numbers {
+pub(super) fn decide(data: &str) -> Option<(Decision, Trace)> {
+    let cells: Vec<_> = data.split('\t').collect();
+    let (rows, [id, _, category]) = cells.as_chunks::<4>() else {
+        return None;
+    };
+    if *id != "P-104" || cells.iter().any(|cell| cell.trim().is_empty()) {
+        return None;
+    }
+    let rows: &[_; 4] = rows.try_into().ok()?;
+    let request = |id: &str, queue: &str| Request {
+        id: id.into(),
+        queue: queue.into(),
+    };
+    let history = rows.map(|[item, _, key, queue]| (key, request(item, queue)));
+    Some(Trace::route_exact(
+        &request(id, "Intake"),
+        category,
+        &history,
+        &[DESTINATION],
+    ))
+}
+
+impl Demo<String> for Numbers {
     const APP: &'static str = "com.apple.Numbers";
 
-    fn observe(&self) -> Result<Option<(NSPoint, Context)>> {
+    fn cell(&self, evidence: &String) -> Result<Option<(Area, &'static str)>> {
+        if script("check", &self.id)? != *evidence {
+            return Ok(None);
+        }
+        self.d6()
+    }
+
+    fn observe(&self) -> Result<Option<(NSPoint, String)>> {
         let data = script("check", &self.id)?;
         if data.is_empty() {
             return Ok(None);
@@ -132,28 +167,7 @@ impl Demo for Numbers {
             bounds.x + (bounds.width - 184.).min(724.),
             bounds.y + (bounds.height - 56.).min(515.),
         );
-        let cells = data.split('\t').collect::<Vec<_>>();
-        let (examples, remaining) = cells.as_chunks::<4>();
-        let [id, vendor, category] = remaining else {
-            return Err("Unexpected Numbers row".into());
-        };
-        let demonstrations = examples
-            .iter()
-            .map(|[item, supplier, kind, queue]| {
-                demonstration(
-                    observation("Numbers", item, format!("{supplier}, {kind}")),
-                    queue,
-                )
-            })
-            .collect();
-        let recent = observation(
-            "Numbers",
-            id,
-            format!(
-                "{vendor}, {category}. Selected the completed category in C6 on the Intake sheet. A blank Queue cell means the request is in Intake. D6 is blank."
-            ),
-        );
-        Ok(Some((anchor, context(demonstrations, recent))))
+        Ok(Some((anchor, data)))
     }
 }
 
@@ -236,7 +250,14 @@ impl Numbers {
 }
 
 impl Numbers {
-    pub(super) fn d6(&self) -> Result<Option<(Area, &'static str)>> {
+    pub(super) fn probe(&self) -> Result<Option<(Area, &'static str)>> {
+        if script("probe", &self.id)? != "ready" {
+            return Ok(None);
+        }
+        self.d6()
+    }
+
+    fn d6(&self) -> Result<Option<(Area, &'static str)>> {
         let filter = WindowFilter {
             app: Some(Self::APP.into()),
             focused_only: true,
@@ -299,12 +320,8 @@ impl Surface for Numbers {
         format!("set its queue to {destination} in Numbers")
     }
 
-    fn also(&self, destination: &str) -> String {
-        format!("+ also sets P-104's queue to {destination} in Numbers")
-    }
-
-    fn locate(&self, _: &Change) -> Result<Option<(Area, &'static str)>> {
-        self.d6()
+    fn ready(&self) -> Result<bool> {
+        Ok(self.observe()?.is_some())
     }
 }
 
@@ -312,6 +329,9 @@ impl Adapter for Numbers {
     type Error = Box<dyn Error>;
 
     fn current(&mut self, change: &Change) -> Result<bool> {
+        if !self.intact("check")? {
+            return Ok(false);
+        }
         Table::new(self)
             .current(change)
             .map_err(|e| e.to_string().into())
@@ -324,8 +344,9 @@ impl Adapter for Numbers {
     }
 
     fn holds(&mut self, change: &Change) -> Result<bool> {
-        Table::new(self)
+        let held = Table::new(&mut *self)
             .holds(change)
-            .map_err(|e| e.to_string().into())
+            .map_err(|e| e.to_string())?;
+        Ok(held && self.intact("read")?)
     }
 }

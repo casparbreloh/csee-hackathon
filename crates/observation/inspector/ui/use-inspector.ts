@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useState } from 'react';
 import { appName, isObservation, isPurchaseObservation, record, type BufferedEvent } from './observation';
+import { downloadRecording, isReplayContext, SessionRecording, type ReplayContext } from './recording';
 
 export const capacity = 250;
 export type Filters = { search: string; app: string | null; kind: string | null; source: string | null };
@@ -33,42 +34,75 @@ export function useInspector() {
   const [gap, setGap] = useState(false);
   const [purchaseMode, setPurchaseMode] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [recorder] = useState(() => new SessionRecording());
+  const [recording, setRecording] = useState(recorder.status);
+  const [recordingAvailable, setRecordingAvailable] = useState(false);
   useEffect(() => {
     const stream = new EventSource('/api/events');
-    stream.onopen = () => setConnection('live');
-    stream.onerror = () => { stream.close(); setConnection('disconnected'); };
+    function syncRecorder() {
+      setRecording(recorder.status);
+      setRecordingAvailable(recorder.available);
+    }
+    function interrupt(reason: string) {
+      recorder.interrupt(reason);
+      syncRecorder();
+    }
+    function reportGap() {
+      setGap(true);
+      interrupt('Events were missed.');
+    }
+    function receive(event: BufferedEvent, context: ReplayContext | null) {
+      if (!recorder.receive(event.observation, context)) setGap(true);
+      syncRecorder();
+      dispatch({ type: 'receive', event });
+    }
+    stream.onerror = () => {
+      stream.close();
+      interrupt('Stream disconnected.');
+      setConnection('disconnected');
+    };
     stream.addEventListener('observation', event => {
       try {
         const value: unknown = JSON.parse(event.data);
-        if (isObservation(value)) dispatch({ type: 'receive', event: { observation: value } });
-        else setGap(true);
-      } catch { setGap(true); }
+        if (isObservation(value)) receive({ observation: value }, null);
+        else reportGap();
+      } catch { reportGap(); }
     });
     stream.addEventListener('purchase_observation', event => {
       try {
         const value: unknown = JSON.parse(event.data);
-        if (isPurchaseObservation(value)) dispatch({ type: 'receive', event: value });
-        else setGap(true);
-      } catch { setGap(true); }
+        if (!isPurchaseObservation(value)) { reportGap(); return; }
+        const { observation, diagnostic, replay_context } = value;
+        receive({ observation, diagnostic: diagnostic ?? undefined }, isReplayContext(replay_context) ? replay_context : null);
+      } catch { reportGap(); }
     });
-    stream.addEventListener('purchase_mode', event => {
-      try {
-        const value: unknown = JSON.parse(event.data);
-        if (record(value) && Object.keys(value).length === 0) setPurchaseMode(true);
-        else setGap(true);
-      } catch { setGap(true); }
-    });
-    stream.addEventListener('gap', () => setGap(true));
+    stream.addEventListener('gap', reportGap);
     stream.addEventListener('capture_status', event => {
       try {
         const value: unknown = JSON.parse(event.data);
-        if (!record(value)) return;
+        if (!record(value)) { reportGap(); return; }
+        if (typeof value.purchase_mode === 'boolean') {
+          setPurchaseMode(value.purchase_mode);
+          const context = value.replay_context;
+          const profiles = value.replay_profiles;
+          if (!value.purchase_mode) {
+            recorder.connect(null, null);
+            syncRecorder();
+          } else if (isReplayContext(context) && record(profiles)) {
+            recorder.connect(context, profiles);
+            syncRecorder();
+          } else reportGap();
+          setConnection('live');
+        }
         if (value.state === 'running') setCaptureError(null);
-        if (value.state === 'failed' && typeof value.reason === 'string') setCaptureError(value.reason);
-      } catch { setGap(true); }
+        if (value.state === 'failed' && typeof value.reason === 'string') {
+          interrupt('Capture stopped.');
+          setCaptureError(value.reason);
+        }
+      } catch { reportGap(); }
     });
     return () => stream.close();
-  }, [attempt]);
+  }, [attempt, recorder]);
 
   const events = state.snapshot ?? state.events;
   const query = filters.search.trim().toLowerCase();
@@ -77,6 +111,13 @@ export function useInspector() {
     && (!filters.source || observation.source === filters.source) && (!query || JSON.stringify(observation).toLowerCase().includes(query)));
   return {
     events, visible, connection, captureError, gap, purchaseMode, filters, setFilters,
+    recording, recordingAvailable: connection === 'live' && captureError === null && recordingAvailable,
+    startRecording: () => { recorder.start(); setRecording(recorder.status); },
+    stopRecording: () => { recorder.stop(); setRecording(recorder.status); },
+    downloadRecording: () => {
+      const lines = recorder.exportLines();
+      if (lines) downloadRecording(lines);
+    },
     paused: state.snapshot !== null,
     selected: visible.find(({ observation }) => observation.event_id === state.selected),
     select: (id: string) => dispatch({ type: 'select', id }),

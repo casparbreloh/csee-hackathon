@@ -80,3 +80,29 @@ fn each_change_gets_a_line_with_its_own_result() {
         ]
     );
 }
+
+#[test]
+fn a_missing_or_mismatched_result_never_claims_success() {
+    let none = receipt::<&str>(&[], &[]);
+    assert_eq!(
+        (none.title.as_str(), none.verified, none.lines.len()),
+        ("Check the result in each app", false, 0)
+    );
+    let short = receipt(&changes(), &[VERIFIED]);
+    assert_eq!(
+        (short.title.as_str(), short.verified, short.lines.len()),
+        ("Check the result in each app", false, 0)
+    );
+}
+
+#[test]
+fn a_guessed_value_keeps_its_mark_in_the_receipt() {
+    let mut changes = changes();
+    let carry_agent::Target::Cells { values, .. } = &mut changes[0].target else {
+        panic!("expected cells")
+    };
+    values[0].guessed = true;
+    let lines = receipt(&changes, &[VERIFIED, VERIFIED]).lines;
+    assert_eq!(lines[0], "✓ ? Numbers · Set P-104's queue to Vendor review");
+    assert_eq!(lines[1], "✓ Finder · Move P-104.txt to Vendor review");
+}

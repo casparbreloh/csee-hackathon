@@ -1,0 +1,34 @@
+{
+  "context": {
+    "examples": [
+      {
+        "item":"Book-14", "facts":{"Damage":"Missing pages"},
+        "changes":[{"app":"Stacks","summary":"Send for replacement","target":{
+          "kind":"cells","table":"Returns","row":"Book-14","values":[{"column":"Queue","value":"Replacement"}]
+        }}]
+      },
+      {
+        "item":"Book-26", "facts":{"Damage":"Split spine"},
+        "changes":[{"app":"Stacks","summary":"Send for repair","target":{
+          "kind":"cells","table":"Returns","row":"Book-26","values":[{"column":"Queue","value":"Repair"}]
+        }}]
+      }
+    ],
+    "current": {
+      "item":"Book-38", "session":"Returns desk", "focused":"record", "complete":true,
+      "facts":{"Damage":"Split spine"},
+      "slots":[{"item":"Book-38","handle":"record","app":"Stacks","target":{
+        "kind":"cells","table":"Returns","row":"Book-38",
+        "columns":[{"label":"Queue","observed":"Triage","replace":"Triage","rule":{"fixed":["Repair","Replacement"]}}]
+      }}]
+    }
+  },
+  "source_id":"Book-26",
+  "expected": {
+    "kind":"offer", "action":{"branch":"route","item":"Book-38","destination":"Repair"},
+    "reason":"The last split spine went to repair.", "runs":1,
+    "changes":[{"app":"Stacks","summary":"Send for repair","target":{
+      "kind":"cells","table":"Returns","row":"Book-38","values":[{"column":"Queue","value":"Repair","before":"Triage"}]
+    }}]
+  }
+}

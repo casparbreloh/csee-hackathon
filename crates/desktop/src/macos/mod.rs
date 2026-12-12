@@ -10,8 +10,8 @@ use self::{
     ui::{Area, Card, Pick},
 };
 use carry_agent::{
-    Adapter, Change, Context, Decision, Demonstration, OpenAI, Proposal, Request, Step, Trace,
-    model_name, openai_client,
+    Adapter, Change, Context, Decision, DecisionError, Demonstration, OfferExit, Proposal, Request,
+    Step, Trace, openai,
 };
 use carry_observation::Activity;
 use objc2::MainThreadMarker;
@@ -23,22 +23,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
 trait Surface: Adapter<Error = Box<dyn Error>> {
     fn change(&self, request: &Request, destination: &str) -> Change;
     fn follow_on(&self, destination: &str) -> String;
-    fn also(&self, destination: &str) -> String;
-
-    fn locate(&self, _: &Change) -> Result<Option<(Area, &'static str)>> {
-        Ok(None)
-    }
+    fn ready(&self) -> Result<bool>;
 }
 
-trait Demo: Surface {
+trait Demo<E = Context>: Surface {
     const APP: &'static str;
 
-    fn observe(&self) -> Result<Option<(NSPoint, Context)>>;
+    fn cell(&self, _: &E) -> Result<Option<(Area, &'static str)>> {
+        Ok(None)
+    }
+
+    fn observe(&self) -> Result<Option<(NSPoint, E)>>;
 }
 
 fn observation(app: &str, item: &str, activity: impl Into<String>) -> Activity {
@@ -79,16 +79,12 @@ enum Mode {
     ProbeD6,
     TextProbe,
     Preview(Proposal),
+    Suggest(String),
     Offer(Proposal),
 }
 
-fn load_proposal(path: &str) -> Result<Proposal> {
-    let mut scenario: serde_json::Value = serde_json::from_str(&fs::read_to_string(path)?)?;
-    let proposal = match scenario.get_mut("expected") {
-        Some(expected) => expected.take(),
-        None => scenario,
-    };
-    Ok(serde_json::from_value(proposal)?)
+fn proposal(path: &str) -> Result<Proposal> {
+    Ok(Proposal::from_json(&fs::read(path)?).map_err(|_| "Invalid proposal JSON")?)
 }
 
 pub(super) async fn run() -> Result<()> {
@@ -101,11 +97,12 @@ pub(super) async fn run() -> Result<()> {
         ["--both", "--card"] => Mode::Both { card: true },
         ["--probe-d6"] => Mode::ProbeD6,
         ["--text-probe"] => Mode::TextProbe,
-        ["--preview", path] => Mode::Preview(load_proposal(path)?),
-        ["--offer", path] => Mode::Offer(load_proposal(path)?),
+        ["--preview", path] => Mode::Preview(proposal(path)?),
+        ["--suggest", path] => Mode::Suggest(path.into()),
+        ["--offer", path] => Mode::Offer(proposal(path)?),
         _ => {
             return Err(
-                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --offer <scenario.json>]".into(),
+                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>]".into(),
             );
         }
     };
@@ -114,37 +111,47 @@ pub(super) async fn run() -> Result<()> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
-    if let Mode::Preview(proposal) = &mode {
-        ui::preview(proposal, mtm);
-        return Ok(());
-    }
     match mode {
-        Mode::ProbeD6 => return probe_d6(mtm),
-        Mode::TextProbe => return text::probe(mtm),
-        Mode::Offer(proposal) => return offer::run(proposal, mtm).await,
-        _ => {}
-    }
-    let client = openai_client()?;
-    match mode {
-        Mode::Numbers { card } => run_demo(Numbers::open()?, vec![], card, client, mtm).await,
-        Mode::Both { card } => {
-            let finder: Box<dyn Surface> = Box::new(Finder::alongside()?);
-            run_demo(Numbers::open()?, vec![finder], card, client, mtm).await
+        Mode::Preview(proposal) => {
+            ui::preview(&proposal, mtm);
+            Ok(())
         }
-        _ => run_demo(Finder::open()?, vec![], true, client, mtm).await,
+        Mode::Suggest(path) => ui::suggest(&path, mtm).await,
+        Mode::ProbeD6 => probe_d6(mtm),
+        Mode::TextProbe => text::probe(mtm),
+        Mode::Offer(proposal) => offer::run(proposal, mtm).await,
+        Mode::Numbers { card } | Mode::Both { card } => {
+            let mut more: Vec<Box<dyn Surface>> = vec![];
+            if matches!(mode, Mode::Both { .. }) {
+                more.push(Box::new(Finder::alongside()?));
+            }
+            run_demo(Numbers::open()?, more, card, mtm, async |sheet| {
+                let (decision, trace) = numbers::decide(sheet)?;
+                Some((Ok(decision), trace))
+            })
+            .await
+        }
+        Mode::Finder => {
+            let (client, model) = openai()?;
+            run_demo(Finder::open()?, vec![], true, mtm, async |context| {
+                println!("Checking selection with {model}");
+                Some(Trace::decide(&client, &model, context).await)
+            })
+            .await
+        }
     }
 }
 
 fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
     let numbers = Numbers::open()?;
-    println!("Click the Numbers sheet to focus it");
+    println!("Click the new Numbers sample to focus it");
     let start = Instant::now();
     let (cell, method) = loop {
-        if let Some(found) = numbers.d6()? {
+        if let Some(found) = numbers.probe()? {
             break found;
         }
         if start.elapsed() >= Duration::from_secs(30) {
-            return Err("No focused Numbers window. Check Accessibility.".into());
+            return Err("Couldn’t locate D6. Check the sample and Accessibility.".into());
         }
         thread::sleep(Duration::from_millis(300));
     };
@@ -152,24 +159,20 @@ fn probe_d6(mtm: MainThreadMarker) -> Result<()> {
         "D6 via {method}: x {:.0}, y {:.0}, {:.0} × {:.0}",
         cell.x, cell.y, cell.width, cell.height
     );
-    let chip = [
-        "Tab accept · Esc dismiss".to_owned(),
-        "+ also moves P-104.txt to Vendor review in Finder".to_owned(),
-        "like 2 past runs".to_owned(),
-    ];
+    let chip = ["Preview · D6".to_owned()];
     ui::linger(ui::ghost(&cell, "Vendor review", &chip, mtm), 10.);
     Ok(())
 }
 
-async fn run_demo<D: Demo>(
+async fn run_demo<E: Eq, D: Demo<E>>(
     mut desk: D,
     mut more: Vec<Box<dyn Surface>>,
     card_only: bool,
-    client: OpenAI,
     mtm: MainThreadMarker,
+    decide: impl AsyncFnOnce(&E) -> Option<(Result<Decision, DecisionError>, Trace)>,
 ) -> Result<()> {
     let start = Instant::now();
-    let (first_anchor, context) = loop {
+    let (_, context) = loop {
         if let Some(observed) = desk.observe()? {
             break observed;
         }
@@ -178,94 +181,103 @@ async fn run_demo<D: Demo>(
         }
         thread::sleep(Duration::from_millis(300));
     };
-    let model = model_name();
-    println!("Checking selection with {model}");
-    let (decision, mut trace) = Trace::decide(&client, &model, &context).await;
-    let result = decision.map_err(Into::into).and_then(|decision| {
-        present(
-            &mut desk,
-            &mut more,
-            card_only,
-            (first_anchor, &context),
-            decision,
-            &mut trace,
-            mtm,
-        )
-    });
+    let Some((decision, trace)) = decide(&context).await else {
+        return Ok(());
+    };
+    let result = decision
+        .map_err(Into::into)
+        .and_then(|decision| present(&mut desk, &mut more, card_only, &context, decision, mtm));
     if let Err(error) = trace.export_if_configured().await {
         eprintln!("{error}");
     }
     result
 }
 
-fn present<D: Demo>(
+fn present<E: Eq, D: Demo<E>>(
     desk: &mut D,
     more: &mut [Box<dyn Surface>],
     card_only: bool,
-    (first_anchor, context): (NSPoint, &Context),
+    context: &E,
     decision: Decision,
-    trace: &mut Trace,
     mtm: MainThreadMarker,
 ) -> Result<()> {
-    let (offer, mut plan) = match (decision.proposal(), decision) {
-        (Proposal::Offer(plan), Decision::Offer(offer)) => (offer, plan),
-        (Proposal::Ask(question), _) => {
-            println!("{}", question.question);
-            for (i, option) in question.options.iter().enumerate() {
-                println!("  {}. {option}", i + 1);
+    let refresh = || -> Result<Option<NSPoint>> {
+        let Some((anchor, now)) = desk.observe()? else {
+            return Ok(None);
+        };
+        if &now != context {
+            return Ok(None);
+        }
+        for target in more.iter() {
+            if !target.ready()? {
+                return Ok(None);
             }
-            ui::show(first_anchor, &Card::ask(&question), 6., mtm);
+        }
+        Ok(Some(anchor))
+    };
+    let offer = match decision {
+        Decision::Wait => return Ok(()),
+        Decision::Ask(question) => {
+            if let Some(anchor) = refresh()? {
+                println!("{}", question.question);
+                for (i, option) in question.options.iter().enumerate() {
+                    println!("  {}. {option}", i + 1);
+                }
+                ui::show(anchor, &Card::ask(&question), 6., mtm);
+            }
             return Ok(());
         }
-        _ => return Ok(()),
+        Decision::Offer(offer) => offer,
     };
-    let Some((mut anchor, _)) = desk.observe()?.filter(|(_, now)| {
-        now.selected.as_ref() == Some(offer.request())
-            && now.destinations.iter().any(|d| d == offer.destination())
-    }) else {
-        println!("Selection changed while deciding");
+    let cell = if card_only { None } else { desk.cell(context)? };
+    let Some(mut anchor) = refresh()? else {
         return Ok(());
     };
-    let (request, destination) = (offer.request().clone(), offer.destination().to_owned());
-    plan.runs = context.runs_to(&destination);
-    plan.changes = std::iter::once(desk.change(&request, &destination))
+    let mut plan = offer.plan();
+    let (request, destination) = (offer.request(), offer.destination());
+    plan.changes = std::iter::once(desk.change(request, destination))
         .chain(
             more.iter()
-                .map(|target| target.change(&request, &destination)),
+                .map(|target| target.change(request, destination)),
         )
         .collect();
     let mut card = Card::offer(&plan);
     card.title = more
         .iter()
-        .map(|target| target.follow_on(&destination))
+        .map(|target| target.follow_on(destination))
         .fold(plan.changes[0].summary.clone(), |title, next| {
             format!("{title} and {next}")
         });
     println!("{} ({})", card.title, plan.reason);
-    let ghost = match (card_only, plan.in_place()) {
-        (false, Some((change, _))) => desk
-            .locate(change)?
-            .zip(ui::shown(change))
-            .map(|((cell, method), value)| (cell, method, value)),
-        _ => None,
+    let pick = if let Some((cell, method)) = cell
+        && let Some((target, chip)) = carry_desktop::preview::Ghost::Offer.cell(&plan)
+    {
+        println!("Showing {} in D6 (placed via {method})", target.value);
+        anchor = NSPoint::new(cell.x + cell.width / 2., cell.y + cell.height + 6.);
+        ui::hold(D::APP, ui::ghost(&cell, &target.value, &chip, mtm), false)?
+    } else {
+        ui::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?
     };
-    let pick = match ghost {
-        Some((cell, method, value)) => {
-            println!("Showing {value} in D6 (placed via {method})");
-            let mut chip = vec!["Tab accept · Esc dismiss".to_owned()];
-            chip.extend(more.iter().map(|target| target.also(&destination)));
-            match plan.runs {
-                0 => {}
-                1 => chip.push("like 1 past run".into()),
-                n => chip.push(format!("like {n} past runs")),
+    let cancel = |message: &str| ui::show(anchor, &Card::receipt(message, false), 2.5, mtm);
+    let exit = match pick {
+        Pick::Primary => match refresh() {
+            Ok(Some(_)) => None,
+            Ok(None) => {
+                cancel("Something changed. Nothing was done.");
+                Some(OfferExit::ContextChanged)
             }
-            anchor = NSPoint::new(cell.x + cell.width / 2., cell.y + cell.height + 6.);
-            ui::hold(D::APP, ui::ghost(&cell, &value, &chip, mtm), false)?
-        }
-        None => ui::accept(D::APP, anchor, &card, plan.alternative.is_some(), mtm)?,
+            Err(error) => {
+                cancel("Couldn’t recheck the offer. Nothing was done.");
+                offer.end(OfferExit::RefreshError);
+                return Err(error);
+            }
+        },
+        Pick::Dismissed => Some(OfferExit::Dismissed),
+        Pick::TimedOut => Some(OfferExit::TimedOut),
+        Pick::Interrupted | Pick::Alternative | Pick::All => return Ok(()),
     };
-    if pick != Some(Pick::Primary) {
-        trace.dismiss();
+    if let Some(exit) = exit {
+        offer.end(exit);
         return Ok(());
     }
     let surfaces = std::iter::once(desk as &mut (dyn Surface + '_)).chain(
@@ -278,8 +290,7 @@ fn present<D: Demo>(
         .zip(surfaces)
         .map(|(change, surface)| (change, surface as &mut dyn Adapter<Error = Box<dyn Error>>))
         .collect();
-    let applied = trace.accept_changes(&mut steps);
-    drop(offer);
+    let applied = offer.accept_changes(&mut steps);
     for (change, result) in plan.changes.iter().zip(&applied) {
         println!("{}: {result:?}", change.app);
     }

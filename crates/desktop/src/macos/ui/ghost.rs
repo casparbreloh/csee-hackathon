@@ -96,14 +96,17 @@ fn shade(cell: &Area, value: &str, guessed: bool, mtm: MainThreadMarker) -> Reta
     ghost
 }
 
-pub(crate) fn note(above: &Area, chip: &[String], mtm: MainThreadMarker) -> Retained<NSPanel> {
-    let width = chip
-        .iter()
+pub(crate) fn chip_width(chip: &[String]) -> f64 {
+    chip.iter()
         .map(|line| line.chars().count())
         .max()
         .unwrap_or(0) as f64
         * 6.6
-        + 24.;
+        + 24.
+}
+
+pub(crate) fn note(above: &Area, chip: &[String], mtm: MainThreadMarker) -> Retained<NSPanel> {
+    let width = chip_width(chip);
     let height = 12. + 17. * chip.len() as f64;
     let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
     let below = above.y + above.height + 6.;

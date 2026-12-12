@@ -1,7 +1,7 @@
 use crate::{
-    Outcome, Trace,
+    OfferExit, Outcome, Trace,
     execute::{Effect, Timing},
-    trace::Feedback,
+    trace::{Details, Feedback},
 };
 use reqwest::{Client, StatusCode, Url, redirect};
 use serde_json::{Value, json};
@@ -23,6 +23,8 @@ pub enum ExportError {
         "set LANGFUSE_BASE_URL, LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY together, using HTTPS or loopback HTTP"
     )]
     Configuration,
+    #[error("score name is reserved for trace measurements")]
+    ReservedScore,
     #[error("Langfuse request failed")]
     Transport(#[from] reqwest::Error),
     #[error("Langfuse rejected {0} (HTTP {1})")]
@@ -113,14 +115,23 @@ impl Langfuse {
         case: Option<&str>,
         scores: &[(&str, f64)],
     ) -> Result<(), ExportError> {
+        if scores.iter().any(|(name, _)| {
+            matches!(
+                *name,
+                "accepted" | "verified_completion" | "context_changed" | "latency_ms"
+            )
+        }) {
+            return Err(ExportError::ReservedScore);
+        }
         let environment = if case.is_some() {
             "evaluation"
         } else {
             "desktop"
         };
-        self.post("otel/v1/traces", &spans(trace, case, environment))
+        let feedback = trace.feedback();
+        self.post("otel/v1/traces", &spans(trace, feedback, case, environment))
             .await?;
-        let batch = score_batch(trace, scores, environment);
+        let batch = score_batch(trace, feedback, scores, environment);
         if !batch.is_empty() {
             self.post("scores", &Value::Array(batch)).await?;
         }
@@ -128,25 +139,33 @@ impl Langfuse {
     }
 }
 
-fn score_batch(trace: &Trace, additional: &[(&str, f64)], environment: &str) -> Vec<Value> {
+fn score_batch(
+    trace: &Trace,
+    feedback: &Feedback,
+    additional: &[(&str, f64)],
+    environment: &str,
+) -> Vec<Value> {
     let mut scores = additional.to_vec();
-    if trace.model_called() && trace.decision != "error" {
-        scores.push(("latency_ms", trace.latency_ms()));
+    if let Some(latency_ms) = trace.latency_ms() {
+        scores.push(("latency_ms", latency_ms));
     }
-    match &trace.feedback {
-        Feedback::None => (),
-        Feedback::Dismissed => scores.push(("accepted", 0.)),
-        Feedback::Accepted(execution) => {
-            scores.push(("accepted", 1.));
-            scores.push((
-                "verified_completion",
-                f64::from(execution.outcome == Some(Outcome::Verified)),
-            ));
-            scores.push((
-                "context_changed",
-                f64::from(execution.outcome == Some(Outcome::ContextChanged)),
-            ));
-        }
+    let mut accepted = |outcome| {
+        scores.push(("accepted", 1.));
+        scores.push((
+            "verified_completion",
+            f64::from(outcome == Some(Outcome::Verified)),
+        ));
+        scores.push((
+            "context_changed",
+            f64::from(outcome == Some(Outcome::ContextChanged)),
+        ));
+    };
+    match feedback {
+        Feedback::None | Feedback::Closed(OfferExit::TimedOut) => (),
+        Feedback::Closed(OfferExit::Dismissed) => scores.push(("accepted", 0.)),
+        Feedback::Closed(OfferExit::ContextChanged) => accepted(Some(Outcome::ContextChanged)),
+        Feedback::Closed(OfferExit::RefreshError) => accepted(None),
+        Feedback::Executed(execution) => accepted(execution.outcome),
     }
     scores
         .into_iter()
@@ -196,7 +215,7 @@ fn add_timings(attrs: &mut Vec<Value>, effects: &[Effect]) {
     attrs.push(attribute("metadata.effects", Value::Array(rows)));
 }
 
-fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
+fn spans(trace: &Trace, feedback: &Feedback, case: Option<&str>, environment: &str) -> Value {
     let span_id = |index: u8| format!("{}{}", &trace.id()[..15], index);
     let span = |index, name: &str, start: SystemTime, end: SystemTime, mut attrs: Vec<Value>| {
         attrs.push(json!({"key":"langfuse.environment","value":{"stringValue":environment}}));
@@ -209,16 +228,33 @@ fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
         }
         data
     };
-    let input = json!({"demonstrations": trace.demonstrations, "recent": trace.recent});
-    let decision = json!({"kind": trace.decision, "destination_index": trace.destination_index});
+    let (input, decision, agent, generation) = match &trace.details {
+        Details::Route {
+            recent,
+            destination_index,
+        } => (
+            json!({"demonstrations": trace.demonstrations, "recent": recent}),
+            json!({"kind": trace.decision, "destination_index": destination_index}),
+            "carry-route",
+            "predict-route",
+        ),
+        Details::Routine(kinds) => (
+            json!({"demonstrations": trace.demonstrations}),
+            json!({"kind": trace.decision, "preview_kinds": kinds, "preview_count": kinds.len()}),
+            "carry-routine",
+            "match-example",
+        ),
+    };
     let mut output = decision.clone();
     let mut end = trace.start + trace.decision_time;
     let mut children = Vec::new();
     if let Some(usage) = &trace.usage {
+        let mut generation_input = input.clone();
+        generation_input["demonstrations"] = json!(usage.demonstrations);
         let mut attrs = vec![
             attribute("type", "generation"),
-            attribute("model.name", &trace.model),
-            attribute("input", &input),
+            attribute("model.name", &usage.model),
+            attribute("input", generation_input),
             attribute("output", &decision),
         ];
         let mut tokens = json!({});
@@ -234,29 +270,39 @@ fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
         if trace.decision == "error" {
             attrs.push(attribute("level", "ERROR"));
         }
-        children.push(span(2, "predict-route", trace.start, end, attrs));
+        children.push(span(2, generation, trace.start, end, attrs));
     }
     let mut error = trace.decision == "error";
-    if let Feedback::Accepted(execution) = &trace.feedback {
-        end = execution.start + execution.duration;
-        output["outcome"] = match execution.outcome {
-            Some(outcome) => json!(outcome),
-            None if execution.effects.is_empty() => json!("no_effects"),
-            None => json!("move_error"),
-        };
-        let mut attrs = vec![
-            attribute("type", "tool"),
-            attribute("input", decision),
-            attribute("output", &output),
-        ];
-        add_timings(&mut attrs, &execution.effects);
-        if execution.outcome.is_none() {
-            attrs.push(attribute("level", "ERROR"));
+    match feedback {
+        Feedback::None => (),
+        Feedback::Closed(OfferExit::Dismissed) => output["dismissed"] = json!(true),
+        Feedback::Closed(OfferExit::TimedOut) => output["timed_out"] = json!(true),
+        Feedback::Closed(OfferExit::ContextChanged) => {
+            output["outcome"] = json!(Outcome::ContextChanged)
+        }
+        Feedback::Closed(OfferExit::RefreshError) => {
+            output["outcome"] = json!("refresh_error");
             error = true;
         }
-        children.push(span(3, "move-and-verify", execution.start, end, attrs));
-    } else if matches!(trace.feedback, Feedback::Dismissed) {
-        output["dismissed"] = json!(true);
+        Feedback::Executed(execution) => {
+            end = execution.start + execution.duration;
+            output["outcome"] = match execution.outcome {
+                Some(outcome) => json!(outcome),
+                None if execution.effects.is_empty() => json!("no_effects"),
+                None => json!("move_error"),
+            };
+            let mut attrs = vec![
+                attribute("type", "tool"),
+                attribute("input", decision),
+                attribute("output", &output),
+            ];
+            add_timings(&mut attrs, &execution.effects);
+            if execution.outcome.is_none() {
+                attrs.push(attribute("level", "ERROR"));
+                error = true;
+            }
+            children.push(span(3, "move-and-verify", execution.start, end, attrs));
+        }
     }
     let mut attrs = vec![
         attribute("type", "agent"),
@@ -271,11 +317,7 @@ fn spans(trace: &Trace, case: Option<&str>, environment: &str) -> Value {
     }
     let root = span(
         1,
-        if case.is_some() {
-            "carry-eval"
-        } else {
-            "carry-route"
-        },
+        if case.is_some() { "carry-eval" } else { agent },
         trace.start,
         end,
         attrs,
