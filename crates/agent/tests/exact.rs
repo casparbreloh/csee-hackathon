@@ -119,6 +119,7 @@ fn the_current_queue_cannot_be_a_completion_under_another_spelling() {
         ("Café", "Cafe\u{301}", "Red"),
         ("Intake", "IntaKe", "Red"),
         ("Intake", "Blue", "IntaKe"),
+        ("Cafe\u{301}", "Blue", "CAFE\u{301}"),
     ] {
         let history = [
             ("Other", request("A", recorded)),
