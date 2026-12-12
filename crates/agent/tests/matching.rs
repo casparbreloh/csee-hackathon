@@ -30,6 +30,10 @@ async fn only_a_unique_exact_match_selects_locally() {
     let tea = || drink("tea");
     let coffee = || drink("coffee");
     let blank_key = || Facts::from([(" ".into(), "tea".into())]);
+    let aliased = Facts::from([
+        ("café".into(), "tea".into()),
+        ("cafe\u{301}".into(), "coffee".into()),
+    ]);
     let exact = context(tea(), vec![coffee(), tea()]);
     assert_eq!(
         match_example(&client, "test", &exact).await.unwrap(),
@@ -39,6 +43,8 @@ async fn only_a_unique_exact_match_selects_locally() {
         context(tea(), vec![]),
         context(Facts::new(), vec![Facts::new()]),
         context(tea(), vec![tea(), coffee(), coffee()]),
+        context(drink("café"), vec![drink("café"), drink("cafe\u{301}")]),
+        context(aliased.clone(), vec![aliased]),
         context(tea(), vec![tea(), drink("tea\u{200b}")]),
         context(
             drink("oat milk"),
@@ -62,6 +68,18 @@ async fn only_a_unique_exact_match_selects_locally() {
             "{input:?}"
         );
     }
+    assert!(http.requests().is_empty());
+}
+
+#[tokio::test]
+async fn equivalent_spellings_of_one_value_match_without_a_model() {
+    let http = RecordingHttpClient::new("");
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let input = context(drink("cafe\u{301}"), vec![drink("tea"), drink("café")]);
+    assert_eq!(
+        match_example(&client, "test", &input).await.unwrap(),
+        Some(1)
+    );
     assert!(http.requests().is_empty());
 }
 
