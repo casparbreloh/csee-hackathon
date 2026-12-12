@@ -43,6 +43,34 @@ fn purchase_mode_delivers_the_match_with_its_original_observation_and_evidence()
 }
 
 #[test]
+fn reconnect_keeps_the_candidate_and_its_original_evidence() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.publish_matching_purchase();
+
+    inspector.connect();
+
+    inspector
+        .should_restore_purchase_step("Candidate ready", &["purchase-match:3", "purchase-match:6"]);
+}
+
+#[test]
+fn a_mismatch_links_to_the_selection_that_caused_it() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.publish_mismatching_purchase_with_repeated_reason();
+
+    inspector.connect();
+
+    inspector.should_restore_purchase_step(
+        "Request and file IDs differ",
+        &[
+            "purchase-mismatch:3",
+            "purchase-mismatch:6",
+            "purchase-mismatch:7",
+        ],
+    );
+}
+
+#[test]
 fn a_late_subscriber_can_record_the_rest_of_a_purchase_with_the_same_evidence() {
     let mut inspector = InspectorDriver::start_purchase();
     inspector.publish_purchase_before_final_selection();

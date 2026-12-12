@@ -33,7 +33,7 @@ export class InspectorDriver {
   private events = new Map<string, ReturnType<typeof fixture>>();
   constructor(private page: Page, private context: BrowserContext) {}
 
-  async open(purchaseMode = false) {
+  async open(purchaseMode = false, signalReplay = false) {
     this.purchaseMode = purchaseMode;
     if (purchaseMode) this.profiles = JSON.parse(await readFile('../profiles/purchase.v1.json', 'utf8'));
     const dist = resolve('dist');
@@ -44,7 +44,8 @@ export class InspectorDriver {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
         const emptyContext = { kind: 'purchase_replay_context', schema_version: 1, session_id: '', sequence: 0,
           last_event_id: '', granted: false, app: null, request: null, finder_baseline: null };
-        this.send('capture_status', { state: 'running', purchase_mode: purchaseMode,
+        this.send('capture_status', { state: 'running', purchase_mode: purchaseMode, signal_replay: signalReplay,
+          workflow_progress: purchaseMode ? this.purchaseProgress() : null,
           replay_context: purchaseMode ? emptyContext : null, replay_profiles: this.profiles });
         return;
       }
@@ -95,7 +96,7 @@ export class InspectorDriver {
   private emit(event: ReturnType<typeof fixture>) {
     this.events.set(event.event_id, event);
     if (this.purchaseMode) {
-      this.send('purchase_observation', { observation: event, diagnostic: null, replay_context: this.replayContext(event) });
+      this.send('purchase_observation', { observation: event, diagnostic: null, replay_context: this.replayContext(event), workflow_progress: this.purchaseProgress() });
     } else this.send('observation', event);
   }
 
@@ -128,8 +129,54 @@ export class InspectorDriver {
     const observation = fixture(id, status === 'held' && reason === 'id_mismatch'
       ? { ...fileSelection, selection: { state: 'selected', value: 'P-105.txt' } } : fileSelection);
     this.events.set(id, observation);
-    this.send('purchase_observation', { observation, diagnostic: { status, evidence_event_ids: evidenceIds, reason }, replay_context: this.replayContext(observation) });
+    const workflow_progress = status === 'triggered'
+      ? this.purchaseProgress('candidate', 'Candidate ready', evidenceIds)
+      : this.purchaseProgress('held', reason === 'stream_gap' ? 'Stream gap' : 'Request and file IDs differ', [...new Set([...evidenceIds, id])]);
+    this.send('purchase_observation', { observation, diagnostic: { status, evidence_event_ids: evidenceIds, reason }, replay_context: this.replayContext(observation), workflow_progress });
     await this.waitForDispatch(id);
+  }
+
+  private purchaseProgress(state = 'watching', label?: string, evidence: string[] = []) {
+    return { title: 'Numbers → Finder', rule: 'numbers-to-finder', state,
+      steps: label ? [{ key: state, label, evidence, diagnostic: state }] : [] };
+  }
+
+  async publishUnrelatedActivity(id: string) {
+    const observation = fixture(id, typical);
+    this.send('purchase_observation', { observation, diagnostic: null, replay_context: {
+      ...this.replayContext(observation), request: null
+    }, workflow_progress: this.purchaseProgress() });
+    await this.waitForDispatch(id);
+  }
+
+  async bindWorkflowRequest(id: string, value: string) {
+    const observation = fixture(id, { ...requestSelection, selection: { state: 'selected', value } });
+    this.events.set(id, observation);
+    this.send('purchase_observation', { observation, diagnostic: null, replay_context: {
+      ...this.replayContext(observation), request: { id: value, event_id: id, at_ms: observation.observed_at_ms }
+    }, workflow_progress: this.purchaseProgress('pending', 'Waiting for the matching file', [id]) });
+    await this.waitForDispatch(id);
+  }
+
+  async shouldExplainUnavailableCapture() {
+    await this.shouldShowEvents([]);
+    await expect(this.page.getByText('Named-signal replay has no capture events.', { exact: true })).toBeVisible();
+  }
+
+  async publishWorkflowProgress(label: string, state: 'pending' | 'held') {
+    this.send('workflow_progress', { title: 'Archive reviewed request', rule: 'ambiguous-archive', state,
+      steps: [{ key: state, label, evidence: ['archive-demo:2'], diagnostic: state === 'pending' ? 'checking' : 'decide' }] });
+  }
+
+  private workflow() { return this.page.getByRole('region', { name: 'Workflow timeline' }); }
+
+  async shouldShowWorkflowStep(label: string) {
+    await expect(this.workflow().getByRole('status')).toHaveText(label);
+  }
+
+  async followWorkflowEvidence(id: string) {
+    await this.workflow().getByRole('button', { name: 'Show details: Candidate ready', exact: true }).click();
+    await this.workflow().getByRole('button', { name: id, exact: true }).click();
   }
 
   async shouldShowPurchaseMode(shown: boolean) { await expect(this.page.getByText('Purchase mode', { exact: true })).toHaveCount(shown ? 1 : 0); }

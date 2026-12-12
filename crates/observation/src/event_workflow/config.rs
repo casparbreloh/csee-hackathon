@@ -12,12 +12,22 @@ use super::SignalValue;
 
 #[derive(Debug)]
 pub struct Workflow {
-    pub(super) id: String,
-    pub(super) version: u32,
+    pub(crate) id: String,
+    pub(crate) version: u32,
     pub(super) bind_signal: String,
     pub(super) window_ms: NonZeroU64,
     pub(super) gates: Vec<Gate>,
     pub(super) match_signal: String,
+    pub(crate) labels: WorkflowLabels,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct WorkflowLabels {
+    pub(crate) title: Option<String>,
+    pub(crate) waiting: BTreeMap<String, String>,
+    pub(crate) checking: BTreeMap<String, String>,
+    pub(crate) branches: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -52,6 +62,8 @@ struct WorkflowFile {
     schema_version: u32,
     workflow_id: String,
     workflow_version: u32,
+    #[serde(default)]
+    labels: WorkflowLabels,
     steps: Vec<Step>,
 }
 
@@ -169,10 +181,11 @@ impl Workflow {
             window_ms,
             gates,
             match_signal,
+            labels: file.labels,
         })
     }
 
-    pub(crate) fn has_decisions(&self) -> bool {
+    pub fn has_decisions(&self) -> bool {
         self.gates
             .iter()
             .any(|gate| matches!(gate.check, GateCheck::Decide { .. }))

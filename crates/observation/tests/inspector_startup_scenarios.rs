@@ -4,6 +4,11 @@ mod inspector_startup;
 use inspector_startup::{BUNDLED, InspectorStartup};
 
 #[test]
+fn a_signal_replay_requires_an_explicit_workflow_definition() {
+    InspectorStartup::missing_profile().should_reject_signal_replay_without_workflow();
+}
+
+#[test]
 fn a_valid_profile_passes_startup_validation() {
     let startup = InspectorStartup::with_profile(
         &BUNDLED.replace("Carry Observation Requests", "Carry Renamed Requests"),

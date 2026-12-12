@@ -50,7 +50,7 @@ function isSelection(value: unknown): value is Selection {
   return (value.state === 'empty' || value.state === 'unknown') && !Object.hasOwn(value, 'value');
 }
 
-export function isPurchaseObservation(value: unknown): value is { observation: Observation; diagnostic: PurchaseDiagnostic | null; replay_context: unknown } {
+export function isPurchaseObservation(value: unknown): value is { observation: Observation; diagnostic: PurchaseDiagnostic | null; replay_context: unknown; workflow_progress: unknown } {
   if (!record(value) || !isObservation(value.observation)) return false;
   if (value.diagnostic === null) return true;
   if (!record(value.diagnostic)) return false;

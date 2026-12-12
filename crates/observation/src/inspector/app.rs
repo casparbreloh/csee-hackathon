@@ -3,6 +3,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::Router;
@@ -13,16 +14,22 @@ use tokio::{
 
 use crate::{
     capture::{CaptureOptions, MacosCapture, Observation},
+    event_workflow::{DecisionMode, SignalFrame, Workflow},
     purchase_trigger::ReplayContext,
 };
 
-use super::purchase::{PurchaseDiagnostic, PurchaseDiagnostics};
+use super::{
+    purchase::{PurchaseDiagnostic, PurchaseDiagnostics},
+    workflow::{Progress, WorkflowFeed},
+};
 
 #[derive(Clone)]
 pub struct Inspector {
     events: broadcast::Sender<FeedEvent>,
     status: watch::Sender<CaptureStatus>,
     purchase: Option<Arc<Mutex<PurchaseDiagnostics>>>,
+    pub(super) workflow: Arc<WorkflowFeed>,
+    pub(super) signal_replay: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -30,6 +37,7 @@ pub(super) struct FeedEvent {
     pub observation: Observation,
     pub diagnostic: Option<PurchaseDiagnostic>,
     pub replay_context: Option<ReplayContext>,
+    pub workflow_progress: Option<Progress>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -51,6 +59,15 @@ impl Inspector {
             events: broadcast::channel(128).0,
             status: watch::channel(CaptureStatus::Running).0,
             purchase: None,
+            workflow: Arc::default(),
+            signal_replay: false,
+        }
+    }
+
+    pub fn for_signal_replay() -> Self {
+        Self {
+            signal_replay: true,
+            ..Self::new()
         }
     }
 
@@ -90,12 +107,29 @@ impl Inspector {
         let diagnostic = purchase
             .as_mut()
             .and_then(|purchase| purchase.ingest(&observation));
-        let replay_context = purchase.as_ref().map(|purchase| purchase.replay_context());
         let _ = self.events.send(FeedEvent {
             observation,
             diagnostic,
-            replay_context,
+            replay_context: purchase.as_ref().map(|purchase| purchase.replay_context()),
+            workflow_progress: purchase.as_ref().map(|purchase| purchase.progress.clone()),
         });
+    }
+
+    pub async fn run_signals(
+        &self,
+        workflow: Workflow,
+        decisions: DecisionMode,
+        frames: impl IntoIterator<Item = SignalFrame>,
+        interval: Duration,
+    ) -> io::Result<()> {
+        if !self.signal_replay {
+            return Err(io::Error::other(
+                "named-signal replay requires a replay Inspector",
+            ));
+        }
+        self.workflow
+            .run(workflow, decisions, frames, interval)
+            .await
     }
 
     pub fn capture_failed(&self, reason: String) {
@@ -107,15 +141,17 @@ impl Inspector {
     ) -> (
         broadcast::Receiver<FeedEvent>,
         watch::Receiver<CaptureStatus>,
-        Option<ReplayContext>,
+        Option<(ReplayContext, Progress)>,
     ) {
         let purchase = self
             .purchase
             .as_ref()
             .map(|purchase| purchase.lock().expect("purchase diagnostics lock"));
         let events = self.events.subscribe();
-        let replay_context = purchase.as_ref().map(|purchase| purchase.replay_context());
-        (events, self.status.subscribe(), replay_context)
+        let purchase_snapshot = purchase
+            .as_ref()
+            .map(|purchase| (purchase.replay_context(), purchase.progress.clone()));
+        (events, self.status.subscribe(), purchase_snapshot)
     }
 
     pub(super) fn replay_profiles(&self) -> Option<serde_json::Value> {

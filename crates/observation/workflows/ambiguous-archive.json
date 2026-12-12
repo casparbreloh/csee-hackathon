@@ -2,6 +2,18 @@
   "schema_version": 1,
   "workflow_id": "ambiguous-archive",
   "workflow_version": 1,
+  "labels": {
+    "title": "Archive reviewed request",
+    "waiting": {
+      "reminders.note": "Waiting for evidence that the review is complete",
+      "archive.request_id": "Waiting for the matching archive item"
+    },
+    "checking": { "reminders.note": "Checking review evidence" },
+    "branches": {
+      "ready_for_archive": "Review appears complete",
+      "needs_review": "Review still needed"
+    }
+  },
   "steps": [
     { "op": "wait", "signal": "reminders.request_id" },
     { "op": "bind_item_id" },

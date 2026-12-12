@@ -6,6 +6,7 @@
 ## Config v1
 
 - Set `schema_version` to `1`, give the workflow a nonempty `workflow_id` and a positive `workflow_version`. The loader rejects unknown fields, unsupported operations, and invalid step order before consuming input.
+- Optional `labels` supply a display `title`, `waiting` and `checking` labels keyed by signal, and `branches` keyed by branch name. These labels affect only the [Inspector timeline](inspector.md#watch-a-named-signal-workflow).
 - Steps are `wait` (by signal name), `bind_item_id` (nonblank string), `expire` (positive `window_ms`), zero or more `wait` / `branch` or `wait` / [`decide`](decision-step.md) pairs, then `wait`, `match_item_id`, and `emit`. Wait names must be distinct.
 - A branch compares the waited-for value with a typed `equals` literal. It follows `on_match` or `otherwise` (each `continue` or `hold`). A hold waits for new evidence at the same step; null always holds. An item ID mismatch also waits. A new bind signal replaces the binding, and a null or non-string bind clears it.
 - A match consumes the binding and emits the existing [candidate](purchase-trigger.md#in-process-candidate-handoff) with the original bind and match evidence IDs, config identity/version, and the original inclusive deadline. Branch inputs qualify the candidate but do not replace either evidence ID.
