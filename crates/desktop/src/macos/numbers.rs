@@ -113,7 +113,14 @@ fn cell_with(node: &AccessibilityNode, text: &str) -> Option<Rect> {
 }
 
 impl Numbers {
-    pub(super) fn d6(&self) -> Result<Option<(Area, &'static str)>> {
+    pub(super) fn probe(&self) -> Result<Option<(Area, &'static str)>> {
+        if script("probe", &self.id)? != "ready" {
+            return Ok(None);
+        }
+        self.d6()
+    }
+
+    fn d6(&self) -> Result<Option<(Area, &'static str)>> {
         let filter = WindowFilter {
             app: Some(Self::APP.into()),
             focused_only: true,
