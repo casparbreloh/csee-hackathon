@@ -5,6 +5,7 @@ mod source;
 use std::{
     collections::{HashSet, VecDeque},
     io,
+    sync::Arc,
 };
 
 use serde::Serialize;
@@ -26,9 +27,12 @@ pub use source::{LiveSource, SourceStatus};
 
 const DELIVERED_LIMIT: usize = 1024;
 
+pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
+
 pub struct WatchConfig {
     profiles: RequestProfiles,
     workflows: Vec<(Workflow, DecisionMode)>,
+    wake: Option<Wake>,
 }
 
 impl WatchConfig {
@@ -36,7 +40,13 @@ impl WatchConfig {
         Self {
             profiles,
             workflows: Vec::new(),
+            wake: None,
         }
+    }
+
+    pub fn on_trigger(mut self, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        self.wake = Some(Arc::new(wake));
+        self
     }
 
     pub fn with_workflow(self, workflow: Workflow) -> Self {
@@ -80,6 +90,10 @@ impl WatchConfig {
 
     pub(crate) fn profiles(&self) -> &RequestProfiles {
         &self.profiles
+    }
+
+    pub(crate) fn take_wake(&mut self) -> Option<Wake> {
+        self.wake.take()
     }
 }
 

@@ -19,7 +19,7 @@ pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};
 pub use receipt::{Receipt, receipt};
 pub use routine_case::RoutineCase;
-pub use routine_offer::{Executed, RoutineOffer};
+pub use routine_offer::{Executed, Prepared, RoutineOffer};
 use trace::Usage;
 pub use trace::{Approval, OfferExit, Trace};
 

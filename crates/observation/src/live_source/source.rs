@@ -19,7 +19,7 @@ use crate::{
 };
 
 use super::{
-    Trigger, Watch, WatchConfig, WorkflowProgress,
+    Trigger, Wake, Watch, WatchConfig, WorkflowProgress,
     signals::{FINDER_REQUEST, MAIL_REQUEST, NUMBERS_REQUEST},
 };
 
@@ -63,6 +63,7 @@ struct Worker {
     control: Arc<Control>,
     watch: Watch,
     triggers: mpsc::Sender<Trigger>,
+    wake: Option<Wake>,
     progress: Arc<Mutex<Vec<WorkflowProgress>>>,
     runtime: tokio::runtime::Runtime,
 }
@@ -128,11 +129,12 @@ impl LiveSource {
     }
 
     fn spawn(
-        config: WatchConfig,
+        mut config: WatchConfig,
         clock: Clock,
         run: impl FnOnce(&mut Worker) -> Result<SourceStatus, String> + Send + 'static,
     ) -> io::Result<Self> {
         let control = Arc::new(Control::new(SourceStatus::Running));
+        let wake = config.take_wake();
         let watch = Watch::new(config);
         let progress = Arc::new(Mutex::new(watch.progress()));
         let (sender, triggers) = mpsc::channel();
@@ -143,6 +145,7 @@ impl LiveSource {
             control: control.clone(),
             watch,
             triggers: sender,
+            wake,
             progress: progress.clone(),
             runtime,
         };
@@ -438,7 +441,11 @@ impl Worker {
     fn deliver(&mut self, triggers: Result<Vec<Trigger>, String>) -> Result<(), String> {
         *lock(&self.progress) = self.watch.progress();
         for trigger in triggers? {
-            let _ = self.triggers.send(trigger);
+            if self.triggers.send(trigger).is_ok()
+                && let Some(wake) = &self.wake
+            {
+                wake();
+            }
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 use crate::{
     Change, Context, Decision, DecisionError, ExportError, Langfuse, Matcher, OpenAI, Outcome,
-    Preview, Request, Routine, RoutineOffer, decision, execute::Effect, matching,
+    Prepared, Preview, Request, Routine, RoutineOffer, decision, execute::Effect, matching,
 };
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
@@ -166,32 +166,50 @@ impl Trace {
         (result, measurement.finish(kind, Details::Routine(kinds)))
     }
 
-    pub async fn offer_routine(
+    pub async fn prepare_routine(
         matcher: Matcher<'_>,
         routine: Routine,
-        fresh: impl FnOnce() -> Option<Routine>,
-    ) -> (Result<Option<RoutineOffer>, DecisionError>, Self) {
-        let (result, mut trace) = Self::decide_routine(matcher, &routine).await;
-        let bound = match result {
-            Ok(Some(preview)) => fresh().and_then(|current| {
-                let changes = preview.changes_at(&current)?.to_vec();
-                Some((
-                    current,
-                    changes,
-                    preview.runs(),
-                    preview.source_id().to_owned(),
-                ))
-            }),
+    ) -> (Result<Option<Prepared>, DecisionError>, Self) {
+        let (result, trace) = Self::decide_routine(matcher, &routine).await;
+        let parts = match result {
+            Ok(Some(preview)) => Some((
+                preview.runs(),
+                preview.source_id().to_owned(),
+                preview.into_changes(),
+            )),
             Ok(None) => None,
             Err(error) => return (Err(error), trace),
         };
-        let offer = bound.map(|(routine, changes, runs, source_id)| RoutineOffer {
-            feedback: trace.resolution(),
+        let prepared = parts.map(|(runs, source_id, changes)| Prepared {
             routine,
             changes,
             runs,
             source_id,
         });
+        (Ok(prepared), trace)
+    }
+
+    pub fn confirm(&mut self, prepared: Prepared, current: Routine) -> Option<RoutineOffer> {
+        (prepared.routine == current).then(|| RoutineOffer {
+            feedback: self.resolution(),
+            routine: current,
+            changes: prepared.changes,
+            runs: prepared.runs,
+            source_id: prepared.source_id,
+        })
+    }
+
+    pub async fn offer_routine(
+        matcher: Matcher<'_>,
+        routine: Routine,
+        fresh: impl FnOnce() -> Option<Routine>,
+    ) -> (Result<Option<RoutineOffer>, DecisionError>, Self) {
+        let (result, mut trace) = Self::prepare_routine(matcher, routine).await;
+        let offer = match result {
+            Ok(prepared) => prepared
+                .and_then(|prepared| fresh().and_then(|current| trace.confirm(prepared, current))),
+            Err(error) => return (Err(error), trace),
+        };
         (Ok(offer), trace)
     }
 

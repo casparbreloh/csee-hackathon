@@ -196,3 +196,45 @@ impl<C: Clone + PartialEq> Trigger<C> {
         self.last = None;
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wake {
+    Trigger,
+    Activated,
+    Settled,
+    Tick,
+}
+
+#[derive(Debug)]
+pub struct Wakes {
+    every: Duration,
+    checked: Option<Instant>,
+    woken: Option<Wake>,
+}
+
+impl Wakes {
+    pub fn new(every: Duration) -> Self {
+        Self {
+            every,
+            checked: None,
+            woken: None,
+        }
+    }
+
+    pub fn wake(&mut self, wake: Wake) {
+        self.woken.get_or_insert(wake);
+    }
+
+    pub fn due(&mut self, shell: &Shell, now: Instant) -> Option<Wake> {
+        if !shell.may_offer(now) {
+            return None;
+        }
+        let wake = self.woken.take().or_else(|| {
+            self.checked
+                .is_none_or(|at| now.duration_since(at) >= self.every)
+                .then_some(Wake::Tick)
+        })?;
+        self.checked = Some(now);
+        Some(wake)
+    }
+}
