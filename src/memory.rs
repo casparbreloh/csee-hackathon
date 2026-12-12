@@ -31,16 +31,15 @@ struct Example {
 
 impl Example {
     fn valid(&self) -> bool {
-        let present = |s: &str| !s.trim().is_empty();
-        present(&self.scope)
-            && present(&self.item)
-            && !self.facts.is_empty()
-            && self.facts.iter().all(|(k, v)| present(k) && present(v))
-            && !self.changes.is_empty()
-            && self
-                .changes
-                .iter()
-                .all(|c| present(&c.field) && present(&c.value))
+        !self.facts.is_empty()
+            && (1..=16).contains(&self.changes.len())
+            && crate::valid_evidence(
+                &self.scope,
+                &self.item,
+                &self.facts,
+                self.changes.iter().map(|c| &c.field),
+            )
+            && self.changes.iter().all(|c| crate::text::visible(&c.value))
     }
 }
 

@@ -28,7 +28,7 @@ fn visible_chars(text: &str) -> impl Iterator<Item = char> {
     text.chars().filter(|&c| visible_char(c))
 }
 
-pub(crate) fn visible_key(text: &str) -> String {
+fn visible_key(text: &str) -> String {
     if text.bytes().all(|b| b.is_ascii_graphic()) {
         return text.to_owned();
     }
@@ -37,6 +37,17 @@ pub(crate) fn visible_key(text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+pub(crate) fn identifier(s: &str) -> bool {
+    visible(s) && !s.chars().any(char::is_control)
+}
+
+pub(crate) fn label_key(label: &str) -> String {
+    visible_key(label)
+        .trim_end_matches(':')
+        .trim()
+        .to_lowercase()
 }
 
 pub(crate) fn visible(text: &str) -> bool {

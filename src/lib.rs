@@ -32,25 +32,27 @@ pub struct Observation {
     pub fields: BTreeMap<String, String>,
 }
 
+fn valid_evidence<'a>(
+    scope: &str,
+    item: &str,
+    facts: &BTreeMap<String, String>,
+    mut fields: impl Iterator<Item = &'a String>,
+) -> bool {
+    let mut keys = BTreeSet::new();
+    let allowed = |name: &str| text::identifier(name) && !text::sensitive(name);
+    text::identifier(scope)
+        && text::identifier(item)
+        && facts.iter().all(|(k, v)| allowed(k) && text::visible(v))
+        && fields.all(|label| {
+            let key = text::label_key(label);
+            allowed(label) && !key.is_empty() && keys.insert(key)
+        })
+}
+
 impl Observation {
     fn valid(&self) -> bool {
-        let mut keys = BTreeSet::new();
-        let unique = |s: &str| text::visible(s) && !s.chars().any(char::is_control);
-        [&self.scope, &self.item, &self.revision]
-            .into_iter()
-            .all(|v| unique(v))
-            && self
-                .facts
-                .iter()
-                .all(|(k, v)| unique(k) && !text::sensitive(k) && text::visible(v))
-            && self.fields.keys().all(|label| {
-                let key = text::visible_key(label).to_lowercase();
-                let key = key.trim_end_matches(':').trim();
-                unique(label)
-                    && !text::sensitive(label)
-                    && !key.is_empty()
-                    && keys.insert(key.to_owned())
-            })
+        text::identifier(&self.revision)
+            && valid_evidence(&self.scope, &self.item, &self.facts, self.fields.keys())
     }
 
     fn permits(&self, changes: &[Change]) -> bool {

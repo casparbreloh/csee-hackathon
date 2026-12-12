@@ -124,8 +124,15 @@ async fn a_disputed_step_order_or_value_blocks_reuse_until_forgotten() -> io::Re
 }
 
 #[test]
-fn incomplete_evidence_never_becomes_a_rule() -> io::Result<()> {
-    let mut memory = Memory::default();
+fn incomplete_private_or_ambiguous_evidence_is_never_saved() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("memory");
+    let mut memory = Memory::open(&path)?;
+    let private = BTreeMap::from([("One-time password".into(), "fictional".into())]);
+    let mut sensitive = edits();
+    sensitive[0].field = "PINCode".into();
+    let mut ambiguous = edits();
+    ambiguous[1].field = "TRAY:".into();
     let mut blank = edits();
     blank[0].field.clear();
     let missing = BTreeMap::from([("kind".into(), " ".into())]);
@@ -136,8 +143,12 @@ fn incomplete_evidence_never_becomes_a_rule() -> io::Result<()> {
         ("studio", "A", missing, edits()),
         ("studio", "A", facts(), Vec::new()),
         ("studio", "A", facts(), blank),
+        ("studio", "A", private, edits()),
+        ("studio", "A", facts(), sensitive),
+        ("studio", "A", facts(), ambiguous),
     ] {
         assert!(memory.remember(scope, item, &facts, &changes).is_err());
+        assert!(!path.exists());
     }
     Ok(())
 }

@@ -38,17 +38,6 @@ enum Edit {
     Other,
 }
 
-fn valid_name(s: &str) -> bool {
-    text::visible(s) && !s.chars().any(char::is_control)
-}
-
-fn key(label: &str) -> String {
-    text::visible_key(label)
-        .trim_end_matches(':')
-        .trim()
-        .to_lowercase()
-}
-
 fn named(node: &AccessibilityNode) -> Option<&str> {
     [
         &node.identity.name,
@@ -110,9 +99,9 @@ fn collect<'a>(
     let visible = visible && readable(&node.presentation.states);
     if node.role == "textfield" {
         let name = label(node);
-        let key = key(name);
+        let key = text::label_key(name);
         let eligible = visible
-            && valid_name(name)
+            && text::identifier(name)
             && !key.is_empty()
             && !node.identity.native_id_is_positional
             && ![
@@ -176,14 +165,17 @@ impl Desktop {
         facts: &[String],
         desktop: impl PlatformAdapter + Send + 'static,
     ) -> io::Result<Self> {
-        if !valid_name(app) || app.trim().bytes().all(|b| b.is_ascii_digit()) || facts.is_empty() {
+        if !text::identifier(app)
+            || app.trim().bytes().all(|b| b.is_ascii_digit())
+            || facts.is_empty()
+        {
             return Err(ErrorKind::InvalidInput.into());
         }
         let mut labels = Vec::new();
         let mut seen = BTreeSet::new();
         for label in std::iter::once(item).chain(facts.iter().map(String::as_str)) {
-            let key = key(label);
-            if !valid_name(label) || key.is_empty() || !seen.insert(key) {
+            let key = text::label_key(label);
+            if !text::identifier(label) || key.is_empty() || !seen.insert(key) {
                 return Err(ErrorKind::InvalidInput.into());
             }
             labels.push(label.to_owned());
@@ -329,7 +321,7 @@ impl Surface for Desktop {
         for (index, label) in self.context.iter().enumerate() {
             let entry = entries.remove(label.as_str()).ok_or(ErrorKind::NotFound)?;
             let (value, ..) = live(desktop, entry, false)?;
-            if index == 0 && valid_name(&value) {
+            if index == 0 && text::identifier(&value) {
                 item = value;
             } else if index > 0 && text::visible(&value) {
                 facts.insert(label.clone(), value);
