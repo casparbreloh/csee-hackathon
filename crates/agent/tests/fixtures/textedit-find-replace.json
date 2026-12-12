@@ -1,0 +1,25 @@
+{
+  "expected": {
+    "kind": "offer",
+    "action": {
+      "branch": "remind",
+      "item": "INV-2041",
+      "draft": "Replace INV-2041 with INV-2042 in this reminder"
+    },
+    "reason": "The reminder still names last month's invoice",
+    "runs": 1,
+    "changes": [
+      {
+        "app": "TextEdit",
+        "summary": "Replace INV-2041 with INV-2042",
+        "target": {
+          "kind": "text",
+          "fields": [
+            {"label": "Find", "value": "INV-2041", "before": ""},
+            {"label": "Replace", "value": "INV-2042", "before": "", "guessed": true}
+          ]
+        }
+      }
+    ]
+  }
+}

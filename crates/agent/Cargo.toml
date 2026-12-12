@@ -6,8 +6,9 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23"
+carry-model = { path = "../model" }
 carry-observation = { path = "../observation" }
-dotenvy = "0.15"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }

@@ -4,7 +4,8 @@ import { IconArrowDown, IconChevronRight, IconCircle, IconPlayerPause, IconPlaye
 import { appName, formatTimestamp, summary, type BufferedEvent } from './observation';
 import { PurchaseBadge } from './purchase-badge';
 
-export function EventList({ visible, total, selected, paused, focusRequest, onSelect, onToggle, onClear }: {
+export function EventList({ visible, total, selected, paused, focusRequest, onSelect, onToggle, onClear, signalReplay }: {
+  signalReplay: boolean;
   visible: BufferedEvent[]; total: number; selected?: string; paused: boolean; focusRequest: { id: string } | null;
   onSelect(id: string): void; onToggle(): void; onClear(): void;
 }) {
@@ -43,7 +44,7 @@ export function EventList({ visible, total, selected, paused, focusRequest, onSe
       </table>
       {!visible.length && <div className="flex min-h-55 flex-col items-center justify-center gap-2 px-4 text-center text-muted">
         <IconCircle size={26}/><h3 className="text-sm font-medium text-ink">{total ? 'No matching events' : 'No events yet'}</h3>
-        <p className="text-xs">{total ? 'Adjust your filters to see more events.' : paused ? 'Resume the stream to see new events.' : 'Waiting for the next event…'}</p>
+        <p className="text-xs">{signalReplay ? 'Named-signal replay has no capture events.' : total ? 'Adjust your filters to see more events.' : paused ? 'Resume the stream to see new events.' : 'Waiting for the next event…'}</p>
       </div>}
     </div>
     <footer className="flex justify-between border-t border-line px-4 py-3 text-[11px] text-muted"><span>Newest first</span><span>All timestamps UTC</span></footer>

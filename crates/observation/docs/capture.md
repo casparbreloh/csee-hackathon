@@ -18,7 +18,7 @@
 - Omit `--duration-seconds` to stream until Ctrl-C; `--max-events N` limits output. Permission checks do not prompt unless `--request-permission` is supplied.
 - Accessibility support varies by app. Default capture reports unsupported subscriptions and retries on app activation; it has no polling fallback.
 - The build compiles a Swift helper into Cargo's output directory. Distribution and macOS cross-compilation are not covered. Non-macOS platforms support processing tests, not live capture.
-- The [event inspector](inspector.md) uses default capture. The [Numbers → Finder trigger](purchase-trigger.md) and [Mail → Numbers correlation](mail-numbers.md) can read recorded NDJSON or use opt-in capture with [shared request profiles](request-profiles.md).
+- The [event inspector](inspector.md) uses default capture unless scoped capture is requested. The [Numbers → Finder trigger](purchase-trigger.md) and [Mail → Numbers correlation](mail-numbers.md) can read recorded NDJSON or use opt-in capture with [shared request profiles](request-profiles.md).
 
 ## Live verification
 

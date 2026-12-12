@@ -1,0 +1,10 @@
+id: no-ignored-tests
+valid:
+  - '#[test] fn runs() {}'
+  - 'fn ignore() {}'
+  - '#[serde(skip)] struct Field;'
+invalid:
+  - '#[test] #[ignore] fn skipped() {}'
+  - '#[test] #[ignore = "flaky"] fn skipped() {}'
+  - '#[test] #[cfg_attr(ci, ignore)] fn skipped() {}'
+  - 'macro_rules! m { () => { #[test] #[ignore] fn skipped() {} }; }'

@@ -21,8 +21,22 @@ use axum::{
 use tokio::sync::broadcast;
 use tower_http::services::ServeDir;
 
-use super::app::Inspector;
-use crate::capture::CaptureOptions;
+use super::{
+    app::{CaptureStatus, Inspector},
+    workflow::Progress,
+};
+use crate::{capture::CaptureOptions, purchase_trigger::ReplayContext};
+
+#[derive(serde::Serialize)]
+struct InitialStatus {
+    #[serde(flatten)]
+    status: CaptureStatus,
+    purchase_mode: bool,
+    signal_replay: bool,
+    replay_context: Option<ReplayContext>,
+    workflow_progress: Option<Progress>,
+    replay_profiles: Option<serde_json::Value>,
+}
 
 #[derive(Clone)]
 struct StreamState {
@@ -98,9 +112,19 @@ fn encode(name: &'static str, data: impl serde::Serialize) -> Event {
 }
 
 async fn events(State(state): State<StreamState>) -> Response {
-    let (mut observations, mut status) = state.inspector.subscribe();
-    let initial = status.borrow_and_update().clone();
+    let (mut observations, mut status, purchase_snapshot) = state.inspector.subscribe();
+    let (replay_context, workflow_progress) = purchase_snapshot.unzip();
     let purchase_mode = state.inspector.purchase_mode();
+    let (workflow_snapshot, mut workflow) = state.inspector.workflow.subscribe();
+    let workflow_feed = state.inspector.workflow.clone();
+    let initial = InitialStatus {
+        status: status.borrow_and_update().clone(),
+        purchase_mode,
+        signal_replay: state.inspector.signal_replay,
+        replay_context,
+        workflow_progress,
+        replay_profiles: state.inspector.replay_profiles(),
+    };
     if let Some(options) = state.capture {
         state
             .start
@@ -108,8 +132,8 @@ async fn events(State(state): State<StreamState>) -> Response {
     }
     let body = stream! {
         yield Ok::<_, Infallible>(encode("capture_status", initial));
-        if purchase_mode {
-            yield Ok(encode("purchase_mode", serde_json::json!({})));
+        if let Some(snapshot) = workflow_snapshot {
+            yield Ok(encode("workflow_progress", snapshot));
         }
         loop {
             tokio::select! {
@@ -118,8 +142,20 @@ async fn events(State(state): State<StreamState>) -> Response {
                     let current = status.borrow_and_update().clone();
                     yield Ok(encode("capture_status", current));
                 }
+                update = workflow.recv() => match update {
+                    Ok(progress) => yield Ok(encode("workflow_progress", progress)),
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        let (snapshot, next) = workflow_feed.subscribe();
+                        workflow = next;
+                        yield Ok(encode("gap", serde_json::json!({"missed": missed})));
+                        if let Some(snapshot) = snapshot {
+                            yield Ok(encode("workflow_progress", snapshot));
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
                 event = observations.recv() => match event {
-                    Ok(event) if event.diagnostic.is_some() => yield Ok(encode("purchase_observation", event)),
+                    Ok(event) if purchase_mode => yield Ok(encode("purchase_observation", event)),
                     Ok(event) => yield Ok(encode("observation", event.observation)),
                     Err(broadcast::error::RecvError::Lagged(missed)) => yield Ok(encode("gap", serde_json::json!({"missed": missed}))),
                     Err(broadcast::error::RecvError::Closed) => break,

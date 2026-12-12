@@ -203,6 +203,37 @@ fn an_unconfirmed_or_failed_change_is_reported_against_its_own_app() {
 }
 
 #[test]
+fn a_later_failure_rechecks_the_earlier_changes_that_were_written() {
+    let (applied, calls) = run(Behaviour::Works, Behaviour::Broken);
+    assert_eq!(
+        applied,
+        [
+            Applied::Outcome(Outcome::Verified),
+            Applied::Failed("Finder unavailable".into())
+        ]
+    );
+    assert_eq!(
+        calls,
+        [
+            "Numbers current",
+            "Finder current",
+            "Numbers apply",
+            "Numbers holds",
+            "Finder apply",
+            "Numbers holds"
+        ]
+    );
+    let (applied, _) = run(Behaviour::Reverts, Behaviour::Refuses);
+    assert_eq!(
+        applied,
+        [
+            Applied::Outcome(Outcome::Unverified),
+            Applied::Outcome(Outcome::ContextChanged)
+        ]
+    );
+}
+
+#[test]
 fn the_first_cell_or_text_change_is_previewed_in_place() {
     let plan = |changes: Vec<Change>| Plan {
         action: carry_agent::Action::Route {

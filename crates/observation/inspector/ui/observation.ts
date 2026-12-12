@@ -50,8 +50,10 @@ function isSelection(value: unknown): value is Selection {
   return (value.state === 'empty' || value.state === 'unknown') && !Object.hasOwn(value, 'value');
 }
 
-export function isPurchaseObservation(value: unknown): value is { observation: Observation; diagnostic: PurchaseDiagnostic } {
-  if (!record(value) || !isObservation(value.observation) || !record(value.diagnostic)) return false;
+export function isPurchaseObservation(value: unknown): value is { observation: Observation; diagnostic: PurchaseDiagnostic | null; replay_context: unknown; workflow_progress: unknown } {
+  if (!record(value) || !isObservation(value.observation)) return false;
+  if (value.diagnostic === null) return true;
+  if (!record(value.diagnostic)) return false;
   const { status, evidence_event_ids, reason } = value.diagnostic;
   return Array.isArray(evidence_event_ids) && evidence_event_ids.every(id => typeof id === 'string')
     && (status === 'triggered' ? reason === undefined

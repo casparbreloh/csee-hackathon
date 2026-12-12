@@ -33,8 +33,7 @@ fn purchase_mode_delivers_the_match_with_its_original_observation_and_evidence()
     inspector.connect();
     inspector.publish_matching_purchase();
 
-    inspector.should_report_capture_running();
-    inspector.should_announce_purchase_mode();
+    inspector.should_report_purchase_capture_running();
     inspector.should_report_only_purchase_diagnostics(&[(
         6,
         "triggered",
@@ -44,13 +43,91 @@ fn purchase_mode_delivers_the_match_with_its_original_observation_and_evidence()
 }
 
 #[test]
+fn reconnect_keeps_the_candidate_and_its_original_evidence() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.publish_matching_purchase();
+
+    inspector.connect();
+
+    inspector
+        .should_restore_purchase_step("Candidate ready", &["purchase-match:3", "purchase-match:6"]);
+}
+
+#[test]
+fn a_mismatch_links_to_the_selection_that_caused_it() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.publish_mismatching_purchase_with_repeated_reason();
+
+    inspector.connect();
+
+    inspector.should_restore_purchase_step(
+        "Request and file IDs differ",
+        &[
+            "purchase-mismatch:3",
+            "purchase-mismatch:6",
+            "purchase-mismatch:7",
+        ],
+    );
+}
+
+#[test]
+fn a_late_subscriber_can_record_the_rest_of_a_purchase_with_the_same_evidence() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.publish_purchase_before_final_selection();
+    inspector.connect();
+
+    inspector.start_recording_at_subscription(5);
+    inspector.publish_remaining_purchase();
+
+    inspector.should_replay_recorded_selection_with_live_evidence();
+}
+
+#[test]
+fn a_recording_started_before_capture_replays_with_the_startup_profile() {
+    let title = "Carry Renamed Requests";
+    let mut inspector = InspectorDriver::start_purchase_with_numbers_title(title);
+    inspector.prepare_renamed_purchase(title);
+    inspector.connect();
+
+    inspector.start_recording_at_subscription(0);
+    inspector.publish_remaining_purchase();
+
+    inspector.should_replay_recorded_selection_with_live_evidence();
+}
+
+#[test]
+fn purchase_mode_matches_the_renamed_numbers_window_from_the_startup_profile() {
+    let mut inspector =
+        InspectorDriver::start_purchase_with_numbers_title("Carry Renamed Requests");
+    inspector.connect();
+    inspector.publish_purchase_with_numbers_title("Carry Renamed Requests");
+
+    inspector.should_report_purchase_capture_running();
+    inspector.should_report_only_purchase_diagnostics(&[(
+        6,
+        "triggered",
+        None,
+        &["purchase-match:3", "purchase-match:6"],
+    )]);
+}
+
+#[test]
+fn bundled_profile_does_not_match_the_renamed_numbers_window() {
+    let mut inspector = InspectorDriver::start_purchase();
+    inspector.connect();
+    inspector.publish_purchase_with_numbers_title("Carry Renamed Requests");
+
+    inspector.should_report_purchase_capture_running();
+    inspector.should_report_only_purchase_diagnostics(&[]);
+}
+
+#[test]
 fn purchase_mode_emits_changed_holds_but_not_repeated_reasons() {
     let mut inspector = InspectorDriver::start_purchase();
     inspector.connect();
     inspector.publish_mismatching_purchase_with_repeated_reason();
 
-    inspector.should_report_capture_running();
-    inspector.should_announce_purchase_mode();
+    inspector.should_report_purchase_capture_running();
     inspector.should_report_only_purchase_diagnostics(&[
         (
             5,

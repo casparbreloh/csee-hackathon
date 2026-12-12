@@ -6,7 +6,8 @@ use axum::{
     routing::post,
 };
 use carry_agent::{
-    Applied, Decision, ExportError, Langfuse, Outcome, PurchaseDesk, Request, Trace,
+    Applied, Decision, ExportError, Langfuse, Matcher, OfferExit, Outcome, PurchaseDesk, Request,
+    Routine, Trace,
 };
 use rig_core::providers::openai::OpenAIConfig;
 use rig_http::test_utils::RecordingHttpClient;
@@ -172,6 +173,17 @@ fn assert_redacted(body: &Value) {
         "Mail",
         "Vendor review",
         "Intake",
+        "R1",
+        "R2",
+        "Orders",
+        "Seat",
+        "Lobby",
+        "Lane",
+        "Glass",
+        "Review",
+        "Grid",
+        "Files",
+        "Notes",
     ] {
         assert!(!text.contains(private));
     }
@@ -185,6 +197,26 @@ fn attribute(span: &Value, key: &str) -> Option<Value> {
         .iter()
         .find(|a| a["key"] == name)?;
     Some(serde_json::from_str(attr["value"]["stringValue"].as_str().unwrap()).unwrap())
+}
+
+async fn exported(trace: &Trace) -> (Vec<Value>, Value) {
+    let (tx, rx) = mpsc::channel();
+    let capture = post(move |Json(body): Json<Value>| async move { tx.send(body).unwrap() });
+    let router = Router::new()
+        .route("/api/public/otel/v1/traces", capture.clone())
+        .route("/api/public/scores", capture);
+    collector(router)
+        .await
+        .export(trace, None, &[])
+        .await
+        .unwrap();
+    let mut body = rx.try_recv().unwrap();
+    let scores = rx.try_recv().unwrap_or(Value::Null);
+    assert!(rx.try_recv().is_err());
+    assert_redacted(&body);
+    assert_redacted(&scores);
+    let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"].take();
+    (serde_json::from_value(spans).unwrap(), scores)
 }
 
 async fn check_execution<const N: usize>(
@@ -201,12 +233,12 @@ async fn check_execution<const N: usize>(
     let reply = support::response(json!({"kind":"offer","source_id":"P-103"}));
     let http = RecordingHttpClient::new(reply.to_string());
     let client = OpenAIConfig::new("test").connect(http.clone());
-    let (result, mut trace) = Trace::decide(&client, "test-model", &support::context()).await;
+    let (result, trace) = Trace::decide(&client, "test-model", &support::context()).await;
     let Ok(Decision::Offer(offer)) = result else {
         panic!("expected an offer");
     };
     if let [desk] = &mut desks[..] {
-        let result = trace.accept(offer, desk);
+        let result = offer.accept(desk);
         assert_eq!(
             vec![result.map_or_else(Applied::Failed, Applied::Outcome)],
             expected
@@ -216,37 +248,14 @@ async fn check_execution<const N: usize>(
             .iter_mut()
             .map(|d| d as &mut dyn PurchaseDesk<Error = _>)
             .collect();
-        assert_eq!(trace.accept_each(offer, &mut targets), expected);
+        assert_eq!(offer.accept_each(&mut targets), expected);
     }
 
     assert_eq!(http.requests().len(), 1);
     assert_eq!(desks.map(|d| (d.moves, d.reads)), calls);
-    let (tx, rx) = mpsc::channel();
-    let capture = post(move |Json(body): Json<Value>| async move { tx.send(body).unwrap() });
-    let router = Router::new()
-        .route("/api/public/otel/v1/traces", capture.clone())
-        .route("/api/public/scores", capture);
-    collector(router)
-        .await
-        .export(&trace, None, &[])
-        .await
-        .unwrap();
-    let body = rx.try_recv().unwrap();
-    let scores = rx.try_recv().unwrap();
-    assert_redacted(&body);
-    assert_redacted(&scores);
+    let (spans, scores) = exported(&trace).await;
     let scores = scores.as_array().unwrap();
-    for (name, value) in [
-        ("accepted", true),
-        ("verified_completion", outcome == "verified"),
-        ("context_changed", outcome == "context_changed"),
-    ] {
-        let score = scores.iter().find(|s| s["name"] == name).unwrap();
-        assert_eq!(score["value"], f64::from(value), "{name}");
-    }
-    let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
-        .as_array()
-        .unwrap();
+    assert_accepted(scores, outcome);
     assert_eq!(spans.len(), 3);
     let tool = &spans[2];
     assert_eq!(tool["name"], "move-and-verify");
@@ -313,6 +322,30 @@ async fn a_reversal_during_a_later_move_invalidates_joint_success() {
 }
 
 #[tokio::test]
+async fn a_stopped_route_rechecks_earlier_desks_and_reports_why_it_stopped() {
+    let failed = Applied::Failed("Private move");
+    let changed = Applied::Outcome(Outcome::ContextChanged);
+    let unverified = Applied::Outcome(Outcome::Unverified);
+    for (stop, result, reads, outcome) in [
+        (Behaviour::MoveError, failed, 0, "move_error"),
+        (Behaviour::Changed, changed, 0, "context_changed"),
+        (Behaviour::ReadError, unverified, 1, "unverified"),
+    ] {
+        check_execution(
+            [Behaviour::Reversed, stop, Behaviour::Works],
+            [
+                Applied::Outcome(Outcome::Unverified),
+                result,
+                Applied::Skipped,
+            ],
+            [(1, 2), (1, reads), (0, 0)],
+            outcome,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn one_tool_accounts_for_every_read_including_confirmations() {
     check_execution(
         [Behaviour::Works],
@@ -335,7 +368,7 @@ async fn a_change_that_cannot_be_confirmed_fails_verification_for_the_whole_offe
     check_execution(
         [Behaviour::Works, Behaviour::ReadError],
         [Outcome::Verified, Outcome::Unverified].map(Applied::Outcome),
-        [(1, 1), (1, 1)],
+        [(1, 2), (1, 1)],
         "unverified",
     )
     .await;
@@ -371,4 +404,447 @@ fn rejects_insecure_or_ambiguous_endpoints() {
             Err(ExportError::Configuration)
         ));
     }
+}
+
+fn local_offer() -> (carry_agent::Offer, Trace) {
+    let request = |id: &str, queue: &str| Request {
+        id: id.into(),
+        queue: queue.into(),
+    };
+    let (decision, trace) = Trace::route_exact(
+        &request("P-104", "Intake"),
+        "Private",
+        &[("Private", request("P-103", "Vendor review"))],
+        &["Other", "Vendor review"],
+    );
+    let Decision::Offer(offer) = decision else {
+        panic!()
+    };
+    (offer, trace)
+}
+
+async fn local_exit(exit: OfferExit) -> (Value, Value) {
+    let (offer, trace) = local_offer();
+    offer.end(exit);
+    let (spans, scores) = exported(&trace).await;
+    assert_eq!(spans.len(), 1);
+    let root = &spans[0];
+    assert_eq!(root["traceId"], trace.id());
+    assert_eq!(root["name"], "carry-route");
+    for score in scores.as_array().into_iter().flatten() {
+        assert_eq!(score["traceId"], trace.id());
+    }
+    assert_eq!(
+        attribute(root, "input"),
+        Some(json!({"demonstrations":1,"recent":1}))
+    );
+    (attribute(root, "output").unwrap(), scores)
+}
+
+#[tokio::test]
+async fn explicit_dismissal_counts_as_a_declined_offer() {
+    let (output, scores) = local_exit(OfferExit::Dismissed).await;
+    assert_eq!(
+        output,
+        json!({"kind":"offer","destination_index":1,"dismissed":true})
+    );
+    assert_eq!(scores.as_array().unwrap().len(), 1);
+    assert_eq!(scores[0]["name"], "accepted");
+    assert_eq!(scores[0]["value"], 0.);
+}
+
+fn assert_accepted(scores: &[Value], outcome: &str) {
+    for (name, value) in [
+        ("accepted", true),
+        ("verified_completion", outcome == "verified"),
+        ("context_changed", outcome == "context_changed"),
+    ] {
+        let score = scores.iter().find(|s| s["name"] == name).unwrap();
+        assert_eq!(score["value"], f64::from(value), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn tab_recheck_distinguishes_changed_context_from_a_read_error_without_a_tool() {
+    for (exit, outcome) in [
+        (OfferExit::ContextChanged, "context_changed"),
+        (OfferExit::RefreshError, "refresh_error"),
+    ] {
+        let (output, scores) = local_exit(exit).await;
+        assert_eq!(
+            output,
+            json!({"kind":"offer","destination_index":1,"outcome":outcome})
+        );
+        let scores = scores.as_array().unwrap();
+        assert_eq!(scores.len(), 3);
+        assert_accepted(scores, outcome);
+    }
+}
+
+#[tokio::test]
+async fn timeout_is_visible_without_an_acceptance_score() {
+    let (output, scores) = local_exit(OfferExit::TimedOut).await;
+    assert_eq!(
+        output,
+        json!({"kind":"offer","destination_index":1,"timed_out":true})
+    );
+    assert!(scores.is_null());
+}
+
+fn routine(category: &str) -> Routine {
+    let mut input: Value =
+        serde_json::from_str(include_str!("fixtures/routine-preview.json")).unwrap();
+    input["current"]["facts"]["Type"] = json!(category);
+    serde_json::from_value(input).unwrap()
+}
+
+fn typed_offer() -> Value {
+    json!({"kind":"offer","preview_kinds":["cells","text","file"],"preview_count":3})
+}
+
+#[tokio::test]
+async fn local_preview_reports_only_kinds_without_a_generation() {
+    let routine = routine("Glass");
+    let (result, trace) = Trace::decide_routine(Matcher::Identity, &routine).await;
+    assert!(result.unwrap().is_some());
+    assert!(!trace.model_called());
+    assert!(trace.latency_ms().is_none());
+    assert!(trace.decision_ms() >= 0.);
+    let (spans, scores) = exported(&trace).await;
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0]["name"], "carry-routine");
+    assert_eq!(attribute(&spans[0], "output"), Some(typed_offer()));
+    assert!(scores.is_null());
+}
+
+#[tokio::test]
+async fn semantic_preview_records_one_generation_and_retains_usage_without_scoring_acceptance() {
+    let routine = routine("Private purchase");
+    let mut reply = support::completion(json!({"selection":1}));
+    reply["usage"] = json!({"input_tokens":31,"output_tokens":4,"total_tokens":35});
+    let http = RecordingHttpClient::new(reply.to_string());
+    let client = OpenAIConfig::new("Private key").connect(http.clone());
+    let (result, trace) = Trace::decide_routine(
+        Matcher::Description {
+            client: &client,
+            model: "test-model",
+            identity: &[],
+        },
+        &routine,
+    )
+    .await;
+    assert_eq!(result.unwrap().unwrap().source_id(), "R1");
+    assert!(trace.model_called());
+    assert_eq!(http.requests().len(), 1);
+    let (spans, scores) = exported(&trace).await;
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[1]["name"], "match-example");
+    assert!(
+        spans[1]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["key"] == "langfuse.observation.model.name"
+                && a["value"]["stringValue"] == "test-model")
+    );
+    assert_eq!(spans[1]["parentSpanId"], spans[0]["spanId"]);
+    assert_eq!(
+        attribute(&spans[1], "input"),
+        Some(json!({"demonstrations":1}))
+    );
+    assert_eq!(
+        attribute(&spans[1], "usage_details"),
+        Some(json!({"input":31,"output":4}))
+    );
+    assert_eq!(attribute(&spans[1], "output"), Some(typed_offer()));
+    assert_eq!(attribute(&spans[0], "output"), Some(typed_offer()));
+    assert_eq!(scores.as_array().unwrap().len(), 1);
+    assert!(
+        scores
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "latency_ms")
+    );
+}
+
+#[tokio::test]
+async fn silence_and_errors_never_report_unoffered_targets() {
+    let mut refusal = support::completion(Value::Null);
+    refusal["output"][0]["content"] = json!([{"type":"refusal","refusal":r#"{"selection":1}"#}]);
+    for (category, reply, expected, calls) in [
+        ("", support::completion(json!({})), "wait", 0),
+        (
+            "Private purchase",
+            support::completion(json!({"selection":0})),
+            "wait",
+            1,
+        ),
+        (
+            "Private purchase",
+            support::completion(json!({"Private error":1})),
+            "error",
+            1,
+        ),
+        ("Private purchase", refusal, "error", 1),
+    ] {
+        let routine = routine(category);
+        let http = RecordingHttpClient::new(reply.to_string());
+        let client = OpenAIConfig::new("Private key").connect(http.clone());
+        let (result, trace) = Trace::decide_routine(
+            Matcher::Description {
+                client: &client,
+                model: "test-model",
+                identity: &[],
+            },
+            &routine,
+        )
+        .await;
+        assert_eq!(result.is_err(), expected == "error");
+        assert!(result.ok().flatten().is_none());
+        assert_eq!(http.requests().len(), calls);
+        assert_eq!(trace.model_called(), calls == 1);
+        let (spans, scores) = exported(&trace).await;
+        assert_eq!(spans.len(), 1 + calls);
+        let timed = expected != "error" && calls == 1;
+        assert_eq!(trace.latency_ms().is_some(), timed);
+        assert_eq!(scores[0]["name"] == "latency_ms", timed);
+        assert_eq!(scores.is_null(), !timed);
+        for span in &spans {
+            assert_eq!(
+                span["attributes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a["key"] == "langfuse.observation.level"
+                        && a["value"]["stringValue"] == "ERROR"),
+                expected == "error"
+            );
+            assert_eq!(
+                attribute(span, "output"),
+                Some(json!({"kind":expected,"preview_kinds":[],"preview_count":0}))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn additional_scores_cannot_override_trace_measurements() {
+    let routine = routine("Clay");
+    let (result, trace) = Trace::decide_routine(Matcher::Identity, &routine).await;
+    assert!(result.unwrap().is_none());
+    let (tx, rx) = mpsc::channel();
+    let client =
+        collector(Router::new().fallback(move || async move { tx.send(()).unwrap() })).await;
+    for name in [
+        "accepted",
+        "verified_completion",
+        "context_changed",
+        "latency_ms",
+    ] {
+        let scores = [("decision_correct", 1.), (name, 1.)];
+        assert!(
+            matches!(
+                client.export(&trace, None, &scores).await,
+                Err(ExportError::ReservedScore)
+            ),
+            "{name}"
+        );
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn generation_counts_only_the_examples_in_the_request() {
+    let mut input: Value =
+        serde_json::from_str(include_str!("fixtures/routine-preview.json")).unwrap();
+    input["current"]["facts"] = json!({"Type":"Verre", "Code":"x"});
+    input["examples"][0]["facts"]["Code"] = json!("x");
+    let mut other = input["examples"][0].clone();
+    other["item"] = json!("R3");
+    other["facts"]["Code"] = json!("X");
+    other["changes"][0]["target"]["row"] = json!("R3");
+    other["changes"][2]["target"]["name"] = json!("R3.pdf");
+    input["examples"].as_array_mut().unwrap().push(other);
+    let routine = serde_json::from_value(input).unwrap();
+    for answer in [json!({"selection":1}), json!({})] {
+        let http = RecordingHttpClient::new(support::completion(answer.clone()).to_string());
+        let client = OpenAIConfig::new("test").connect(http.clone());
+        let matcher = Matcher::Description {
+            client: &client,
+            model: "test-model",
+            identity: &["Code"],
+        };
+        let (result, trace) = Trace::decide_routine(matcher, &routine).await;
+        assert_eq!(result.is_err(), answer.get("selection").is_none());
+        let requests = http.requests();
+        assert_eq!(requests.len(), 1);
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let data: Value =
+            serde_json::from_str(body["input"][0]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(data["examples"], json!([{"facts":{"Type":"Glass"}}]));
+        let (spans, _) = exported(&trace).await;
+        assert_eq!(
+            attribute(&spans[0], "input"),
+            Some(json!({"demonstrations":2}))
+        );
+        assert_eq!(
+            attribute(&spans[1], "input"),
+            Some(json!({"demonstrations":1}))
+        );
+    }
+}
+
+#[tokio::test]
+async fn identical_routes_keep_separate_feedback_when_resolved_in_reverse() {
+    let (first, declined) = local_offer();
+    let (second, accepted) = local_offer();
+    let mut desk = Desk {
+        behaviour: Behaviour::Works,
+        moves: 0,
+        reads: 0,
+    };
+    assert_eq!(second.accept(&mut desk), Ok(Outcome::Verified));
+    let (spans, scores) = exported(&declined).await;
+    assert_eq!(spans.len(), 1);
+    assert!(scores.is_null());
+    first.end(OfferExit::Dismissed);
+    let (spans, scores) = exported(&accepted).await;
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[1]["traceId"], accepted.id());
+    assert_accepted(scores.as_array().unwrap(), "verified");
+    let (spans, scores) = exported(&declined).await;
+    assert_eq!(spans.len(), 1);
+    assert_eq!(attribute(&spans[0], "output").unwrap()["dismissed"], true);
+    assert_eq!(scores[0]["traceId"], declined.id());
+    assert_eq!(scores[0]["value"], 0.);
+    assert_eq!((desk.moves, desk.reads), (1, 1));
+}
+
+#[tokio::test]
+async fn export_takes_one_snapshot_for_spans_and_scores() {
+    let (offer, trace) = local_offer();
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(offer)));
+    let (tx, rx) = mpsc::channel();
+    let router = Router::new()
+        .route(
+            "/api/public/otel/v1/traces",
+            post(move |Json(body): Json<Value>| async move {
+                let root = &body["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+                assert!(
+                    attribute(root, "output")
+                        .unwrap()
+                        .get("dismissed")
+                        .is_none()
+                );
+                slot.lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .end(OfferExit::Dismissed);
+                Json(json!({}))
+            }),
+        )
+        .route(
+            "/api/public/scores",
+            post(move || async move { tx.send(()).unwrap() }),
+        );
+    collector(router)
+        .await
+        .export(&trace, None, &[])
+        .await
+        .unwrap();
+    assert!(rx.try_recv().is_err());
+    let (spans, scores) = exported(&trace).await;
+    assert_eq!(attribute(&spans[0], "output").unwrap()["dismissed"], true);
+    assert_eq!(scores[0]["value"], 0.);
+}
+
+#[tokio::test]
+async fn provider_failure_keeps_the_status_and_discards_the_response() {
+    let http = RecordingHttpClient::with_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        json!({"error":{"message":"Private request detail"}}).to_string(),
+    );
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let (result, trace) = Trace::decide(&client, "test-model", &support::context()).await;
+    let error = result.unwrap_err();
+    assert_eq!(http.requests().len(), 1);
+    assert!(trace.model_called());
+    assert_eq!(trace.latency_ms(), None);
+    assert!(!format!("{error} {error:?}").contains("Private"));
+    assert!(std::error::Error::source(&error).is_none());
+    assert!(error.to_string().contains("429"));
+    let (spans, scores) = exported(&trace).await;
+    assert_eq!(spans.len(), 2);
+    assert!(scores.is_null());
+    for span in spans {
+        assert_eq!(attribute(&span, "output").unwrap()["kind"], "error");
+        assert!(!span.to_string().contains("Private"));
+    }
+}
+
+struct Note(bool);
+
+impl carry_agent::Adapter for Note {
+    type Error = String;
+
+    fn current(&mut self, _: &carry_agent::Change) -> Result<bool, String> {
+        Ok(!self.0)
+    }
+
+    fn apply(&mut self, _: &carry_agent::Change) -> Result<bool, String> {
+        self.0 = true;
+        Ok(true)
+    }
+
+    fn holds(&mut self, _: &carry_agent::Change) -> Result<bool, String> {
+        Ok(self.0)
+    }
+}
+
+#[tokio::test]
+async fn a_scenario_offer_records_its_accepted_changes_without_a_model() {
+    let change = carry_agent::Change {
+        app: "TextEdit".into(),
+        summary: "Draft the INV-2041 reminder".into(),
+        target: carry_agent::Target::Text {
+            fields: vec![carry_agent::Field {
+                label: "Body".into(),
+                value: "Hi Dana".into(),
+                before: Some(String::new()),
+                guessed: false,
+            }],
+        },
+    };
+    let mut note = Note(false);
+    let (trace, approval) = Trace::scenario(std::slice::from_ref(&change));
+    let applied = approval.accept_changes(&mut [(
+        &change,
+        &mut note as &mut dyn carry_agent::Adapter<Error = _>,
+    )]);
+
+    assert_eq!(applied, [Applied::Outcome(Outcome::Verified)]);
+    assert!(!trace.model_called());
+    let (tx, rx) = mpsc::channel();
+    let capture = post(move |Json(body): Json<Value>| async move { tx.send(body).unwrap() });
+    let router = Router::new()
+        .route("/api/public/otel/v1/traces", capture.clone())
+        .route("/api/public/scores", capture);
+    collector(router)
+        .await
+        .export(&trace, None, &[])
+        .await
+        .unwrap();
+    let body = rx.try_recv().unwrap();
+    let scores = rx.try_recv().unwrap();
+    let root = &body["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    assert_eq!(attribute(root, "output").unwrap()["outcome"], "verified");
+    let verified = scores
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "verified_completion")
+        .unwrap();
+    assert_eq!(verified["value"], 1.);
 }

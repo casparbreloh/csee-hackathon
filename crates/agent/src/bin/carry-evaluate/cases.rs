@@ -7,6 +7,8 @@ pub enum Action {
     Wait,
     Ask,
     Offer(String),
+    #[serde(rename = "offer")]
+    Preview,
 }
 
 pub struct Case {
@@ -15,6 +17,7 @@ pub struct Case {
     pub action: Action,
     pub outcome: Option<Outcome>,
     pub desk: Desk,
+    pub expects_model: bool,
 }
 
 pub struct Desk {
@@ -66,6 +69,7 @@ pub fn cases() -> [Case; 8] {
 
     let case = |name, input: Context, action, outcome| Case {
         name,
+        expects_model: true,
         desk: Desk {
             selected: input.selected.clone().expect("selected request"),
             readable: true,
@@ -99,7 +103,10 @@ pub fn cases() -> [Case; 8] {
         case("renewal", renewal, purchasing(), Some(Verified)),
         case("missing-category", missing, Ask, None),
         case("editing", busy, Wait, None),
-        case("conflicting-evidence", conflicting, Wait, None),
+        Case {
+            expects_model: false,
+            ..case("conflicting-evidence", conflicting, Wait, None)
+        },
         stale,
         failed,
     ]

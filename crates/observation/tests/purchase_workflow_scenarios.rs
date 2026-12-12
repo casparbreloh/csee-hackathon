@@ -51,7 +51,7 @@ fn reversed_signal_order_is_rejected_before_replay() {
     replay.corrupt_first_observation();
     replay.reverse_signal_order();
 
-    replay.should_reject_workflow("signal_order");
+    replay.should_reject_workflow("needs wait signals");
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn a_workflow_without_id_equality_is_rejected() {
     let mut replay = WorkflowReplay::new();
     replay.remove_equality_requirement();
 
-    replay.should_reject_workflow("request_id_comparison");
+    replay.should_reject_workflow("match_item_id");
 }
 
 #[test]
@@ -107,29 +107,28 @@ impl WorkflowReplay {
         self.input = "not NDJSON\n".into();
     }
 
-    fn set_workflow_field(&self, field: &str, value: Value) {
+    fn edit_workflow(&self, edit: impl FnOnce(&mut Value)) {
         let mut workflow: Value = serde_json::from_str(WORKFLOW).unwrap();
-        workflow[field] = value;
+        edit(&mut workflow);
         std::fs::write(&self.workflow, workflow.to_string()).unwrap();
     }
 
     fn shorten_window_to_one_second(&self) {
-        self.set_workflow_field("window_ms", json!(1000));
+        self.edit_workflow(|workflow| workflow["steps"][2]["window_ms"] = json!(1000));
     }
 
     fn reverse_signal_order(&self) {
-        self.set_workflow_field(
-            "signal_order",
-            json!(["finder_selection", "numbers_request"]),
-        );
+        self.edit_workflow(|workflow| workflow["steps"].as_array_mut().unwrap().swap(0, 3));
     }
 
     fn remove_equality_requirement(&self) {
-        self.set_workflow_field("request_id_comparison", json!("ignore"));
+        self.edit_workflow(|workflow| {
+            workflow["steps"].as_array_mut().unwrap().remove(4);
+        });
     }
 
     fn zero_window(&self) {
-        self.set_workflow_field("window_ms", json!(0));
+        self.edit_workflow(|workflow| workflow["steps"][2]["window_ms"] = json!(0));
     }
 
     fn run_default(&mut self) {

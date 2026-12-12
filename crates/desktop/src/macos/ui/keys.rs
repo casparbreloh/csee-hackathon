@@ -28,7 +28,7 @@ pub(crate) fn accept(
     card: &Card,
     alternative: bool,
     mtm: MainThreadMarker,
-) -> Result<Option<Pick>, Box<dyn Error>> {
+) -> Result<Pick, Box<dyn Error>> {
     hold(app_id, vec![panel(anchor, card, mtm)], alternative)
 }
 
@@ -36,11 +36,23 @@ pub(crate) fn hold(
     app_id: &str,
     panels: Vec<Retained<NSPanel>>,
     alternative: bool,
-) -> Result<Option<Pick>, Box<dyn Error>> {
-    let accepted: Cell<Option<Option<Pick>>> = Cell::new(None);
+) -> Result<Pick, Box<dyn Error>> {
+    hold_keys(app_id, panels, alternative, false)
+}
+
+pub(crate) fn hold_keys(
+    app_id: &str,
+    panels: Vec<Retained<NSPanel>>,
+    alternative: bool,
+    all: bool,
+) -> Result<Pick, Box<dyn Error>> {
+    let response = Cell::new(None);
+    let start = Instant::now();
+    let expired = || start.elapsed() >= Duration::from_secs(15);
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
         | CGEventFlags::CGEventFlagAlternate
+        | CGEventFlags::CGEventFlagSecondaryFn
         | CGEventFlags::CGEventFlagShift;
     let result = CGEventTap::with_enabled(
         CGEventTapLocation::Session,
@@ -53,41 +65,61 @@ pub(crate) fn hold(
             CGEventType::ScrollWheel,
         ],
         |_, kind, event| {
-            if accepted.get().is_some() {
+            if response.get().is_some() || expired() {
                 return CallbackResult::Keep;
             }
-            let tab = matches!(kind, CGEventType::KeyDown)
-                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
-                    == i64::from(KeyCode::TAB)
-                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0
-                && frontmost(app_id);
+            let key = (matches!(kind, CGEventType::KeyDown)
+                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0)
+                .then(|| event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE));
             let held = event.get_flags() & modifiers;
-            let pick = match (tab, held) {
-                (true, held) if held.is_empty() => Some(Pick::Primary),
-                (true, held) if alternative && held == CGEventFlags::CGEventFlagAlternate => {
-                    Some(Pick::Alternative)
-                }
-                _ => None,
+            let enter = |code| {
+                code == i64::from(KeyCode::RETURN) || code == i64::from(KeyCode::ANSI_KEYPAD_ENTER)
             };
-            accepted.set(Some(pick));
-            if pick.is_some() {
+            let pick = match key {
+                Some(code) if code == i64::from(KeyCode::TAB) && frontmost(app_id) => {
+                    if held.is_empty() {
+                        Pick::Primary
+                    } else if alternative && held == CGEventFlags::CGEventFlagAlternate {
+                        Pick::Alternative
+                    } else {
+                        Pick::Interrupted
+                    }
+                }
+                Some(code)
+                    if all
+                        && enter(code)
+                        && held == CGEventFlags::CGEventFlagCommand
+                        && frontmost(app_id) =>
+                {
+                    Pick::All
+                }
+                Some(code)
+                    if code == i64::from(KeyCode::ESCAPE)
+                        && held.is_empty()
+                        && frontmost(app_id) =>
+                {
+                    Pick::Dismissed
+                }
+                _ => Pick::Interrupted,
+            };
+            response.set(Some(pick));
+            if matches!(pick, Pick::Primary | Pick::Alternative | Pick::All) {
                 CallbackResult::Drop
             } else {
                 CallbackResult::Keep
             }
         },
         || {
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(15) {
+            while !expired() {
                 tick(0.03);
-                if let Some(answer) = accepted.get() {
+                if let Some(answer) = response.get() {
                     return answer;
                 }
                 if !frontmost(app_id) {
-                    break;
+                    return Pick::Interrupted;
                 }
             }
-            None
+            Pick::TimedOut
         },
     );
     for panel in &panels {

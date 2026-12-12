@@ -1,0 +1,34 @@
+{
+  "context": {
+    "examples": [
+      {
+        "item":"Class-12", "facts":{"Workshop":"Glazing"},
+        "changes":[{"app":"Kiln","summary":"Draft class reminder","target":{
+          "kind":"text","fields":[{"label":"Reminder","value":"Bring your bisque pieces."}]
+        }}]
+      },
+      {
+        "item":"Class-19", "facts":{"Workshop":"Wheel throwing"},
+        "changes":[{"app":"Kiln","summary":"Draft class reminder","target":{
+          "kind":"text","fields":[{"label":"Reminder","value":"Bring a towel."}]
+        }}]
+      }
+    ],
+    "current": {
+      "item":"Class-31", "session":"Studio calendar", "focused":"draft", "complete":true,
+      "facts":{"Workshop":"Glazing"},
+      "slots":[{"item":"Class-31","handle":"draft","app":"Kiln","target":{
+        "kind":"text","focus":"Reminder",
+        "fields":[{"label":"Reminder","observed":"","rule":{"fixed":["Bring a towel.","Bring your bisque pieces."]}}]
+      }}]
+    }
+  },
+  "source_id":"Class-12",
+  "expected": {
+    "kind":"offer", "action":{"branch":"remind","item":"Class-31","draft":"Bring your bisque pieces."},
+    "reason":"The previous glazing class used this reminder.", "runs":1,
+    "changes":[{"app":"Kiln","summary":"Draft class reminder","target":{
+      "kind":"text","fields":[{"label":"Reminder","value":"Bring your bisque pieces.","before":""}]
+    }}]
+  }
+}

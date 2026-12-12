@@ -12,7 +12,7 @@ use super::{
     ui::{self, Card, Tone},
 };
 use carry_agent::{
-    Adapter, OpenAI, Step, model_name,
+    Adapter, OpenAI, Step,
     operator::{Limits, ModelPilot, Operator, Task, Turn},
 };
 use objc2::{MainThreadMarker, rc::Retained};
@@ -56,12 +56,17 @@ fn progress(task: &Task, turns: &[String], limits: &Limits) -> Card {
             turns.len() + 1,
             limits.steps
         )],
-        badge: "⏵".into(),
+        badge: "⏵",
         tone: Tone::Offer,
     }
 }
 
-pub(super) async fn run(path: &str, client: OpenAI, mtm: MainThreadMarker) -> Result<()> {
+pub(super) async fn run(
+    path: &str,
+    client: OpenAI,
+    model: String,
+    mtm: MainThreadMarker,
+) -> Result<()> {
     let task: Task = serde_json::from_str(&fs::read_to_string(path)?)?;
     let mut surfaces = task
         .changes
@@ -74,7 +79,7 @@ pub(super) async fn run(path: &str, client: OpenAI, mtm: MainThreadMarker) -> Re
         steps: setting("CARRY_OPERATOR_STEPS", Limits::default().steps),
         budget: Duration::from_secs(setting("CARRY_OPERATOR_SECONDS", 120)),
     };
-    let model = env::var("CARRY_OPERATOR_MODEL").unwrap_or_else(|_| model_name());
+    let model = env::var("CARRY_OPERATOR_MODEL").unwrap_or(model);
     let effort = Some(setting("CARRY_OPERATOR_EFFORT", "low".to_owned())).filter(|e| !e.is_empty());
     println!(
         "Operating with {model} (reasoning {effort:?}): {}",
@@ -128,7 +133,7 @@ pub(super) async fn run(path: &str, client: OpenAI, mtm: MainThreadMarker) -> Re
     let card = if report.stop == carry_agent::operator::Stop::Done {
         Card::applied(&task.changes, &report.applied)
     } else {
-        Card::receipt(&report.stop.to_string(), false)
+        Card::receipt(report.stop.to_string(), false)
     };
     println!("{}", card.title);
     for line in &card.items {

@@ -10,6 +10,18 @@ pub(crate) fn rgb(red: f64, green: f64, blue: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.)
 }
 
+fn text_field(text: &str, size: f64, mtm: MainThreadMarker) -> Retained<NSTextField> {
+    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
+    label
+}
+
+pub(crate) fn fits(text: &str, width: f64, size: f64, mtm: MainThreadMarker) -> bool {
+    let label = text_field(text, size, mtm);
+    label.sizeToFit();
+    label.frame().size.width <= width
+}
+
 pub(crate) fn label(
     view: &NSView,
     text: &str,
@@ -18,8 +30,7 @@ pub(crate) fn label(
     color: &NSColor,
     mtm: MainThreadMarker,
 ) {
-    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, 0.23)));
+    let label = text_field(text, size, mtm);
     label.setTextColor(Some(color));
     label.setFrame(frame);
     view.addSubview(&label);
@@ -53,7 +64,7 @@ pub(crate) fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Reta
     layer.setBorderWidth(1.);
     layer.setBorderColor(Some(&NSColor::darkGrayColor().CGColor()));
     let accent = match card.tone {
-        Tone::Offer | Tone::Done => rgb(0.52, 0.79, 1.),
+        Tone::Offer | Tone::Preview | Tone::Done => rgb(0.52, 0.79, 1.),
         Tone::Ask | Tone::Problem => rgb(0.98, 0.75, 0.3),
     };
     let muted = rgb(0.64, 0.67, 0.74);
@@ -81,7 +92,7 @@ pub(crate) fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Reta
     }
     label(
         &view,
-        &card.badge,
+        card.badge,
         NSRect::new(NSPoint::new(WIDTH - 62., top), NSSize::new(53., 20.)),
         13.,
         &accent,
@@ -95,9 +106,14 @@ pub(crate) fn panel(anchor: NSPoint, card: &Card, mtm: MainThreadMarker) -> Reta
         .map(|item| (item, &bright))
         .chain(card.lines.iter().map(|line| (line, &muted)));
     for (i, (text, color)) in rows.enumerate() {
+        let text = if card.tone == Tone::Preview && i < card.items.len() {
+            text.clone()
+        } else {
+            clip(text, LINE_CHARS)
+        };
         label(
             &view,
-            &clip(text, LINE_CHARS),
+            &text,
             NSRect::new(
                 NSPoint::new(41., first - 18. * i as f64),
                 NSSize::new(WIDTH - 56., 17.),
