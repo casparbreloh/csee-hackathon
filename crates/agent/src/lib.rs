@@ -3,12 +3,14 @@ mod decision;
 mod execute;
 mod langfuse;
 mod plan;
+mod receipt;
 mod trace;
 
 pub use credentials::{openai_client, project_openai_config};
-pub use execute::Applied;
+pub use execute::{Adapter, Applied, Step, execute};
 pub use langfuse::{ExportError, Langfuse};
-pub use plan::{Action, Change, Plan, Proposal, Question};
+pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};
+pub use receipt::{Receipt, receipt};
 pub use trace::Trace;
 use trace::Usage;
 

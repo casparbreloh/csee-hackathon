@@ -1,9 +1,9 @@
-use super::{Demo, Result, Target, context, demonstration, observation, suggestion::Area};
+use super::{Demo, Result, Surface, context, demonstration, observation, ui::Area};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
 use agent_desktop_macos::MacOSAdapter;
-use carry_agent::{Change, Context, PurchaseDesk, Request};
+use carry_agent::{Adapter, Cell, Change, Context, Request, Target};
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleScript, NSDictionary, NSPoint, NSString};
 use std::error::Error;
@@ -42,10 +42,6 @@ impl Numbers {
 
 impl Demo for Numbers {
     const APP: &'static str = "com.apple.Numbers";
-
-    fn cell(&self) -> Result<Option<(Area, &'static str)>> {
-        self.d6()
-    }
 
     fn observe(&self) -> Result<Option<(NSPoint, Context)>> {
         let data = script("check", &self.id)?;
@@ -148,12 +144,32 @@ impl Numbers {
     }
 }
 
-impl Target for Numbers {
+fn queue(change: &Change) -> Result<&str> {
+    match &change.target {
+        Target::Cells { row, values, .. } if row == "P-104" => match values.as_slice() {
+            [Cell { column, value, .. }] if column == "Queue" && value == "Vendor review" => {
+                Ok(value)
+            }
+            _ => Err("Numbers can only fill P-104's Queue with Vendor review".into()),
+        },
+        _ => Err("Numbers can only fill P-104's Queue with Vendor review".into()),
+    }
+}
+
+impl Surface for Numbers {
     fn change(&self, request: &Request, destination: &str) -> Change {
         Change {
             app: "Numbers".into(),
             summary: format!("Set {}'s queue to {destination}", request.id),
-            value: Some(destination.into()),
+            target: Target::Cells {
+                table: "Purchase requests".into(),
+                row: request.id.clone(),
+                values: vec![Cell {
+                    column: "Queue".into(),
+                    value: destination.into(),
+                    guessed: false,
+                }],
+            },
         }
     }
 
@@ -165,26 +181,25 @@ impl Target for Numbers {
         format!("+ also sets P-104's queue to {destination} in Numbers")
     }
 
-    fn ready(&self) -> Result<bool> {
-        Ok(self.observe()?.is_some())
+    fn locate(&self, _: &Change) -> Result<Option<(Area, &'static str)>> {
+        self.d6()
     }
 }
 
-impl PurchaseDesk for Numbers {
+impl Adapter for Numbers {
     type Error = Box<dyn Error>;
 
-    fn move_if_current(&mut self, expected: &Request, destination: &str) -> Result<bool> {
-        Ok(expected.id == "P-104"
-            && expected.queue == "Intake"
-            && destination == "Vendor review"
-            && script("fill", &self.id)? == "filled")
+    fn current(&mut self, change: &Change) -> Result<bool> {
+        queue(change)?;
+        Ok(self.observe()?.is_some())
     }
 
-    fn read_request(&mut self, id: &str) -> Result<Option<Request>> {
-        let queue = script("read", &self.id)?;
-        Ok((id == "P-104" && !queue.is_empty()).then(|| Request {
-            id: id.into(),
-            queue,
-        }))
+    fn apply(&mut self, change: &Change) -> Result<bool> {
+        queue(change)?;
+        Ok(script("fill", &self.id)? == "filled")
+    }
+
+    fn holds(&mut self, change: &Change) -> Result<bool> {
+        Ok(script("read", &self.id)? == queue(change)?)
     }
 }

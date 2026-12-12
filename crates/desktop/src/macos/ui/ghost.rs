@@ -1,0 +1,103 @@
+use super::draw::{label, rgb};
+use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
+use objc2_app_kit::{
+    NSBackingStoreType, NSColor, NSFloatingWindowLevel, NSPanel, NSScreen, NSWindowStyleMask,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+pub(crate) struct Area {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+}
+
+pub(crate) fn overlay(area: &Area, mtm: MainThreadMarker) -> Retained<NSPanel> {
+    let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size.height;
+    let origin = NSPoint::new(area.x, screen - area.y - area.height);
+    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+        NSPanel::alloc(mtm),
+        NSRect::new(origin, NSSize::new(area.width, area.height)),
+        NSWindowStyleMask::NonactivatingPanel,
+        NSBackingStoreType::Buffered,
+        false,
+    );
+    panel.setLevel(NSFloatingWindowLevel);
+    panel.setHidesOnDeactivate(false);
+    panel.setIgnoresMouseEvents(true);
+    panel.setOpaque(false);
+    panel.setBackgroundColor(Some(&NSColor::clearColor()));
+    panel.contentView().unwrap().setWantsLayer(true);
+    panel
+}
+
+pub(crate) fn ghost(
+    cell: &Area,
+    value: &str,
+    chip: &[String],
+    mtm: MainThreadMarker,
+) -> Vec<Retained<NSPanel>> {
+    let indigo = rgb(79. / 255., 70. / 255., 229. / 255.);
+    let tint = NSColor::colorWithSRGBRed_green_blue_alpha(238. / 255., 240. / 255., 1., 0.94);
+    let ghost = overlay(cell, mtm);
+    let view = ghost.contentView().unwrap();
+    let layer: Retained<objc2_quartz_core::CALayer> = view.layer().unwrap();
+    layer.setBackgroundColor(Some(&tint.CGColor()));
+    layer.setBorderWidth(2.);
+    layer.setBorderColor(Some(&indigo.CGColor()));
+    let size = (cell.height * 0.34).clamp(11., 24.);
+    label(
+        &view,
+        value,
+        NSRect::new(
+            NSPoint::new(8., (cell.height - size * 1.3) / 2.),
+            NSSize::new(cell.width - 12., size * 1.3),
+        ),
+        size,
+        &indigo,
+        mtm,
+    );
+    ghost.orderFrontRegardless();
+    let width = chip
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as f64
+        * 6.6
+        + 24.;
+    let height = 12. + 17. * chip.len() as f64;
+    let area = Area {
+        x: cell.x,
+        y: cell.y + cell.height + 6.,
+        width: width.max(cell.width),
+        height,
+    };
+    let note = overlay(&area, mtm);
+    note.setHasShadow(true);
+    let view = note.contentView().unwrap();
+    let layer: Retained<objc2_quartz_core::CALayer> = view.layer().unwrap();
+    layer.setCornerRadius(8.);
+    let dark = NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.1, 0.14, 0.96);
+    layer.setBackgroundColor(Some(&dark.CGColor()));
+    let muted = rgb(0.78, 0.8, 0.86);
+    for (i, line) in chip.iter().enumerate() {
+        let color = if i == 0 {
+            NSColor::whiteColor()
+        } else {
+            muted.clone()
+        };
+        label(
+            &view,
+            line,
+            NSRect::new(
+                NSPoint::new(12., height - 6. - 17. * (i + 1) as f64),
+                NSSize::new(area.width - 18., 16.),
+            ),
+            11.5,
+            &color,
+            mtm,
+        );
+    }
+    note.orderFrontRegardless();
+    vec![ghost, note]
+}

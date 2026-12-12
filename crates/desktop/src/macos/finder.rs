@@ -1,9 +1,9 @@
-use super::{Demo, Result, Target, context, demonstration, observation};
+use super::{Demo, Result, Surface, context, demonstration, observation};
 use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
 use agent_desktop_macos::MacOSAdapter;
-use carry_agent::{Change, Context, PurchaseDesk, Request};
+use carry_agent::{Adapter, Change, Context, Request, Target};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSPoint, NSURL};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -116,12 +116,31 @@ fn selected_file(node: &AccessibilityNode, parent_selected: bool) -> bool {
             .any(|child| selected_file(child, selected))
 }
 
-impl Target for Finder {
+fn movable(change: &Change) -> Result<()> {
+    match &change.target {
+        Target::File { name, to, .. } if name == FILE && to == "Vendor review" => Ok(()),
+        _ => Err(format!("Finder can only move {FILE} to Vendor review").into()),
+    }
+}
+
+impl Finder {
+    fn movable_now(&self) -> Result<bool> {
+        Ok(self.unchanged()?
+            && fs::symlink_metadata(self.destination.join(FILE)).is_err()
+            && (!self.selected || self.observe()?.is_some()))
+    }
+}
+
+impl Surface for Finder {
     fn change(&self, _: &Request, destination: &str) -> Change {
         Change {
             app: "Finder".into(),
             summary: format!("Move {FILE} to {destination}"),
-            value: None,
+            target: Target::File {
+                name: FILE.into(),
+                from: "Intake".into(),
+                to: destination.into(),
+            },
         }
     }
 
@@ -132,27 +151,29 @@ impl Target for Finder {
     fn also(&self, destination: &str) -> String {
         format!("+ also moves {FILE} to {destination} in Finder")
     }
-
-    fn ready(&self) -> Result<bool> {
-        Ok(self.unchanged()? && (!self.selected || self.observe()?.is_some()))
-    }
 }
 
-impl PurchaseDesk for Finder {
+impl Adapter for Finder {
     type Error = Box<dyn Error>;
 
-    fn move_if_current(&mut self, expected: &Request, destination: &str) -> Result<bool> {
-        let source = self.intake.join(FILE);
-        if expected.id != "P-104"
-            || expected.queue != "Intake"
-            || destination != "Vendor review"
-            || !self.unchanged()?
-            || (self.selected && self.observe()?.is_none())
-        {
+    fn current(&mut self, change: &Change) -> Result<bool> {
+        movable(change)?;
+        self.movable_now()
+    }
+
+    fn apply(&mut self, change: &Change) -> Result<bool> {
+        movable(change)?;
+        if !self.movable_now()? {
             return Ok(false);
         }
         let target = self.destination.join(FILE);
-        match renameat_with(CWD, &source, CWD, &target, RenameFlags::NOREPLACE) {
+        match renameat_with(
+            CWD,
+            self.intake.join(FILE),
+            CWD,
+            &target,
+            RenameFlags::NOREPLACE,
+        ) {
             Err(rustix::io::Errno::EXIST) => return Ok(false),
             result => result?,
         }
@@ -164,21 +185,18 @@ impl PurchaseDesk for Finder {
         Ok(true)
     }
 
-    fn read_request(&mut self, id: &str) -> Result<Option<Request>> {
+    fn holds(&mut self, change: &Change) -> Result<bool> {
+        movable(change)?;
         let start = Instant::now();
         while self.selected && Self::selected_in(&self.destination)?.is_none() {
             if start.elapsed() >= Duration::from_secs(3) {
-                return Ok(None);
+                return Ok(false);
             }
             thread::sleep(Duration::from_millis(100));
         }
-        let confirmed = id == "P-104"
-            && !self.intake.join(FILE).try_exists()?
-            && self.destination.join(FILE).symlink_metadata()?.is_file()
-            && fs::read(self.destination.join(FILE))? == CONTENT.as_bytes();
-        Ok(confirmed.then(|| Request {
-            id: id.into(),
-            queue: "Vendor review".into(),
-        }))
+        let target = self.destination.join(FILE);
+        Ok(!self.intake.join(FILE).try_exists()?
+            && fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file())
+            && fs::read(target)? == CONTENT.as_bytes())
     }
 }
