@@ -22,7 +22,7 @@ unsafe impl<T> Send for Sendable<T> {}
 impl Keyframes for WindowShots {
     fn capture(&mut self, app: &ChangeApp, window: Option<&str>) -> Option<Vec<u8>> {
         let bundle = app.bundle_id.as_deref()?;
-        let content = shareable()?;
+        let content = shareable(true)?;
         let target = pick(&content, bundle, window)?;
         let frame = unsafe { target.frame() };
         let (width, height) = (frame.size.width, frame.size.height);
@@ -74,20 +74,23 @@ fn pick(
         .cloned()
 }
 
-fn shareable() -> Option<Retained<SCShareableContent>> {
+pub(super) fn shareable(without_desktop: bool) -> Option<Retained<SCShareableContent>> {
     let (sender, receiver) = mpsc::channel();
     let block = RcBlock::new(move |content: *mut SCShareableContent, _: *mut NSError| {
         let _ = sender.send(Sendable(unsafe { Retained::retain(content) }));
     });
     unsafe {
         SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
-            true, true, &block,
+            without_desktop, true, &block,
         )
     };
     receiver.recv_timeout(WAIT).ok()?.0
 }
 
-fn shot(filter: &SCContentFilter, config: &SCStreamConfiguration) -> Option<Retained<CGImage>> {
+pub(super) fn shot(
+    filter: &SCContentFilter,
+    config: &SCStreamConfiguration,
+) -> Option<Retained<CGImage>> {
     let (sender, receiver) = mpsc::channel();
     let block = RcBlock::new(move |image: *mut CGImage, _: *mut NSError| {
         let _ = sender.send(Sendable(unsafe { Retained::retain(image) }));
@@ -102,7 +105,7 @@ fn shot(filter: &SCContentFilter, config: &SCStreamConfiguration) -> Option<Reta
     receiver.recv_timeout(WAIT).ok()?.0
 }
 
-fn jpeg(image: &CGImage) -> Option<Vec<u8>> {
+pub(super) fn jpeg(image: &CGImage) -> Option<Vec<u8>> {
     let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), image);
     let quality = NSNumber::new_f64(QUALITY);
     let value: &AnyObject = &quality;
