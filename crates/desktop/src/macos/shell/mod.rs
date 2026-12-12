@@ -414,6 +414,10 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
         }
         shell.note(note);
         let job = jobs.status();
+        front.borrow_mut().island.background(match job {
+            Some(Background::Running { step, of }) => Some((step, of)),
+            _ => None,
+        });
         if job != shell.job().cloned() {
             if let Some(job) = &job {
                 println!("Background: {}", job.line());

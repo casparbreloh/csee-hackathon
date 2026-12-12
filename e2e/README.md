@@ -232,7 +232,7 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 
 | Step | Proves |
 | --- | --- |
-| placement | The compact island reads `Carry · watching`, centred top under the menu bar (no notch in the VM) |
+| placement | The idle notch shows only the watching dot and hangs from the top centre at menu-bar height (no notch in the VM) |
 | (a) Carry active | Off: `Carry · paused`, and a Finder → Numbers handoff gives no trigger and no offer. A tap still opens the chat without taking the front app. On: the handoff offers again, on the marker only. Esc writes nothing. |
 | (b) chat | P-104 to P-106's Queue selected, "set these to Vendor review": the island answers `Set 3 rows to Vendor review`, three ghosts appear, Numbers stays in front and nothing is written. Tab verifies all three, the island shows done and collapses, and the read-back matches. |
 | (c) question | Supplier to Queue selected for two rows, "set these to Hold": the island asks `Which column gets Hold?`. Key 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |

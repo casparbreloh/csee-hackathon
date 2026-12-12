@@ -100,6 +100,7 @@ enum Mode {
     Live(String),
     Background(String),
     Hear(String),
+    NotchPreview(String),
     Record(u64),
     Demonstrations { log: bool },
 }
@@ -120,6 +121,7 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
   --finder                           Run the Finder demo with a model
   --probe-d6 | --text-probe          Check marker placement
   --hear <audio>                     Transcribe a recording with the talk engine
+  --notch-preview <dir>              Render every island state with and without a notch to PNG
   --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>
   --operator <scenario.json> [--real-mouse]  Operate an app without an adapter
   --background <task.json> [--dry-run] Run a task in the warm VM, then offer the result
@@ -161,6 +163,7 @@ pub(super) async fn run() -> Result<()> {
         ["--background", task] => Mode::Background(task.into()),
         ["--ask", text, folder] => return background::ask(text, folder),
         ["--hear", path] => Mode::Hear(path.into()),
+        ["--notch-preview", dir] => Mode::NotchPreview(dir.into()),
         ["--record-demonstrations", seconds] => Mode::Record(seconds.parse().map_err(|_| USAGE)?),
         ["--demonstrations"] => Mode::Demonstrations { log: false },
         ["--demonstrations", "--log"] => Mode::Demonstrations { log: true },
@@ -191,6 +194,7 @@ pub(super) async fn run() -> Result<()> {
         Mode::Live(config) => shell::live(&config, mtm).await,
         Mode::Background(task) => background::offer_once(&task, mtm),
         Mode::Hear(path) => talk::hear(path.as_ref()),
+        Mode::NotchPreview(dir) => island::preview(dir.as_ref(), mtm),
         Mode::Record(seconds) => demonstrations::record(seconds),
         Mode::Demonstrations { log } => demonstrations::show(log),
         Mode::Numbers | Mode::Both => {
