@@ -8,7 +8,7 @@ use super::{
         numbers::Numbers,
         offer::{Kind, adapter, bundle, for_field, retained, shown as ghosts},
         text::Accessibility,
-        ui::{self, Area, Offer, Pick, tick},
+        ui::{self, Area, Offer, Pick},
     },
     Watch,
     sight::Screen,
@@ -17,8 +17,8 @@ use super::{
     wake,
 };
 use carry_agent::{
-    Change, Matcher, OfferExit, OpenAI, Receipt,
-    live::{Coordinator, Decided, Declined, Desk, LiveConfig, Noticed, Ready, Situation, Staged},
+    Change, OfferExit, Receipt,
+    live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Situation, Staged},
     memory::Memory,
     request::{Focus, Said, answers, commands, parse},
     table::Sheet,
@@ -29,7 +29,7 @@ use carry_desktop::{
     locate::Locator,
     marker::last_marker,
     preview::{CHANGED, Placement, UNREAD, items},
-    shell::{Answer, Answers, Wake, progress},
+    shell::{Wake, progress},
     sight::{Glance, SETTING, Sight},
     talk::{Key, form::FocusedField},
 };
@@ -45,52 +45,10 @@ use std::{
     error::Error,
     fs,
     path::{Component, Path, PathBuf},
-    sync::OnceLock,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::runtime::{Builder, Runtime};
 
 const SAFETY: Duration = Duration::from_secs(3);
-const CORRECTION: Duration = Duration::from_secs(30);
-
-static THINKING: OnceLock<Option<Runtime>> = OnceLock::new();
-
-fn thinking() -> Option<&'static Runtime> {
-    THINKING
-        .get_or_init(|| {
-            Builder::new_multi_thread()
-                .worker_threads(1)
-                .thread_name("carry-think")
-                .enable_all()
-                .build()
-                .inspect_err(|error| eprintln!("Talk: no background runtime: {error}"))
-                .ok()
-        })
-        .as_ref()
-}
-
-async fn decide(
-    ready: Ready,
-    model: Option<&(OpenAI, String)>,
-    inputs: Option<&InputSink<Input>>,
-) -> Decided {
-    let model = model.map(|(client, model)| Matcher::Description {
-        client,
-        model,
-        identity: &[],
-    });
-    match inputs {
-        Some(inputs) => {
-            Coordinator::decide_recording(ready, model, |checkpoint| {
-                inputs.record(Input::Decision {
-                    checkpoint: Box::new(checkpoint),
-                });
-            })
-            .await
-        }
-        None => Coordinator::decide(ready, model).await,
-    }
-}
 
 struct Native {
     root: PathBuf,
@@ -276,7 +234,6 @@ pub(super) struct Live {
     operating: Option<String>,
     learns: bool,
     sight: Sight,
-    answers: Answers<Decided>,
 }
 
 fn said(turn: &Turn) -> Option<String> {
@@ -375,7 +332,6 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         operating: None,
         learns,
         sight: Sight::new(env::var(SETTING).ok().as_deref()),
-        answers: Answers::default(),
     })
 }
 
@@ -466,76 +422,32 @@ fn declined(title: &str) -> Receipt {
 
 impl Live {
     async fn settled(&mut self) -> Option<Option<Staged>> {
-        let decided = match self.arrived() {
-            Some(decided) => decided,
-            None => {
-                self.desk.stage = "due";
-                let began = Instant::now();
-                let ready = self.coordinator.due(&mut self.desk, now_ms())?;
-                wake::took("due", began.elapsed());
-                if ready.explicit()
-                    && let Some(runtime) = thinking()
-                {
-                    self.think(ready, runtime);
-                    return None;
-                }
-                let began = Instant::now();
-                let decided = decide(ready, None, self.desk.inputs.as_ref()).await;
-                wake::took("decide", began.elapsed());
-                decided
-            }
-        };
-        Some(self.settle(decided))
-    }
-
-    fn think(&mut self, ready: Ready, runtime: &'static Runtime) {
-        let model = self.talk.client();
-        let inputs = self.desk.inputs.clone();
+        self.desk.stage = "due";
         let began = Instant::now();
-        wake::mark("decide · in the background");
-        self.answers.ask(
-            move || {
-                let decided = runtime.block_on(decide(ready, model.as_ref(), inputs.as_ref()));
-                wake::took("decide", began.elapsed());
-                decided
-            },
-            || wake::post(Wake::Talk),
-        );
-    }
-
-    fn arrived(&mut self) -> Option<Decided> {
-        loop {
-            match self.answers.take()? {
-                Answer::Current(decided) => return Some(decided),
-                Answer::Stale(_) => println!("Talk: dropped a stale answer"),
+        let ready = self.coordinator.due(&mut self.desk, now_ms())?;
+        wake::took("due", began.elapsed());
+        let began = Instant::now();
+        let model = self.talk.model().filter(|_| ready.explicit());
+        let decided = match &self.desk.inputs {
+            Some(inputs) => {
+                Coordinator::decide_recording(ready, model, |checkpoint| {
+                    inputs.record(Input::Decision {
+                        checkpoint: Box::new(checkpoint),
+                    });
+                })
+                .await
             }
-        }
-    }
-
-    fn settle(&mut self, decided: Decided) -> Option<Staged> {
+            None => Coordinator::decide(ready, model).await,
+        };
+        wake::took("decide", began.elapsed());
         self.drain();
         self.desk.stage = "fresh";
-        wake::timed("settle", || {
+        Some(wake::timed("settle", || {
             self.coordinator
                 .settle(decided, &mut self.desk, |coordinator| {
                     sync(&self.source, &mut self.deferred, coordinator)
                 })
-        })
-    }
-
-    async fn corrected(&mut self) -> Option<Option<Staged>> {
-        let began = Instant::now();
-        let mut settled = self.settled().await;
-        while settled.is_none() && self.answers.waiting() {
-            if began.elapsed() >= CORRECTION {
-                println!("Talk: the correction took too long");
-                self.answers.forget();
-                break;
-            }
-            tick(0.02);
-            settled = self.arrived().map(|decided| self.settle(decided));
-        }
-        settled
+        }))
     }
 
     fn placed(
@@ -610,7 +522,6 @@ impl Live {
     }
 
     fn glance(&mut self, text: &str) -> Glance {
-        tick(0.02);
         let started = Instant::now();
         let glance = self
             .sight
@@ -868,9 +779,7 @@ impl Watch for Live {
             self.hand_over(goal, mtm);
         }
         let Some(staged) = settled else {
-            if self.answers.waiting() {
-                self.asking = true;
-            } else if asked {
+            if asked {
                 self.quiet(mtm);
             }
             return Ok(None);
@@ -995,14 +904,6 @@ impl Watch for Live {
         }
     }
 
-    fn clear(&mut self) {
-        if self.answers.waiting() {
-            println!("Talk: the chat was cleared, its answer is dropped");
-        }
-        self.answers.forget();
-        self.asking = false;
-    }
-
     fn cancel(&mut self) {
         self.forgetting = false;
         if self.question.take().is_some() {
@@ -1113,7 +1014,7 @@ impl Watch for Live {
                     shown.ready(mtm);
                     continue;
                 };
-                let Some(Some(next)) = self.corrected().await else {
+                let Some(Some(next)) = self.settled().await else {
                     if let Some(reply) = self.coordinator.reply() {
                         self.talk.quiet_reply(Some(reply), mtm);
                     }
