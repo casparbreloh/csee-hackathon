@@ -573,6 +573,7 @@ pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
             }
             show(anchor, &card, 6., mtm);
             if complete
+                && plan.changes.iter().all(preview::unambiguous_move)
                 && let Some((target, chip)) = ghost_cell(plan, "Preview")
                 && visible(&target.value) == target.value
                 && fits(&target.value, 226., 55. * 0.34, mtm)

@@ -1,4 +1,6 @@
 use carry_agent::{Change, Matcher, Routine, Target};
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub const LINE_CHARS: usize = 64;
 const PREVIEW_ROWS: usize = 12;
@@ -18,68 +20,137 @@ pub fn visible(text: &str) -> String {
     result
 }
 
-fn component(text: &str) -> String {
-    if text.contains(['·', '→']) {
-        format!("\"{}\"", visible(text))
+pub fn unambiguous_move(change: &Change) -> bool {
+    let Target::File { name, to, .. } = &change.target else {
+        return true;
+    };
+    !name.split_whitespace().any(|word| word == "to")
+        && !to
+            .split_whitespace()
+            .any(|word| matches!(word, "to" | "in"))
+        && !change.app.split_whitespace().any(|word| word == "in")
+}
+
+fn display_units(text: &str) -> impl Iterator<Item = &str> {
+    let mut parts = text.graphemes(true);
+    std::iter::from_fn(move || {
+        let rest = parts.as_str();
+        if parts.next()?.ends_with('\\') && parts.next()? == "u" {
+            parts.by_ref().find(|part| part.starts_with('}'))?;
+        }
+        Some(&rest[..rest.len() - parts.as_str().len()])
+    })
+}
+
+fn detail(text: &str) -> Option<String> {
+    (text.len() <= PREVIEW_ROWS * LINE_CHARS * char::MAX.len_utf8()).then(|| visible(text))
+}
+
+fn component(text: &str) -> Option<String> {
+    let text = detail(text)?;
+    Some(if text.contains(['·', '→']) {
+        format!("\"{text}\"")
     } else {
-        visible(text)
+        text
+    })
+}
+
+fn row_end(
+    line: &str,
+    start: usize,
+    keep: &Range<usize>,
+    fits: &impl Fn(&str) -> bool,
+) -> Option<usize> {
+    let text = &line[start..];
+    if text.chars().nth(LINE_CHARS).is_none() && fits(text) {
+        return Some(text.len());
     }
+    let mut ends = Vec::new();
+    let mut count = 0;
+    let mut end = 0;
+    for unit in display_units(text) {
+        count += unit.chars().count();
+        if count > LINE_CHARS {
+            break;
+        }
+        end += unit.len();
+        if !keep.contains(&(start + end)) {
+            ends.push(end);
+        }
+    }
+    let n = ends.partition_point(|&end| fits(&text[..end]));
+    let candidates = &ends[..n];
+    let &last = candidates.last()?;
+    let space = candidates
+        .iter()
+        .rev()
+        .copied()
+        .find(|&end| text[..end].ends_with(' ') && !text[..end].trim().is_empty());
+    Some(space.filter(|&end| fits(&text[..end])).unwrap_or(last))
 }
 
 pub fn items(changes: &[Change], fits: impl Fn(&str) -> bool) -> Option<Vec<String>> {
     let mut rows = Vec::new();
-    let mut push = |line: String| {
-        let mut rest = line.as_str();
-        while !rest.is_empty() {
+    let mut push = |line: String, keep: Range<usize>| {
+        if line
+            .chars()
+            .nth((PREVIEW_ROWS - rows.len()) * LINE_CHARS)
+            .is_some()
+        {
+            return None;
+        }
+        let mut start = 0;
+        while start < line.len() {
             if rows.len() == PREVIEW_ROWS {
                 return None;
             }
-            let mut end = rest
-                .char_indices()
-                .nth(LINE_CHARS + 1)
-                .map_or(rest.len(), |(i, _)| i);
-            while rest[..end].chars().count() > LINE_CHARS || !fits(&rest[..end]) {
-                end = rest[..end]
-                    .trim_end()
-                    .rmatch_indices(' ')
-                    .find(|(i, _)| !rest[..*i].ends_with('?'))
-                    .map_or_else(|| rest.floor_char_boundary(end / 2), |(i, _)| i + 1);
-                if end == 0 {
-                    return None;
-                }
-            }
-            rows.push(rest[..end].to_owned());
-            rest = &rest[end..];
+            let end = start + row_end(&line, start, &keep, &fits)?;
+            rows.push(line[start..end].to_owned());
+            start = end;
         }
         Some(())
     };
-    let edit = |at: &str, label: &str, value: &str, guessed: bool| {
-        let mark = if guessed { "? " } else { "" };
-        format!("{at} · {} → {mark}\"{}\"", component(label), visible(value))
-    };
     for change in changes {
-        let app = component(&change.app);
+        let app = component(&change.app)?;
+        let mut edit = |at: &str, label: &str, value: &str, guessed: bool| {
+            let mut line = format!("{at} · {} → ", component(label)?);
+            let start = line.len();
+            line.push_str(if guessed { "? \"" } else { "\"" });
+            let value = detail(value)?;
+            let keep = if guessed {
+                let first = display_units(&value).next().map_or(1, str::len);
+                start + 1..line.len() + first
+            } else {
+                0..0
+            };
+            line.push_str(&value);
+            line.push('"');
+            push(line, keep)
+        };
         match &change.target {
             Target::Cells { table, row, values } if !values.is_empty() => {
-                let at = format!("{app} · {} · row \"{}\"", component(table), visible(row));
+                let at = format!("{app} · {} · row \"{}\"", component(table)?, detail(row)?);
                 for cell in values {
-                    push(edit(&at, &cell.column, &cell.value, cell.guessed))?;
+                    edit(&at, &cell.column, &cell.value, cell.guessed)?;
                 }
             }
             Target::Text { fields } if !fields.is_empty() => {
                 for field in fields {
-                    push(edit(&app, &field.label, &field.value, field.guessed))?;
+                    edit(&app, &field.label, &field.value, field.guessed)?;
                 }
             }
             Target::File { name, from, to } => {
-                push(format!(
-                    "{app} · \"{}\" · \"{}\" → \"{}\"",
-                    visible(name),
-                    visible(from),
-                    visible(to)
-                ))?;
+                push(
+                    format!(
+                        "{app} · \"{}\" · \"{}\" → \"{}\"",
+                        detail(name)?,
+                        detail(from)?,
+                        detail(to)?
+                    ),
+                    0..0,
+                )?;
             }
-            _ => push(format!("{app} · No edits"))?,
+            _ => push(format!("{app} · No edits"), 0..0)?,
         }
     }
     Some(rows)

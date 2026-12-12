@@ -59,3 +59,76 @@ fn the_entire_move_including_its_destination_is_visible_or_the_preview_overflows
     assert!(joined.ends_with(r#"Finder · "P-104.txt" · "Intake" → "Vendor review""#));
     assert!(items(&plan.changes, |s| s.chars().count() <= 5).is_none());
 }
+
+fn guessed(value: &str, width: usize) -> Option<Vec<String>> {
+    let mut change = draft("Desk", "Note");
+    let Target::Text { fields } = &mut change.target else {
+        unreachable!()
+    };
+    fields[0].value = value.into();
+    items(&[change], |line| line.chars().count() <= width)
+}
+
+#[test]
+fn the_guess_stays_with_the_first_whole_character() {
+    let rows = guessed("👩‍💻ABC", 6).unwrap();
+    assert!(rows.iter().any(|row| row == "? \"👩‍💻"));
+    assert!(guessed("👩‍💻ABC", 5).is_none());
+}
+
+#[test]
+fn long_values_wrap_between_graphemes_within_the_card_budget() {
+    let value = "e\u{301}".repeat(300);
+    let rows = guessed(&value, 64).unwrap();
+    assert_eq!(rows.concat(), format!("Desk · Note → ? \"{value}\""));
+    assert!(rows.len() <= 12);
+    assert!(rows.iter().all(|row| !row.starts_with('\u{301}')));
+}
+
+#[test]
+fn one_character_too_large_for_a_row_suppresses_the_card() {
+    let value = format!("AB{}", "\u{301}".repeat(64));
+    assert!(guessed(&value, 100).is_none());
+}
+
+#[test]
+fn a_passive_move_note_needs_unique_filename_and_destination_boundaries() {
+    let allowed = |name: &str, to: &str, app: &str| {
+        carry_desktop::preview::unambiguous_move(&Change {
+            app: app.into(),
+            summary: String::new(),
+            target: Target::File {
+                name: name.into(),
+                from: "Intake".into(),
+                to: to.into(),
+            },
+        })
+    };
+    assert!(allowed("into.txt", "Review", "Finder"));
+    assert!(!allowed("A to", "B", "Finder"));
+    assert!(!allowed("A", "B in", "Files"));
+    assert!(!allowed("A", "B", "in Files"));
+    assert!(!allowed("A\u{a0}to\u{a0}B", "C", "Files"));
+    assert!(!allowed("A", "B\u{a0}to\u{a0}C", "Files"));
+}
+
+#[test]
+fn wrapping_does_not_spend_a_row_on_a_leading_space() {
+    let value = format!("{}? {}", "X".repeat(51), "Y".repeat(55));
+    let mut change = draft("Desk", "Note");
+    let Target::Text { fields } = &mut change.target else {
+        unreachable!()
+    };
+    fields[0].value = value;
+    let rows = items(&vec![change; 3], |s| s.chars().count() <= 55).unwrap();
+    assert!(rows.iter().all(|row| !row.trim().is_empty()));
+}
+
+#[test]
+fn escaped_values_stay_readable_at_a_line_break() {
+    assert!(guessed("\nA", 4).is_none());
+    let rows = guessed("\nA\u{200b}\nB\\C", 8).unwrap();
+    for token in [r#"? "\n"#, r"\u{200b}", r"\\"] {
+        assert!(rows.iter().any(|row| row.contains(token)), "{rows:?}");
+    }
+}
