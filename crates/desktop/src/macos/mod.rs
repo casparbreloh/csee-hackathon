@@ -139,7 +139,8 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
   --background-job <job dir>         Run a job inside the VM (used by --background)
   --record-demonstrations <seconds>  Record your own steps with keyframes, locally
   --demonstrations [--log]           Print recorded cases as step plans or an event log
-  --ask <request> <folder>           Run \"do: <goal>\" on copies of a folder in the VM and print the diff";
+  --ask <request> <folder>           Run \"do: <goal>\" on copies of a folder in the VM and print the diff
+  --glance                           Capture the front window as chat would, in memory, and print its size";
 
 pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -172,6 +173,7 @@ pub(super) async fn run() -> Result<()> {
         ["--background-discard", dir] => return background::discard(dir),
         ["--background", task] => Mode::Background(task.into()),
         ["--ask", text, folder] => return background::ask(text, folder),
+        ["--glance"] => return shell::glance(),
         ["--hear", path] => Mode::Hear(path.into()),
         ["--notch-preview", dir] => Mode::NotchPreview(dir.into()),
         ["--record-demonstrations", seconds] => Mode::Record(seconds.parse().map_err(|_| USAGE)?),

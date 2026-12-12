@@ -11,6 +11,7 @@ use super::{
         ui::{self, Area, Offer, Pick},
     },
     Watch,
+    sight::Screen,
     talk::{Talking, describe},
     trace::{Field, Input, Read, TraceHost},
     wake,
@@ -29,6 +30,7 @@ use carry_desktop::{
     marker::last_marker,
     preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, launch::Launch, progress},
+    sight::{Glance, SETTING, Sight},
     talk::{Key, form::FocusedField},
 };
 use carry_observation::{
@@ -231,6 +233,7 @@ pub(super) struct Live {
     recorder: Option<Recorder<WindowShots>>,
     operating: Option<String>,
     learns: bool,
+    sight: Sight,
 }
 
 fn said(turn: &Turn) -> Option<String> {
@@ -329,6 +332,7 @@ pub(super) fn open(launch: Launch, front: Shared) -> Result<Live> {
         recorder,
         operating: None,
         learns,
+        sight: Sight::new(env::var(SETTING).ok().as_deref()),
     })
 }
 
@@ -518,7 +522,22 @@ impl Live {
         }
     }
 
-    fn situate(&mut self) {
+    fn glance(&mut self, text: &str) -> Glance {
+        let started = Instant::now();
+        let glance = self
+            .sight
+            .glance(text, self.talk.model().is_some(), &mut Screen::new());
+        if let Some(image) = &glance.image {
+            println!(
+                "Chat: front window {} KB in {} ms",
+                image.len() / 1024,
+                started.elapsed().as_millis()
+            );
+        }
+        glance
+    }
+
+    fn situate(&mut self, screen: String) {
         let (active, chat) = {
             let front = self.front.borrow();
             (
@@ -532,13 +551,20 @@ impl Live {
             vm: vm_status().to_owned(),
             active,
             chat,
+            screen,
         });
     }
 
     fn submit(&mut self, text: &str, initial: Option<FocusedField>, mtm: MainThreadMarker) {
+        let glance = if commands(text) || recalls(text) {
+            Glance::default()
+        } else {
+            self.glance(text)
+        };
         if !commands(text) {
-            self.situate();
+            self.situate(glance.screen);
         }
+        self.coordinator.see(glance.image, glance.hint);
         self.question = None;
         self.forgetting = false;
         if let Said::Operate { goal } = parse(text) {

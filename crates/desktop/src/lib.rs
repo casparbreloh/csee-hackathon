@@ -11,5 +11,6 @@ pub mod notch;
 pub mod preview;
 pub mod sample;
 pub mod shell;
+pub mod sight;
 pub mod speech;
 pub mod talk;

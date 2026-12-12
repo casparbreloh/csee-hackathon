@@ -182,7 +182,7 @@ impl Permission {
         let granted = |yes| if yes { Grant::Granted } else { Grant::Missing };
         match self.check {
             Check::Accessibility => granted(trusted()),
-            Check::ScreenRecording => granted(unsafe { CGPreflightScreenCaptureAccess() }),
+            Check::ScreenRecording => granted(screen_recording()),
             Check::Automation(bundle) => automation(bundle),
             Check::Microphone => heard(talk::microphone()),
             Check::SpeechRecognition => heard(talk::recognition()),
@@ -190,6 +190,10 @@ impl Permission {
             Check::TalkKey => Grant::Key(key().label()),
         }
     }
+}
+
+pub(super) fn screen_recording() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
 }
 
 pub(super) fn settings(index: usize) {
