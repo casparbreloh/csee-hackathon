@@ -4,6 +4,7 @@ mod execute;
 mod langfuse;
 mod plan;
 mod receipt;
+pub mod table;
 pub mod text;
 mod trace;
 

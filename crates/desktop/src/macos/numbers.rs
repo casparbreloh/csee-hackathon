@@ -3,7 +3,10 @@ use agent_desktop_core::{
     AccessibilityNode, Deadline, ObservationOps, Rect, TreeOptions, WindowFilter,
 };
 use agent_desktop_macos::MacOSAdapter;
-use carry_agent::{Adapter, Cell, Change, Context, Request, Target};
+use carry_agent::{
+    Adapter, Cell, Change, Context, Request, Target,
+    table::{Edit, Sheet, Table, place},
+};
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleScript, NSDictionary, NSPoint, NSString};
 use std::error::Error;
@@ -12,9 +15,40 @@ pub(super) struct Numbers {
     id: String,
 }
 
+fn quoted(text: &str) -> String {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t");
+    format!("\"{escaped}\"")
+}
+
 fn script(operation: &str, id: &str) -> Result<String> {
+    edit(operation, id, "", &[])
+}
+
+fn edit(operation: &str, id: &str, table: &str, edits: &[Edit]) -> Result<String> {
+    let edits = edits
+        .iter()
+        .map(|edit| {
+            format!(
+                "{{{}, {}, {}, {}, {}}}",
+                edit.row + 1,
+                edit.column + 1,
+                quoted(&edit.key),
+                quoted(&edit.before),
+                quoted(&edit.value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     let source = format!(
-        "set operation to \"{operation}\"\nset bookID to \"{id}\"\n{}",
+        "set operation to {}\nset bookID to {}\nset tableName to {}\nset edits to {{{edits}}}\n{}",
+        quoted(operation),
+        quoted(id),
+        quoted(table),
         include_str!("numbers.applescript")
     );
     let script =
@@ -26,7 +60,15 @@ fn script(operation: &str, id: &str) -> Result<String> {
     reply
         .and_then(|r| r.stringValue())
         .map(|s| s.to_string())
-        .ok_or_else(|| format!("Numbers {operation} failed: {error:?}").into())
+        .ok_or_else(|| {
+            let message = error
+                .and_then(|error| {
+                    error.objectForKey(&NSString::from_str("NSAppleScriptErrorMessage"))
+                })
+                .and_then(|message| message.downcast::<NSString>().ok())
+                .map_or_else(|| "unknown error".to_owned(), |message| message.to_string());
+            format!("Numbers {operation} failed: {message}").into()
+        })
 }
 
 impl Numbers {
@@ -37,6 +79,36 @@ impl Numbers {
         }
         println!("Select C6 in the new Numbers sheet");
         Ok(Self { id })
+    }
+
+    pub(super) fn front() -> Self {
+        Self { id: String::new() }
+    }
+}
+
+impl Sheet for Numbers {
+    type Error = Box<dyn Error>;
+
+    fn grid(&mut self, table: &str) -> Result<Vec<Vec<String>>> {
+        let reply = edit("grid", &self.id, table, &[])?;
+        let Some(data) = reply.strip_prefix("grid:") else {
+            return Err(reply.trim_start_matches("error:").into());
+        };
+        let mut parts = data.split('\u{1f}');
+        let across: usize = parts.next().unwrap_or_default().parse()?;
+        let cells = parts.map(str::to_owned).collect::<Vec<_>>();
+        if across == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(cells.chunks(across).map(<[String]>::to_vec).collect())
+    }
+
+    fn write(&mut self, table: &str, edits: &[Edit]) -> Result<bool> {
+        match edit("write", &self.id, table, edits)?.as_str() {
+            "filled" => Ok(true),
+            "changed" => Ok(false),
+            reply => Err(reply.trim_start_matches("error:").into()),
+        }
     }
 }
 
@@ -102,6 +174,67 @@ fn cell_with(node: &AccessibilityNode, text: &str) -> Option<Rect> {
         .find_map(|child| cell_with(child, text))
 }
 
+const ZOOM: f64 = 1.25;
+const MARGIN: f64 = 40.;
+const CANVAS_TOP: f64 = 94.;
+
+fn sizes(text: &str) -> Result<Vec<f64>> {
+    text.split(',')
+        .map(|size| Ok(size.trim().parse::<f64>()? / 100.))
+        .collect()
+}
+
+impl Numbers {
+    fn layout(&self, table: &str) -> Result<(f64, f64, Vec<f64>, Vec<f64>)> {
+        let reply = edit("layout", &self.id, table, &[])?;
+        let Some(data) = reply.strip_prefix("layout:") else {
+            return Err(reply.trim_start_matches("error:").into());
+        };
+        let parts = data.split('\u{1f}').collect::<Vec<_>>();
+        let [x, y, widths, heights] = parts.as_slice() else {
+            return Err("Unexpected Numbers layout".into());
+        };
+        Ok((
+            x.parse::<f64>()? / 100.,
+            y.parse::<f64>()? / 100.,
+            sizes(widths)?,
+            sizes(heights)?,
+        ))
+    }
+
+    pub(super) fn cells_at(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
+        let Target::Cells { table, values, .. } = &change.target else {
+            return Ok(Vec::new());
+        };
+        let filter = WindowFilter {
+            app: Some(Self::APP.into()),
+            focused_only: true,
+        };
+        let windows = MacOSAdapter::new().list_windows(&filter, Deadline::standard()?)?;
+        let Some(window) = windows.first().and_then(|window| window.bounds) else {
+            return Ok(vec![None; values.len()]);
+        };
+        let grid = self.grid(table)?;
+        let Ok(places) = place::<()>(&grid, change) else {
+            return Ok(vec![None; values.len()]);
+        };
+        let (x, y, widths, heights) = self.layout(table)?;
+        Ok(places
+            .iter()
+            .map(|place| {
+                let left: f64 = widths.get(..place.column)?.iter().sum();
+                let top: f64 = heights.get(..place.row)?.iter().sum();
+                Some(Area {
+                    x: window.x + MARGIN + ZOOM * (x + left),
+                    y: window.y + CANVAS_TOP + MARGIN + ZOOM * (y + top),
+                    width: ZOOM * widths.get(place.column)?,
+                    height: ZOOM * heights.get(place.row)?,
+                })
+            })
+            .collect())
+    }
+}
+
 impl Numbers {
     pub(super) fn d6(&self) -> Result<Option<(Area, &'static str)>> {
         let filter = WindowFilter {
@@ -144,18 +277,6 @@ impl Numbers {
     }
 }
 
-fn queue(change: &Change) -> Result<&str> {
-    match &change.target {
-        Target::Cells { row, values, .. } if row == "P-104" => match values.as_slice() {
-            [Cell { column, value, .. }] if column == "Queue" && value == "Vendor review" => {
-                Ok(value)
-            }
-            _ => Err("Numbers can only fill P-104's Queue with Vendor review".into()),
-        },
-        _ => Err("Numbers can only fill P-104's Queue with Vendor review".into()),
-    }
-}
-
 impl Surface for Numbers {
     fn change(&self, request: &Request, destination: &str) -> Change {
         Change {
@@ -191,16 +312,20 @@ impl Adapter for Numbers {
     type Error = Box<dyn Error>;
 
     fn current(&mut self, change: &Change) -> Result<bool> {
-        queue(change)?;
-        Ok(self.observe()?.is_some())
+        Table::new(self)
+            .current(change)
+            .map_err(|e| e.to_string().into())
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool> {
-        queue(change)?;
-        Ok(script("fill", &self.id)? == "filled")
+        Table::new(self)
+            .apply(change)
+            .map_err(|e| e.to_string().into())
     }
 
     fn holds(&mut self, change: &Change) -> Result<bool> {
-        Ok(script("read", &self.id)? == queue(change)?)
+        Table::new(self)
+            .holds(change)
+            .map_err(|e| e.to_string().into())
     }
 }

@@ -6,8 +6,8 @@ mod text;
 
 pub(crate) use self::{
     draw::{linger, show},
-    ghost::{Area, ghost, note},
-    keys::{accept, frontmost, hold},
+    ghost::{Area, ghost, ghost_cells, note},
+    keys::{accept, frontmost, hold, hold_keys},
     preview::preview,
     text::ghost_text,
 };
@@ -33,6 +33,7 @@ pub(crate) struct Card {
 pub(crate) enum Pick {
     Primary,
     Alternative,
+    All,
 }
 
 const WIDTH: f64 = 420.;
