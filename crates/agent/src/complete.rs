@@ -112,26 +112,25 @@ pub fn sensitive(text: &str) -> bool {
     ];
     const WORDS: &[&str] = &[
         "pin", "otp", "totp", "ssn", "card", "bic", "cc", "pwd", "mfa", "usd", "eur", "gbp", "chf",
-        "jpy", "cny", "aud", "cad", "inr", "btc",
+        "jpy", "cny", "aud", "cad", "inr", "btc", "bearer",
+    ];
+    const PREFIXES: &[&str] = &[
+        "sk-",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+        "eyJ",
     ];
     PRIVATE.iter().any(|term| compact.contains(term))
         || lower
             .split(|c: char| !c.is_ascii_alphabetic())
             .any(|word| WORDS.contains(&word))
-        || text.split_whitespace().any(|word| {
-            [
-                "sk-",
-                "ghp_",
-                "gho_",
-                "github_pat_",
-                "xoxb-",
-                "xoxp-",
-                "AKIA",
-                "eyJ",
-            ]
-            .iter()
-            .any(|prefix| word.starts_with(prefix))
-                || word.eq_ignore_ascii_case("bearer")
+        || PREFIXES.iter().any(|prefix| {
+            text.match_indices(prefix)
+                .any(|(i, _)| !text[..i].ends_with(char::is_alphanumeric))
         })
         || text.contains('@')
         || text.contains("://")

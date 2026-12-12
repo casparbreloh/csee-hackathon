@@ -45,6 +45,22 @@ fn the_visible_grid_follows_zoom_and_sheet_origin_independently_of_the_window() 
 }
 
 #[test]
+fn a_tall_sidebar_does_not_hide_a_short_table() {
+    let pixels = picture(&[(39, 75, 0.4)]);
+    let rect = grid_frame(&pixels, W, H, &WIDTHS, &HEIGHTS).unwrap();
+    assert!((rect.x - 39.).abs() <= 1.);
+    assert!((rect.y - 75.).abs() <= 1.);
+    assert!((rect.width - 156.8).abs() <= 1.);
+    assert!((rect.height - 62.4).abs() <= 1.);
+}
+
+#[test]
+fn a_short_second_table_makes_an_otherwise_unique_match_ambiguous() {
+    let pixels = picture(&[(39, 75, 1.), (465, 298, 0.4)]);
+    assert_eq!(grid_frame(&pixels, W, H, &WIDTHS, &HEIGHTS), None);
+}
+
+#[test]
 fn ambiguous_missing_or_mismatched_table_measurements_never_guess_a_position() {
     let find = |image: &[u8]| -> Option<Rect> { grid_frame(image, W, H, &WIDTHS, &HEIGHTS) };
     assert_eq!(find(&picture(&[(39, 75, 1.), (39, 298, 1.)])), None);

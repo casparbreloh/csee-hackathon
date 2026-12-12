@@ -375,6 +375,8 @@ async fn activity_never_submits_a_code_secret_or_sensitive_field_on_first_use() 
         field("Destination", "243881"),
         field("Account number", "AB3120027654"),
         field("Email", "hello@example.org"),
+        field("Subject", "Use (gho_fictionalKey)"),
+        field("Subject", "My key=sk-abc"),
         field("Subject", ""),
     ] {
         assert_eq!(

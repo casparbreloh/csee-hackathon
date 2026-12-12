@@ -6,7 +6,7 @@ struct Edge {
 }
 
 fn edges(counts: &[usize]) -> Vec<Edge> {
-    let threshold = (counts.iter().copied().max().unwrap_or_default() / 7).max(16);
+    let threshold = (counts.iter().copied().max().unwrap_or_default() / 7).clamp(16, 32);
     let mut peaks = Vec::new();
     let mut i = 0;
     while i < counts.len() {
