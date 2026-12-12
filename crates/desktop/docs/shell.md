@@ -35,12 +35,14 @@ Everything that decides that an offer is due sits behind `shell::Watch` in [`src
 ```text
 due()   -> Option<Due>      polled about every 0.8 s while watching
 rearm()                     after Resume, so a still-due offer fires again
+pause()                     on Pause and Pause for 1 hour (default: nothing)
+note() -> Option<String>    progress for the state line (default: none)
 offer(Due) -> Option<Settled>   present it; Some(receipt) after Tab
 ```
 
 The current source, [`src/macos/shell/source.rs`](../src/macos/shell/source.rs), watches the scenarios given on the command line. A scenario is due when its app is frontmost, its first in-place change is still current (the adapter's `current` read matches the `before` values) and the change can be placed on screen. Each appearance fires once: `carry_desktop::shell::Trigger` waits for the scenario to stop being due before it fires again.
 
-To switch to observation's live trigger loop, replace `source.rs` with a type that implements `Watch` and keep its `open` function. The shell, menu and state don't change.
+`--shell --live <config.json>` uses the [live loop](live-loop.md) source in [`src/macos/shell/live.rs`](../src/macos/shell/live.rs) instead: observation's `LiveSource` plus Agent's coordinator. Pause stops capture there, and the state line shows workflow progress. The shell, menu and state are the same for both sources.
 
 ## State
 

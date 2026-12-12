@@ -1,3 +1,4 @@
+use carry_observation::live_source::{ProgressState, WorkflowProgress};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -35,6 +36,7 @@ pub struct Shell {
     offering: bool,
     pause: Option<Pause>,
     failure: Option<String>,
+    note: Option<String>,
     recent: VecDeque<Recent>,
 }
 
@@ -45,6 +47,7 @@ impl Shell {
             offering: false,
             pause: None,
             failure: None,
+            note: None,
             recent: VecDeque::with_capacity(RECENT),
         }
     }
@@ -73,7 +76,10 @@ impl Shell {
 
     pub fn headline(&self, now: Instant) -> String {
         match self.status(now) {
-            Status::Watching => "Watching for an offer".into(),
+            Status::Watching => match &self.note {
+                Some(note) => format!("Watching · {note}"),
+                None => "Watching for an offer".into(),
+            },
             Status::Offering => "Offer showing".into(),
             Status::Paused => match self.pause {
                 Some(Pause::Until(until)) => {
@@ -126,6 +132,10 @@ impl Shell {
         self.failure = None;
     }
 
+    pub fn note(&mut self, note: Option<String>) {
+        self.note = note;
+    }
+
     pub fn record(&mut self, entry: Recent) {
         self.recent.push_front(entry);
         self.recent.truncate(RECENT);
@@ -138,6 +148,18 @@ impl Shell {
     pub fn recent_at(&self, index: usize) -> Option<&Recent> {
         self.recent.get(index)
     }
+}
+
+pub fn progress(workflows: &[WorkflowProgress], waiting: Option<&str>) -> Option<String> {
+    if let Some(app) = waiting {
+        return Some(format!("Offer waits for {app}"));
+    }
+    let moving = workflows
+        .iter()
+        .filter(|workflow| workflow.state != ProgressState::Watching)
+        .max_by_key(|workflow| workflow.sequence)?;
+    let step = moving.steps.last()?;
+    Some(format!("{}: {}", moving.title, step.label))
 }
 
 pub fn ago(then: Instant, now: Instant) -> String {

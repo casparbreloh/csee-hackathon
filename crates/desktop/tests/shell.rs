@@ -1,4 +1,5 @@
-use carry_desktop::shell::{Recent, Shell, Status, Trigger, ago};
+use carry_desktop::shell::{Recent, Shell, Status, Trigger, ago, progress};
+use carry_observation::live_source::{ProgressState, ProgressStep, WorkflowProgress};
 use std::time::{Duration, Instant};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -155,4 +156,64 @@ fn rearming_fires_again_for_the_same_context() {
     assert_eq!(trigger.due(Some("orders")), Some("orders"));
     trigger.rearm();
     assert_eq!(trigger.due(Some("orders")), Some("orders"));
+}
+
+fn workflow(title: &str, state: ProgressState, label: &str, sequence: u64) -> WorkflowProgress {
+    WorkflowProgress {
+        title: title.into(),
+        rule: title.to_lowercase(),
+        workflow_version: 1,
+        state,
+        steps: vec![ProgressStep {
+            key: "step".into(),
+            label: label.into(),
+            diagnostic: "wait".into(),
+            branch: None,
+            note: None,
+            evidence: vec!["pick-numbers-1".into()],
+        }],
+        sequence,
+    }
+}
+
+#[test]
+fn the_state_line_names_the_workflow_that_moved_last() {
+    let quiet = workflow("Mail → Numbers", ProgressState::Watching, "", 0);
+    assert_eq!(progress(std::slice::from_ref(&quiet), None), None);
+    let older = workflow(
+        "Finder → Numbers",
+        ProgressState::Pending,
+        "Waiting for Numbers",
+        2,
+    );
+    let newer = workflow(
+        "Numbers → Finder",
+        ProgressState::Pending,
+        "Waiting for Finder",
+        5,
+    );
+    assert_eq!(
+        progress(&[quiet.clone(), older.clone(), newer.clone()], None).as_deref(),
+        Some("Numbers → Finder: Waiting for Finder")
+    );
+    assert_eq!(
+        progress(&[quiet, older, newer], Some("Numbers")).as_deref(),
+        Some("Offer waits for Numbers")
+    );
+}
+
+#[test]
+fn watching_shows_the_progress_note_and_other_states_hide_it() {
+    let now = Instant::now();
+    let mut shell = Shell::new(true);
+    shell.note(Some("Numbers → Finder: Waiting for Finder".into()));
+    assert_eq!(
+        shell.headline(now),
+        "Watching · Numbers → Finder: Waiting for Finder"
+    );
+    shell.pause();
+    assert_eq!(shell.headline(now), "Paused");
+    shell.resume();
+    shell.note(None);
+    assert_eq!(shell.headline(now), "Watching for an offer");
 }

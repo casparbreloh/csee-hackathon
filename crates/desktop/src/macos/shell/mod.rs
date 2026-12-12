@@ -1,3 +1,4 @@
+mod live;
 mod permissions;
 mod source;
 mod status;
@@ -20,6 +21,12 @@ pub(super) trait Watch {
     fn due(&mut self) -> Result<Option<Self::Due>>;
 
     fn rearm(&mut self);
+
+    fn pause(&mut self) {}
+
+    fn note(&self) -> Option<String> {
+        None
+    }
 
     async fn offer(&mut self, due: Self::Due, mtm: MainThreadMarker) -> Result<Option<Settled>>;
 }
@@ -54,8 +61,15 @@ fn card(entry: &Recent, now: Instant) -> ui::Card {
     card
 }
 
-pub(super) async fn run(paths: &[String], mtm: MainThreadMarker) -> Result<()> {
-    let mut source = source::open(paths)?;
+pub(super) async fn scenarios(paths: &[String], mtm: MainThreadMarker) -> Result<()> {
+    run(source::open(paths)?, mtm).await
+}
+
+pub(super) async fn live(config: &str, mtm: MainThreadMarker) -> Result<()> {
+    run(live::open(config)?, mtm).await
+}
+
+async fn run(mut source: impl Watch, mtm: MainThreadMarker) -> Result<()> {
     let target = target::Target::new(mtm);
     let mut bar = status::Bar::new(target.clone(), mtm);
     let mut window = permissions::Window::new(target.clone(), mtm);
@@ -63,6 +77,7 @@ pub(super) async fn run(paths: &[String], mtm: MainThreadMarker) -> Result<()> {
     let mut polled: Option<Instant> = None;
     let mut checked = Instant::now();
     let mut placed = false;
+    let mut noted = None;
     loop {
         let now = Instant::now();
         if let Some(status) = bar.render(&shell, now, mtm) {
@@ -83,8 +98,14 @@ pub(super) async fn run(paths: &[String], mtm: MainThreadMarker) -> Result<()> {
         let now = Instant::now();
         for action in target.drain() {
             match action {
-                target::Action::Pause => shell.pause(),
-                target::Action::PauseHour => shell.pause_for(now, HOUR),
+                target::Action::Pause => {
+                    shell.pause();
+                    source.pause();
+                }
+                target::Action::PauseHour => {
+                    shell.pause_for(now, HOUR);
+                    source.pause();
+                }
                 target::Action::Resume => {
                     if shell.resume() {
                         source.rearm();
@@ -117,6 +138,14 @@ pub(super) async fn run(paths: &[String], mtm: MainThreadMarker) -> Result<()> {
         if shell.tick(now) {
             source.rearm();
         }
+        let note = source.note();
+        if note != noted {
+            if let Some(line) = &note {
+                println!("Progress: {line}");
+            }
+            noted.clone_from(&note);
+        }
+        shell.note(note);
         if now.duration_since(checked) >= RECHECK {
             checked = now;
             shell.permit(permissions::trusted());

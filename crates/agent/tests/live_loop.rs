@@ -1,0 +1,968 @@
+use axum::{Json, Router, http::StatusCode, routing::post};
+use carry_agent::{
+    Adapter, Applied, Change, Executed, Langfuse, Matcher, OfferExit, Outcome, Target, Trace,
+    live::{Coordinator, Declined, Desk, LiveConfig, Offered, RoutineTemplate},
+    table::{Edit, Sheet, Table},
+    text::{Form, Slot, Text},
+};
+use carry_observation::{
+    event_workflow::{NamedSignal, SignalValue, Workflow},
+    live_source::{LiveSource, Trigger, WatchConfig},
+    request_profiles::RequestProfiles,
+};
+use rig_core::providers::openai::OpenAIConfig;
+use rig_http::test_utils::RecordingHttpClient;
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    io::Cursor,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::net::TcpListener;
+
+const MAIL_NUMBERS: &str = include_str!("../../observation/workflows/mail-numbers.json");
+const NUMBERS_FINDER: &str = include_str!("../../observation/workflows/numbers-finder.json");
+const FINDER_NUMBERS: &str = include_str!("../../observation/workflows/finder-numbers.json");
+const MAIL_NUMBERS_ROUTINE: &str =
+    include_str!("../../observation/workflows/mail-numbers.routine.json");
+const NUMBERS_FINDER_ROUTINE: &str =
+    include_str!("../../observation/workflows/numbers-finder.routine.json");
+const FINDER_NUMBERS_ROUTINE: &str =
+    include_str!("../../observation/workflows/finder-numbers.routine.json");
+const INTAKE: &str = "Carry Observation Intake";
+const TABLE: &str = "Purchase requests";
+const SESSION: &str = "desk-session-7";
+
+#[derive(Default)]
+struct Office {
+    front: String,
+    tables: BTreeMap<String, Vec<Vec<String>>>,
+    fields: Vec<(String, String)>,
+    folders: BTreeMap<String, Vec<String>>,
+    log: Vec<String>,
+    reads: usize,
+    unreadable: bool,
+}
+
+#[derive(Clone)]
+struct Shared(Rc<RefCell<Office>>);
+
+impl Shared {
+    fn front(&self, app: &str) {
+        self.0.borrow_mut().front = app.into();
+    }
+
+    fn cell(&self, row: &str, column: &str) -> String {
+        let office = self.0.borrow();
+        let grid = &office.tables[TABLE];
+        let at = grid[0].iter().position(|name| name == column).unwrap();
+        grid.iter().find(|cells| cells[0] == row).unwrap()[at].clone()
+    }
+
+    fn set(&self, row: &str, column: &str, value: &str) {
+        let mut office = self.0.borrow_mut();
+        let grid = office.tables.get_mut(TABLE).unwrap();
+        let at = grid[0].iter().position(|name| name == column).unwrap();
+        grid.iter_mut().find(|cells| cells[0] == row).unwrap()[at] = value.into();
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.0.borrow().log.clone()
+    }
+
+    fn files(&self, folder: &str) -> Vec<String> {
+        self.0.borrow().folders[folder].clone()
+    }
+}
+
+fn office() -> Shared {
+    let rows = [
+        ["Request", "Supplier", "Category", "Queue"],
+        ["P-100", "Atlas Paper", "New vendor", "Vendor review"],
+        ["P-101", "Studio West", "Renewal", "Purchasing"],
+        ["P-103", "Beacon Labs", "New vendor", "Vendor review"],
+        ["P-301", "Harbor Ink", "New vendor", ""],
+        ["P-302", "Juniper Desks", "Renewal", ""],
+        ["P-303", "Kestrel Lamps", "New vendor", ""],
+    ];
+    let grid = rows
+        .iter()
+        .map(|row| row.iter().map(|cell| (*cell).to_owned()).collect())
+        .collect();
+    let mut office = Office::default();
+    office.tables.insert(TABLE.into(), grid);
+    office.folders.insert(
+        INTAKE.into(),
+        vec!["P-301.txt".into(), "P-302.txt".into(), "P-303.txt".into()],
+    );
+    office.folders.insert("Vendor review".into(), Vec::new());
+    office.folders.insert("Purchasing".into(), Vec::new());
+    Shared(Rc::new(RefCell::new(office)))
+}
+
+impl Desk for Shared {
+    type Error = String;
+
+    fn frontmost(&mut self, app: &str) -> bool {
+        self.0.borrow().front == app
+    }
+
+    fn table(&mut self, _app: &str, table: &str) -> Result<Vec<Vec<String>>, String> {
+        let mut office = self.0.borrow_mut();
+        office.reads += 1;
+        if office.unreadable {
+            return Err("unreadable".into());
+        }
+        office
+            .tables
+            .get(table)
+            .cloned()
+            .ok_or_else(|| format!("no table {table}"))
+    }
+
+    fn fields(&mut self, _app: &str) -> Result<Vec<Slot>, String> {
+        Ok(self
+            .0
+            .borrow()
+            .fields
+            .iter()
+            .map(|(label, value)| Slot {
+                label: label.clone(),
+                value: value.clone(),
+                secure: false,
+            })
+            .collect())
+    }
+
+    fn folder(&mut self, _app: &str, folder: &str) -> Result<Vec<String>, String> {
+        self.0
+            .borrow()
+            .folders
+            .get(folder)
+            .cloned()
+            .ok_or_else(|| format!("no folder {folder}"))
+    }
+}
+
+struct Grid(Shared);
+
+impl Sheet for Grid {
+    type Error = String;
+
+    fn grid(&mut self, table: &str) -> Result<Vec<Vec<String>>, String> {
+        Desk::table(&mut self.0, "Numbers", table)
+    }
+
+    fn write(&mut self, table: &str, edits: &[Edit]) -> Result<bool, String> {
+        let mut office = self.0.0.borrow_mut();
+        let rows = office.tables.get_mut(table).ok_or("no table")?;
+        if edits
+            .iter()
+            .any(|edit| rows[edit.row][edit.column] != edit.before)
+        {
+            return Ok(false);
+        }
+        for edit in edits {
+            rows[edit.row][edit.column] = edit.value.clone();
+        }
+        office.log.push(format!("write {table}"));
+        Ok(true)
+    }
+}
+
+struct Fields(Shared);
+
+impl Form for Fields {
+    type Error = String;
+
+    fn slots(&mut self) -> Result<Vec<Slot>, String> {
+        Desk::fields(&mut self.0, "Forms")
+    }
+
+    fn write(&mut self, label: &str, value: &str) -> Result<(), String> {
+        let mut office = self.0.0.borrow_mut();
+        let field = office
+            .fields
+            .iter_mut()
+            .find(|(name, _)| name == label)
+            .ok_or("no field")?;
+        field.1 = value.into();
+        office.log.push(format!("fill {label}"));
+        Ok(())
+    }
+}
+
+struct Folders(Shared);
+
+impl Folders {
+    fn has(&self, folder: &str, name: &str) -> bool {
+        self.0
+            .0
+            .borrow()
+            .folders
+            .get(folder)
+            .is_some_and(|files| files.iter().any(|file| file == name))
+    }
+}
+
+impl Adapter for Folders {
+    type Error = String;
+
+    fn current(&mut self, change: &Change) -> Result<bool, String> {
+        let Target::File { name, from, to } = &change.target else {
+            return Err("not a file".into());
+        };
+        Ok(self.has(from, name) && !self.has(to, name))
+    }
+
+    fn apply(&mut self, change: &Change) -> Result<bool, String> {
+        if !self.current(change)? {
+            return Ok(false);
+        }
+        let Target::File { name, from, to } = &change.target else {
+            return Err("not a file".into());
+        };
+        let mut office = self.0.0.borrow_mut();
+        office
+            .folders
+            .get_mut(from)
+            .unwrap()
+            .retain(|file| file != name);
+        office
+            .folders
+            .get_mut(to)
+            .ok_or("no folder")?
+            .push(name.clone());
+        office.log.push(format!("move {name}"));
+        Ok(true)
+    }
+
+    fn holds(&mut self, change: &Change) -> Result<bool, String> {
+        let Target::File { name, from, to } = &change.target else {
+            return Err("not a file".into());
+        };
+        Ok(self.has(to, name) && !self.has(from, name))
+    }
+}
+
+struct Erased<A>(A);
+
+impl<A: Adapter<Error = String>> Adapter for Erased<A> {
+    type Error = String;
+
+    fn current(&mut self, change: &Change) -> Result<bool, String> {
+        self.0.current(change)
+    }
+
+    fn apply(&mut self, change: &Change) -> Result<bool, String> {
+        self.0.apply(change)
+    }
+
+    fn holds(&mut self, change: &Change) -> Result<bool, String> {
+        self.0.holds(change)
+    }
+}
+
+struct Spoken<A>(A);
+
+impl<A: Adapter> Adapter for Spoken<A>
+where
+    A::Error: ToString,
+{
+    type Error = String;
+
+    fn current(&mut self, change: &Change) -> Result<bool, String> {
+        self.0.current(change).map_err(|e| e.to_string())
+    }
+
+    fn apply(&mut self, change: &Change) -> Result<bool, String> {
+        self.0.apply(change).map_err(|e| e.to_string())
+    }
+
+    fn holds(&mut self, change: &Change) -> Result<bool, String> {
+        self.0.holds(change).map_err(|e| e.to_string())
+    }
+}
+
+type Made = Result<Box<dyn Adapter<Error = String>>, String>;
+
+fn adapters(office: &Shared) -> impl FnMut(&Change) -> Made + use<> {
+    let office = office.clone();
+    move |change| {
+        office
+            .0
+            .borrow_mut()
+            .log
+            .push(format!("adapter {}", change.target.kind()));
+        Ok(match change.target {
+            Target::Cells { .. } => Box::new(Spoken(Table::new(Grid(office.clone())))),
+            Target::Text { .. } => Box::new(Spoken(Text::new(Fields(office.clone())))),
+            Target::File { .. } => Box::new(Erased(Folders(office.clone()))),
+        })
+    }
+}
+
+fn signal(name: &str, value: &str, app: &str, observation: &str, ms: u64) -> Value {
+    json!({
+        "name": name,
+        "value": value,
+        "source_app": {"pid": 40, "bundle_id": format!("com.example.{}", app.to_lowercase()), "name": app},
+        "observation_id": observation,
+        "observed_at_ms": ms,
+    })
+}
+
+struct Stream {
+    session: String,
+    lines: String,
+    sequence: u64,
+}
+
+impl Stream {
+    fn new() -> Self {
+        Self::in_session(SESSION)
+    }
+
+    fn in_session(session: &str) -> Self {
+        Self {
+            session: session.into(),
+            lines: String::new(),
+            sequence: 0,
+        }
+    }
+
+    fn select(mut self, at_ms: u64, app: &str, value: &str) -> Self {
+        self.sequence += 1;
+        let event = format!("pick-{}-{}", app.to_lowercase(), self.sequence);
+        let name = format!("{}.request_id", app.to_lowercase());
+        let value = value.trim_end_matches(".txt");
+        let frame = json!({
+            "event": {"schema_version": 1, "session_id": self.session, "sequence": self.sequence,
+                "event_id": event, "observed_at_ms": at_ms},
+            "signals": [signal(&name, value, app, &event, at_ms)],
+        });
+        self.lines.push_str(&frame.to_string());
+        self.lines.push('\n');
+        self
+    }
+
+    fn triggers(self, workflows: &[&str]) -> Vec<Trigger> {
+        let config = workflows.iter().fold(
+            WatchConfig::new(RequestProfiles::default()),
+            |config, json| config.with_workflow(Workflow::from_json(json).unwrap()),
+        );
+        let source = LiveSource::replay_signals(
+            config,
+            Cursor::new(self.lines.into_bytes()),
+            Duration::ZERO,
+        );
+        source.wait(Duration::from_secs(5));
+        std::iter::from_fn(|| source.try_recv()).collect()
+    }
+}
+
+fn templates() -> Vec<RoutineTemplate> {
+    [
+        MAIL_NUMBERS_ROUTINE,
+        NUMBERS_FINDER_ROUTINE,
+        FINDER_NUMBERS_ROUTINE,
+    ]
+    .map(|json| RoutineTemplate::from_json(json.as_bytes()).unwrap())
+    .into()
+}
+
+const ALL: [&str; 3] = [MAIL_NUMBERS, NUMBERS_FINDER, FINDER_NUMBERS];
+
+async fn offered(
+    coordinator: &mut Coordinator,
+    office: &mut Shared,
+    now_ms: u64,
+) -> Option<Offered> {
+    let ready = coordinator.due(office, now_ms)?;
+    let decided = Coordinator::decide(ready, office, None).await;
+    coordinator.settle(decided, office, now_ms)
+}
+
+fn tab(
+    coordinator: &mut Coordinator,
+    offer: Offered,
+    office: &mut Shared,
+) -> (Result<Executed<String>, Declined>, Trace) {
+    let made = adapters(office);
+    coordinator.accept(offer, office, made)
+}
+
+fn completion(answer: Value) -> Value {
+    json!({
+        "id": "resp_test", "model": "test-model", "status": "completed",
+        "output": [{"type": "message", "id": "msg_test", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": answer.to_string(), "annotations": []}]}]
+    })
+}
+
+fn verified(applied: &[Applied<String>]) -> bool {
+    !applied.is_empty()
+        && applied
+            .iter()
+            .all(|step| matches!(step, Applied::Outcome(Outcome::Verified)))
+}
+
+fn mail_then_numbers(item: &str) -> Stream {
+    Stream::new()
+        .select(1_000, "Mail", item)
+        .select(1_400, "Numbers", item)
+}
+
+fn numbers_then_finder(item: &str) -> Stream {
+    Stream::new()
+        .select(1_000, "Numbers", item)
+        .select(1_300, "Finder", "P-399.txt")
+        .select(1_600, "Finder", &format!("{item}.txt"))
+}
+
+#[tokio::test]
+async fn two_workflows_each_offer_once_and_tab_applies_and_verifies() {
+    let mut office = office();
+    let mut coordinator = Coordinator::new(templates());
+
+    let triggers = mail_then_numbers("P-301").triggers(&ALL);
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(triggers[0].candidate.workflow_id, "mail-to-numbers");
+    assert!(coordinator.observe(triggers[0].clone()));
+    office.front("Numbers");
+    let offer = offered(&mut coordinator, &mut office, 1_500).await.unwrap();
+    assert_eq!(offer.app(), "Numbers");
+    assert_eq!(offer.changes().len(), 1);
+    let Target::Cells { row, values, .. } = &offer.changes()[0].target else {
+        panic!("a cells change");
+    };
+    assert_eq!(
+        (row.as_str(), values[0].value.as_str()),
+        ("P-301", "Vendor review")
+    );
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    assert!(verified(&done.unwrap().applied));
+    assert_eq!(office.cell("P-301", "Queue"), "Vendor review");
+    assert!(
+        offered(&mut coordinator, &mut office, 1_600)
+            .await
+            .is_none()
+    );
+
+    let triggers = numbers_then_finder("P-302").triggers(&ALL);
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(triggers[0].candidate.workflow_id, "numbers-to-finder");
+    coordinator.observe(triggers[0].clone());
+    office.front("Finder");
+    assert!(
+        offered(&mut coordinator, &mut office, 1_700)
+            .await
+            .is_none()
+    );
+    assert_eq!(coordinator.waiting(), Some("Numbers"));
+    office.front("Numbers");
+    let offer = offered(&mut coordinator, &mut office, 2_000).await.unwrap();
+    let kinds = offer
+        .changes()
+        .iter()
+        .map(|change| change.target.kind())
+        .collect::<Vec<_>>();
+    assert_eq!(kinds, ["cells", "file"]);
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    let done = done.unwrap();
+    assert!(verified(&done.applied));
+    assert_eq!(done.receipt().title, "Both changes verified");
+    assert_eq!(office.cell("P-302", "Queue"), "Purchasing");
+    assert_eq!(office.files("Purchasing"), ["P-302.txt"]);
+    assert!(!office.files(INTAKE).contains(&"P-302.txt".to_owned()));
+    assert!(
+        offered(&mut coordinator, &mut office, 2_100)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn escape_writes_nothing_and_the_same_evidence_is_not_offered_again() {
+    let mut office = office();
+    let mut coordinator = Coordinator::new(templates());
+    let trigger = mail_then_numbers("P-303").triggers(&ALL).remove(0);
+    coordinator.observe(trigger.clone());
+    office.front("Numbers");
+    let offer = offered(&mut coordinator, &mut office, 1_500).await.unwrap();
+    offer.end(OfferExit::Dismissed);
+    assert!(office.log().is_empty());
+    assert_eq!(office.cell("P-303", "Queue"), "");
+
+    coordinator.observe(trigger);
+    assert!(
+        offered(&mut coordinator, &mut office, 1_600)
+            .await
+            .is_none()
+    );
+    let again = Stream::new()
+        .select(5_000, "Mail", "P-303")
+        .select(5_200, "Numbers", "P-303")
+        .triggers(&ALL)
+        .remove(0);
+    coordinator.observe(again);
+    assert!(
+        offered(&mut coordinator, &mut office, 5_300)
+            .await
+            .is_none()
+    );
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn the_prefix_an_expired_pair_and_a_duplicate_pair_offer_nothing() {
+    let prefix =
+        Stream::new()
+            .select(1_000, "Numbers", "P-302")
+            .select(1_300, "Finder", "P-399.txt");
+    assert!(prefix.triggers(&ALL).is_empty());
+
+    let expired =
+        Stream::new()
+            .select(1_000, "Numbers", "P-302")
+            .select(40_000, "Finder", "P-302.txt");
+    assert!(expired.triggers(&ALL).is_empty());
+
+    let twice = Stream::new()
+        .select(1_000, "Numbers", "P-302")
+        .select(1_300, "Finder", "P-302.txt")
+        .select(1_400, "Finder", "P-302.txt");
+    let triggers = twice.triggers(&ALL);
+    assert_eq!(triggers.len(), 1);
+
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    for trigger in [triggers[0].clone(), triggers[0].clone()] {
+        coordinator.observe(trigger);
+    }
+    let offer = offered(&mut coordinator, &mut office, 1_500).await;
+    assert!(offer.is_some());
+    offer.unwrap().end(OfferExit::Dismissed);
+    coordinator.observe(triggers[0].clone());
+    assert!(
+        offered(&mut coordinator, &mut office, 1_600)
+            .await
+            .is_none()
+    );
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_second_workflow_for_the_same_item_keeps_the_first_candidate() {
+    let triggers = numbers_then_finder("P-302")
+        .select(1_900, "Numbers", "P-302")
+        .triggers(&ALL);
+    let workflows = triggers
+        .iter()
+        .map(|trigger| trigger.candidate.workflow_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(workflows, ["numbers-to-finder", "finder-to-numbers"]);
+
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    for trigger in &triggers {
+        assert!(coordinator.observe(trigger.clone()));
+    }
+    let offer = offered(&mut coordinator, &mut office, 2_000).await.unwrap();
+    assert_eq!(offer.changes().len(), 2);
+    let ready = coordinator.due(&mut office, 2_000);
+    assert!(ready.is_none());
+    offer.end(OfferExit::Dismissed);
+    coordinator.observe(triggers[1].clone());
+    assert!(
+        offered(&mut coordinator, &mut office, 2_100)
+            .await
+            .is_none()
+    );
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn switching_items_during_a_delayed_decision_offers_nothing_stale() {
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    let first = mail_then_numbers("P-301").triggers(&ALL).remove(0);
+    let second = Stream::new()
+        .select(2_000, "Mail", "P-302")
+        .select(2_300, "Numbers", "P-302")
+        .triggers(&ALL)
+        .remove(0);
+
+    coordinator.observe(first);
+    let ready = coordinator.due(&mut office, 1_500).unwrap();
+    let late = Coordinator::decide(ready, &mut office, None);
+    coordinator.observe(second);
+    let decided = late.await;
+    assert!(coordinator.settle(decided, &mut office, 2_400).is_none());
+    assert!(office.log().is_empty());
+    assert_eq!(office.cell("P-301", "Queue"), "");
+
+    let offer = offered(&mut coordinator, &mut office, 2_400).await.unwrap();
+    let shown = serde_json::to_string(offer.changes()).unwrap();
+    assert!(shown.contains("P-302"));
+    assert!(!shown.contains("P-301"), "{shown}");
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    assert!(verified(&done.unwrap().applied));
+    assert_eq!(office.cell("P-302", "Queue"), "Purchasing");
+    assert_eq!(office.cell("P-301", "Queue"), "");
+}
+
+#[tokio::test]
+async fn a_switch_while_an_offer_shows_stops_tab_from_writing() {
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(mail_then_numbers("P-301").triggers(&ALL).remove(0));
+    let offer = offered(&mut coordinator, &mut office, 1_500).await.unwrap();
+    coordinator.observe(
+        Stream::new()
+            .select(2_000, "Mail", "P-302")
+            .select(2_300, "Numbers", "P-302")
+            .triggers(&ALL)
+            .remove(0),
+    );
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(done.err(), Some(Declined::Changed));
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_cross_app_match_waits_for_the_same_target_until_its_deadline() {
+    let trigger = numbers_then_finder("P-302").triggers(&ALL).remove(0);
+    let deadline = trigger.candidate.expires_at_ms;
+
+    let mut office = office();
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(trigger.clone());
+    office.front("Finder");
+    for now in [1_700, 5_000, deadline] {
+        assert!(offered(&mut coordinator, &mut office, now).await.is_none());
+    }
+    office.front("Numbers");
+    assert!(
+        offered(&mut coordinator, &mut office, deadline)
+            .await
+            .is_some()
+    );
+
+    let mut office = self::office();
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(trigger.clone());
+    office.front("Finder");
+    assert!(
+        offered(&mut coordinator, &mut office, 1_700)
+            .await
+            .is_none()
+    );
+    office.front("Numbers");
+    assert!(
+        offered(&mut coordinator, &mut office, deadline + 1)
+            .await
+            .is_none()
+    );
+    assert!(
+        offered(&mut coordinator, &mut office, deadline)
+            .await
+            .is_none()
+    );
+    assert_eq!(coordinator.waiting(), None);
+
+    let mut office = self::office();
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(trigger);
+    office.front("Numbers");
+    let elsewhere = office.0.borrow_mut().tables.remove(TABLE).unwrap();
+    assert!(
+        offered(&mut coordinator, &mut office, 1_700)
+            .await
+            .is_none()
+    );
+    office.0.borrow_mut().tables.insert(TABLE.into(), elsewhere);
+    assert!(
+        offered(&mut coordinator, &mut office, 1_800)
+            .await
+            .is_some()
+    );
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_stale_reread_on_tab_writes_nothing() {
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(numbers_then_finder("P-301").triggers(&ALL).remove(0));
+    let offer = offered(&mut coordinator, &mut office, 1_700).await.unwrap();
+    office.set("P-301", "Category", "Renewal");
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(done.err(), Some(Declined::Changed));
+    assert!(office.log().is_empty());
+    assert_eq!(office.files(INTAKE).len(), 3);
+
+    let mut office = self::office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(numbers_then_finder("P-303").triggers(&ALL).remove(0));
+    let offer = offered(&mut coordinator, &mut office, 1_700).await.unwrap();
+    office.0.borrow_mut().unreadable = true;
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    assert_eq!(done.err(), Some(Declined::Unread));
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn work_already_done_and_unknown_items_stay_quiet() {
+    let mut office = office();
+    office.front("Numbers");
+    office.set("P-301", "Queue", "Vendor review");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(mail_then_numbers("P-301").triggers(&ALL).remove(0));
+    assert!(
+        offered(&mut coordinator, &mut office, 1_500)
+            .await
+            .is_none()
+    );
+    coordinator.observe(mail_then_numbers("P-777").triggers(&ALL).remove(0));
+    assert!(
+        offered(&mut coordinator, &mut office, 1_500)
+            .await
+            .is_none()
+    );
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn triggers_whose_facts_name_another_item_or_workflow_are_ignored() {
+    let trigger = mail_then_numbers("P-301").triggers(&ALL).remove(0);
+    let mut forged = trigger.clone();
+    forged.facts.push(NamedSignal {
+        value: Some(SignalValue::Text("P-302".into())),
+        ..trigger.facts[0].clone()
+    });
+    let mut unknown = trigger;
+    unknown.candidate.workflow_id = "unknown-workflow".into();
+    let mut coordinator = Coordinator::new(templates());
+    assert!(!coordinator.observe(forged));
+    assert!(!coordinator.observe(unknown));
+    let mut office = office();
+    office.front("Numbers");
+    assert!(
+        offered(&mut coordinator, &mut office, 1_500)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn pausing_drops_the_pending_candidate() {
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(mail_then_numbers("P-301").triggers(&ALL).remove(0));
+    coordinator.interrupt();
+    assert!(
+        offered(&mut coordinator, &mut office, 1_500)
+            .await
+            .is_none()
+    );
+    assert_eq!(coordinator.waiting(), None);
+    assert_eq!(office.0.borrow().reads, 0);
+}
+
+#[tokio::test]
+async fn a_text_routine_fills_the_focused_form_from_history() {
+    let template = RoutineTemplate::from_json(
+        json!({
+            "schema_version": 1,
+            "workflow_id": "finder-to-numbers",
+            "history": {"app": "Numbers", "table": TABLE, "facts": ["Category"], "values": ["Supplier"]},
+            "slots": [{"kind": "text", "app": "Forms", "fields": [
+                {"label": "Vendor", "column": "Supplier", "rule": {"current": "Supplier"}}
+            ]}]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut office = office();
+    office
+        .0
+        .borrow_mut()
+        .fields
+        .push(("Vendor".into(), String::new()));
+    office.front("Forms");
+    let mut coordinator = Coordinator::new(vec![template]);
+    let trigger = Stream::new()
+        .select(1_000, "Finder", "P-303.txt")
+        .select(1_200, "Numbers", "P-303")
+        .triggers(&[FINDER_NUMBERS])
+        .remove(0);
+    coordinator.observe(trigger);
+    let offer = offered(&mut coordinator, &mut office, 1_300).await.unwrap();
+    assert_eq!(offer.changes()[0].target.kind(), "text");
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    assert!(verified(&done.unwrap().applied));
+    assert_eq!(office.0.borrow().fields[0].1, "Kestrel Lamps");
+}
+
+#[tokio::test]
+async fn each_trace_links_locally_to_its_evidence() {
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    let trigger = mail_then_numbers("P-301").triggers(&ALL).remove(0);
+    coordinator.observe(trigger.clone());
+    let offer = offered(&mut coordinator, &mut office, 1_500).await.unwrap();
+    let id = offer.trace_id().to_owned();
+    let trace = offer.end(OfferExit::Dismissed);
+    assert_eq!(trace.id(), id);
+    let evidence = coordinator.evidence(&id).unwrap();
+    assert_eq!(evidence.workflow_id, "mail-to-numbers");
+    assert_eq!(evidence.session_id, SESSION);
+    assert_eq!(
+        evidence.evidence_event_ids,
+        trigger.candidate.evidence_event_ids
+    );
+    assert!(coordinator.evidence("another-trace").is_none());
+}
+
+fn private(trigger: &Trigger) -> Vec<String> {
+    let mut private = vec![
+        trigger.session_id.clone(),
+        trigger.candidate.request_id.clone(),
+        "Kestrel Lamps".into(),
+        "Juniper Desks".into(),
+    ];
+    private.extend(trigger.candidate.evidence_event_ids.iter().cloned());
+    private.extend(trigger.facts.iter().map(|fact| fact.observation_id.clone()));
+    private
+}
+
+async fn langfuse_body(trace: &Trace) -> String {
+    let bodies = Arc::new(Mutex::new(String::new()));
+    let spans = Arc::clone(&bodies);
+    let router = Router::new()
+        .route(
+            "/api/public/otel/v1/traces",
+            post(move |Json(body): Json<Value>| async move {
+                spans.lock().unwrap().push_str(&body.to_string());
+                Json(json!({}))
+            }),
+        )
+        .route(
+            "/api/public/scores",
+            post(|Json(_): Json<Value>| async { StatusCode::ACCEPTED }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Langfuse::new(&url, "pk".into(), "sk".into())
+        .unwrap()
+        .export(trace, None, &[])
+        .await
+        .unwrap();
+    bodies.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn trigger_facts_never_reach_the_model_or_langfuse() {
+    let template = NUMBERS_FINDER_ROUTINE.replacen("\"slots\"", "\"model\": true, \"slots\"", 1);
+    let templates = vec![RoutineTemplate::from_json(template.as_bytes()).unwrap()];
+    let http = RecordingHttpClient::new(completion(json!({"selection": 1})).to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    let model = Matcher::Description {
+        client: &client,
+        model: "test-model",
+        identity: &[],
+    };
+
+    let mut office = office();
+    office.front("Numbers");
+    office.set("P-303", "Category", "Brand-new supplier");
+    let trigger = numbers_then_finder("P-303").triggers(&ALL).remove(0);
+    let mut local = Coordinator::new(self::templates());
+    local.observe(trigger.clone());
+    let ready = local.due(&mut office, 1_700).unwrap();
+    let decided = Coordinator::decide(ready, &mut office, Some(model)).await;
+    assert!(local.settle(decided, &mut office, 1_700).is_none());
+    assert!(
+        http.requests().is_empty(),
+        "the model is opt-in per routine"
+    );
+
+    let mut coordinator = Coordinator::new(templates.clone());
+    coordinator.observe(trigger.clone());
+    let ready = coordinator.due(&mut office, 1_700).unwrap();
+    let decided = Coordinator::decide(ready, &mut office, Some(model)).await;
+    let offer = coordinator.settle(decided, &mut office, 1_700).unwrap();
+    let requests = http.requests();
+    assert_eq!(requests.len(), 1);
+    let prompt = String::from_utf8(requests[0].body.to_vec()).unwrap();
+    assert!(prompt.contains("Brand-new supplier"));
+    let (done, trace) = tab(&mut coordinator, offer, &mut office);
+    assert!(verified(&done.unwrap().applied));
+    let exported = langfuse_body(&trace).await;
+    for secret in private(&trigger) {
+        assert!(!prompt.contains(&secret), "{secret} reached the model");
+        assert!(!exported.contains(&secret), "{secret} reached Langfuse");
+    }
+
+    let mut office = self::office();
+    office.front("Numbers");
+    let trigger = numbers_then_finder("P-302").triggers(&ALL).remove(0);
+    let mut coordinator = Coordinator::new(templates);
+    coordinator.observe(trigger.clone());
+    let ready = coordinator.due(&mut office, 1_700).unwrap();
+    let decided = Coordinator::decide(ready, &mut office, Some(model)).await;
+    let offer = coordinator.settle(decided, &mut office, 1_700).unwrap();
+    assert_eq!(
+        http.requests().len(),
+        1,
+        "an exact match never asks the model"
+    );
+    let trace = offer.end(OfferExit::Dismissed);
+    let exported = langfuse_body(&trace).await;
+    for secret in private(&trigger) {
+        assert!(!exported.contains(&secret), "{secret} reached Langfuse");
+    }
+}
+
+#[test]
+fn a_live_config_pairs_each_workflow_with_the_routine_it_starts() {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/live/purchase.json");
+    let config = LiveConfig::load(&root).unwrap();
+    assert_eq!(
+        config.workflow_ids(),
+        ["numbers-to-finder", "finder-to-numbers"]
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let workflows =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../observation/workflows");
+    let mismatched = dir.path().join("mismatched.json");
+    std::fs::write(
+        &mismatched,
+        json!({
+            "workflows": [{
+                "workflow": workflows.join("mail-numbers.json"),
+                "routine": workflows.join("numbers-finder.routine.json"),
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let error = LiveConfig::load(&mismatched).err().unwrap();
+    assert!(error.to_string().contains("mail-to-numbers"), "{error}");
+}
