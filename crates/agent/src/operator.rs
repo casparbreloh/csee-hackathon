@@ -620,7 +620,7 @@ Address elements by id:
 - {\"set\": id, \"text\": \"...\"} replaces the whole value of a text field or text area.
 - {\"focus\": id} focuses an element. {\"select_row\": id} selects a row or cell.
 - {\"type\": \"...\"} types into the focused element. {\"key\": name} presses return, tab, delete, space or an arrow.
-- {\"write\": n} applies expected change n through Carry's own verified adapter. Use it only for a change listed with write true, once its app and item are open in front.
+- {\"write\": n} applies expected change n through Carry's own verified adapter, which checks the item and reads it back. Prefer it for any change listed with write true. It needs no selection or typing, only that the change's app and window are in front, so it can directly follow, in the same batch, the action that brings that window to front.
 - {\"click\": {\"x\", \"y\"}} clicks a pixel. Use it only for things that have no id, such as a spreadsheet cell or a canvas.
 - {\"done\": true} means every expected change is now visible.
 Give each action an expect when its effect can be read back: {\"id\": id, \"value\": \"...\"} for the element's value after the action, or {\"window\": \"title\"} for the front window's title. Use null when nothing can be read back.
