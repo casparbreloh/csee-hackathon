@@ -50,8 +50,8 @@ Size follows the amount: Small is below 1,000 EUR, Standard is up to 9,999 EUR, 
 
 `e2e/demo.sh` follows the [live checks](../README.md#run). It copies the kit to `~/Documents/carry-demo` because Numbers can't open documents on the VM share. It opens the table in Numbers (left) and `Intake` in Finder (right), hides other apps, and starts `carry-desktop --shell --live e2e/demo/live/demo.json` with `CARRY_FILE_ROOT` set to that copy. For each open request:
 
-1. Select the file in `Intake`, select the row, then type Category, Tab, Size and Return with real key events. Check that Carry stays quiet.
-2. Select the row again, then the file in Finder. Check the trigger, then bring Numbers to the front.
+1. Bring `Intake` to the front with nothing selected, select the row, then type Category, Tab, Size and Return with real key events. Check that Carry stays quiet.
+2. Select the row's ID again. In Finder, type the file name so that type-select picks it. Check the trigger, then bring Numbers to the front. A selection made by AppleScript alone didn't reliably reach capture, but typing does.
 3. Branches: check that the offer writes the branch's Queue, Owner and Folder and moves the file, and that it changes nothing by itself. Tab must verify both changes, and Numbers and the folder must read them back. P-248 (B) checks that Esc writes nothing.
 4. Conflicts: no offer within 6 s and nothing written. An `INFO` line notes that no island question appears.
 
@@ -67,7 +67,7 @@ DEMO_PACE=1.2 e2e/demo.sh record        # A, C and one conflict, with a cropped 
 | `DEMO_ROOT` | `~/Documents/carry-demo` | Working copy, replaced on every run |
 | `DEMO_PACE` | `0` | Extra seconds between steps, for watching or recording |
 
-`record` writes `demo.mov`, cropped to the Numbers and Finder windows and the island. Each run also writes `<ID>-offer.png`, `<ID>-applied.png` and `<ID>-conflict.png` under `target/e2e/demo-<mode>-<time>/`.
+`record` writes `demo.mov`, cropped to the Numbers and Finder windows and the island, which keeps the desktop widgets out of frame. In the VM, run from a copy of the repository in the guest's home. Reading Carry's log through the share lags, so the checks would miss lines that are already written. Each run also writes `<ID>-offer.png`, `<ID>-applied.png` and `<ID>-conflict.png` under `target/e2e/demo-<mode>-<time>/`.
 
 ## Run it on a Mac
 

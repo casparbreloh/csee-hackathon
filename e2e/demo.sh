@@ -1,5 +1,6 @@
 #!/bin/bash
 set -u
+export LC_ALL=en_US.UTF-8
 
 MODE=${1:-run}
 case $MODE in
@@ -16,9 +17,9 @@ BOOK="Purchase requests"
 TABLE="Purchase requests"
 INTAKE=Intake
 FOLDERS=("Vendor review" Purchasing "IT review" Approval Archive)
-NUMBERS_BOUNDS=(420 60 1060 800)
-FINDER_BOUNDS=(1500 60 1000 480)
-STAGE=(400 28 2120 860)
+NUMBERS_BOUNDS=(420 60 780 800)
+FINDER_BOUNDS=(1220 60 880 480)
+STAGE=(400 28 1720 852)
 PACE=${DEMO_PACE:-0}
 
 source_dir() {
@@ -29,7 +30,7 @@ source_dir() {
     return 1
 }
 
-count_of() { grep -c -E "$1" "$LOG" 2>/dev/null; }
+count_of() { grep -a -c -E "$1" "$LOG" 2>/dev/null; }
 
 wait_count() {
     local pattern=$1 want=$2 limit=$3 start
@@ -61,11 +62,23 @@ select_range() {
     return 1
 }
 
-select_file() {
-    osascript -e 'on run {dir, name}' -e 'tell application "Finder"' -e 'activate' \
-        -e 'select file name of folder (POSIX file dir as alias)' -e 'end tell' -e 'end run' \
-        "$DEMO/$INTAKE" "$1" > /dev/null 2>&1
+show_intake() {
+    osascript -e 'tell application "Finder"' -e 'activate' -e 'set selection to {}' -e 'end tell' > /dev/null 2>&1
     nap 0.8
+}
+
+finder_selection() {
+    osascript -e 'tell application "Finder"' -e 'set picked to selection as list' \
+        -e 'if (count of picked) is 1 then return name of item 1 of picked' -e 'return count of picked' -e 'end tell' 2>&1
+}
+
+type_select() {
+    osascript -e 'tell application "Finder" to activate' > /dev/null 2>&1
+    nap 0.8
+    "$E2E_INPUT" type "$1"
+    nap 1
+    [ "$(finder_selection)" = "$1.txt" ]
+    check "$1 handoff: file selected in Intake by typing its name" $? "$(finder_selection)"
 }
 
 in_intake() { [ -f "$DEMO/$INTAKE/$1.txt" ]; }
@@ -97,7 +110,7 @@ prefix() {
     local id=$1 row=$2 category=$3 size=$4 triggers offers typed
     triggers=$(count_of '^Trigger: ')
     offers=$(count_of '^Offer shown')
-    select_file "$id.txt"
+    show_intake
     beat
     select_range "A$row" || return 1
     beat
@@ -117,32 +130,32 @@ prefix() {
     select_range "A$row" || return 1
     nap 2
     [ "$(count_of '^Trigger: ')" = "$triggers" ] && [ "$(count_of '^Offer shown')" = "$offers" ]
-    check "$id prefix: Carry stays quiet" $? "$(grep -E '^(Trigger|Offer)' "$LOG" | tail -1)"
+    check "$id prefix: Carry stays quiet" $? "$(grep -a -E '^(Trigger|Offer)' "$LOG" | tail -1)"
     beat
 }
 
 handoff() {
     local id=$1 triggers
     triggers=$(count_of '^Trigger: demo-purchase$')
-    select_file "$id.txt"
+    type_select "$id"
     wait_count '^Trigger: demo-purchase$' $((triggers + 1)) 10
-    check "$id handoff: Numbers → Finder triggers" $? "$(grep -E '^(Trigger|Progress)' "$LOG" | tail -1)" || return 1
+    check "$id handoff: Numbers → Finder triggers" $? "$(grep -a -E '^(Trigger|Progress)' "$LOG" | tail -1)" || return 1
     beat
     numbers 'activate' > /dev/null
 }
 
 offer_has() {
     local id=$1 queue=$2 owner=$3 folder=$4 lines
-    lines=$(grep '^Offer change: ' "$LOG" | tail -2)
-    grep -q "\"row\":\"$id\"" <<< "$lines" \
-        && grep -q "\"column\":\"Queue\",\"value\":\"$queue\"" <<< "$lines" \
-        && grep -q "\"column\":\"Owner\",\"value\":\"$owner\"" <<< "$lines" \
-        && grep -q "\"column\":\"Folder\",\"value\":\"$folder\"" <<< "$lines" \
-        && grep -q "\"name\":\"$id.txt\",\"from\":\"$INTAKE\",\"to\":\"$folder\"" <<< "$lines"
+    lines=$(grep -a '^Offer change: ' "$LOG" | tail -2)
+    grep -a -q "\"row\":\"$id\"" <<< "$lines" \
+        && grep -a -q "\"column\":\"Queue\",\"value\":\"$queue\"" <<< "$lines" \
+        && grep -a -q "\"column\":\"Owner\",\"value\":\"$owner\"" <<< "$lines" \
+        && grep -a -q "\"column\":\"Folder\",\"value\":\"$folder\"" <<< "$lines" \
+        && grep -a -q "\"name\":\"$id.txt\",\"from\":\"$INTAKE\",\"to\":\"$folder\"" <<< "$lines"
 }
 
 branch() {
-    local id=$1 row=$2 name=$3 category=$4 size=$5 queue=$6 owner=$7 folder=$8 accept=$9 offers numbers finder start
+    local id=$1 row=$2 name=$3 category=$4 size=$5 queue=$6 owner=$7 folder=$8 accept=$9 offers numbers finder start done
     prefix "$id" "$row" "$category" "$size" || return 1
     offers=$(count_of '^Offer shown')
     numbers=$(count_of '^Numbers: ')
@@ -150,19 +163,20 @@ branch() {
     handoff "$id" || return 1
     start=$(now)
     wait_count '^Offer shown: 2 changes' $((offers + 1)) 15
-    check "$id $name: offer appears in Numbers" $? "$(grep -E '^(Offer|Carry|Progress)' "$LOG" | tail -1)" || return 1
+    check "$id $name: offer appears in Numbers" $? "$(grep -a -E '^(Offer|Carry|Progress)' "$LOG" | tail -1)" || return 1
     info "$id return → offer" "$(since "$start") s"
     offer_has "$id" "$queue" "$owner" "$folder"
-    check "$id $name: offer sets $queue · $owner · $folder and files to $folder/" $? "$(grep '^Offer change: ' "$LOG" | tail -2 | paste -sd ';' -)"
+    check "$id $name: offer sets $queue · $owner · $folder and files to $folder/" $? "$(grep -a '^Offer change: ' "$LOG" | tail -2 | paste -sd ';' -)"
     nap 1
     stage_shot "$id-offer"
     blank F "$row" && in_intake "$id"
     check "$id $name: the offer changes nothing by itself" $?
     beat
     if [ "$accept" = tab ]; then
+        done=$(count_of '^Both changes verified$')
         press tab
-        wait_count '^Both changes verified$' $(($(count_of '^Both changes verified$') + 1)) 20
-        check "$id $name: Tab verifies both changes" $? "$(grep -E '^(Numbers|Finder|Both|Something|Couldn)' "$LOG" | tail -3 | paste -sd ';' -)"
+        wait_count '^Both changes verified$' $((done + 1)) 20
+        check "$id $name: Tab verifies both changes" $? "$(grep -a -E '^(Numbers|Finder|Both|Something|Couldn)' "$LOG" | tail -3 | paste -sd ';' -)"
         nap 0.4
         stage_shot "$id-applied"
         [ "$(cell F "$row")" = "$queue" ] && [ "$(cell G "$row")" = "$owner" ] && [ "$(cell H "$row")" = "$folder" ] \
@@ -170,14 +184,14 @@ branch() {
         check "$id $name: read back $queue · $owner · $folder, file in $folder/" $? \
             "$(cell F "$row") · $(cell G "$row") · $(cell H "$row") · $(ls "$DEMO/$folder" | grep -c "^$id.txt$")"
     else
+        done=$(count_of '^Dismissed$')
         press esc
-        wait_count '^Dismissed$' $(($(count_of '^Dismissed$') + 1)) 10
+        wait_count '^Dismissed$' $((done + 1)) 10
         check "$id $name: Esc dismisses" $?
         nap 0.5
         blank F "$row" && blank G "$row" && blank H "$row" && in_intake "$id" && no_writes_since "$numbers" "$finder"
         check "$id $name: read back, Esc wrote nothing" $? "$(cell F "$row") · $(ls "$DEMO/$INTAKE" | grep -c "^$id.txt$")"
     fi
-    wait_count '^Back to watching$' $(($(count_of '^Back to watching$') + 1)) 10
     beat
 }
 
@@ -191,12 +205,12 @@ conflict() {
     handoff "$id" || return 1
     nap 6
     [ "$(count_of '^Offer shown')" = "$offers" ]
-    check "$id conflict ($category + $size): no guessed offer" $? "$(grep -E '^(Offer|Carry|Progress)' "$LOG" | tail -1)"
+    check "$id conflict ($category + $size): no guessed offer" $? "$(grep -a -E '^(Offer|Carry|Progress)' "$LOG" | tail -1)"
     stage_shot "$id-conflict"
     blank F "$row" && blank G "$row" && blank H "$row" && in_intake "$id" && no_writes_since "$numbers" "$finder"
     check "$id conflict: read back, nothing written" $? "$(cell F "$row")"
     if [ "$(count_of '^Question: ')" -gt "$questions" ]; then
-        info "$id conflict: island question" "$(grep '^Question: ' "$LOG" | tail -1)"
+        info "$id conflict: island question" "$(grep -a '^Question: ' "$LOG" | tail -1)"
     else
         info "$id conflict: no island question" "routines can't ask yet; expected ${queue/|/ or }?"
     fi
@@ -215,6 +229,8 @@ open -b "$NUMBERS_ID" "$DEMO/$BOOK.csv"
 for _ in $(seq 1 30); do [ "$(numbers 'count documents')" = 1 ] && break; nap 1; done
 nap 1
 numbers "tell front document to set name of table 1 of active sheet to \"$TABLE\"" > /dev/null
+numbers 'activate' > /dev/null
+system_events 'tell process "Numbers" to click menu item "Hide Inspector" of menu 1 of menu bar item "View" of menu bar 1' > /dev/null
 place Numbers "${NUMBERS_BOUNDS[@]}"
 numbers "$(table) to set selection range to range \"A1\"" > /dev/null
 [ "$(cell A 2)" = P-248 ] && [ "$(cell A 9)" = P-241 ] && blank D 9
@@ -231,9 +247,9 @@ numbers_window
 
 export CARRY_FILE_ROOT=$DEMO
 app_start --shell --live "$CONFIG"
-wait_for '^Status: watching' 20
+wait_for '^Status: watching' 60
 [ "$(count_of '^Watching workflow ')" = 1 ]
-check "live shell watches the demo workflow" $? "$(grep '^Watching workflow' "$LOG" | paste -sd ';' -)" || finish
+check "live shell watches the demo workflow" $? "$(grep -a '^Watching workflow' "$LOG" | paste -sd ';' -)" || finish
 nap 2
 stage_record
 stage_shot setup
