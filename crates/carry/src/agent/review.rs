@@ -38,7 +38,9 @@ impl<'a> Approved<'a> {
         if self.remaining().is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        turn.dispatched.store(true, Ordering::Relaxed);
+        if let Some(dispatched) = &turn.dispatched {
+            dispatched.store(true, Ordering::Relaxed);
+        }
         Ok(self.change)
     }
 }

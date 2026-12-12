@@ -46,6 +46,7 @@ fn ticket(id: u32) -> Form {
         },
         focus: "Queue".into(),
         manual: true,
+        committed: None,
     }
 }
 
@@ -104,8 +105,11 @@ struct Event {
 #[tokio::test(start_paused = true)]
 async fn replay_activity() {
     let source = match std::env::var_os("CARRY_FLOWS") {
-        Some(path) => std::fs::read_to_string(path).expect("cannot read activity cases"),
-        None => include_str!("../evals/activity.jsonl").to_owned(),
+        Some(path) => {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            std::fs::read_to_string(root.join(path)).expect("cannot read activity cases")
+        }
+        None => include_str!("../../../evals/activity.jsonl").to_owned(),
     };
     let mut ids = BTreeSet::new();
     let (mut hits, mut missed, mut wrong, mut quiet, mut interruptions) = (0, 0, 0, 0, 0);
@@ -136,6 +140,7 @@ async fn replay_activity() {
                 },
                 focus,
                 manual,
+                committed: None,
             };
             let actual = form.settle(&mut agent).await;
             match (expect.is_empty(), actual.is_empty()) {
@@ -220,6 +225,33 @@ impl carry::Surface for Hidden {
 
     fn write(&mut self, _: carry::Approved<'_>) -> std::io::Result<()> {
         panic!("lost target")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delayed_manual_commit_must_match_the_record_seen_before_the_gap() {
+    for changed_document in [true, false] {
+        let mut agent = Agent::default();
+        let mut current = ticket(3);
+        current.view.facts.remove("Code");
+        for id in 1..=2 {
+            let mut form = ticket(id);
+            form.view.facts.remove("Code");
+            assert!(form.settle(&mut agent).await.is_empty());
+            form.view.fields.insert("Queue".into(), "Proofing".into());
+            assert!(form.settle(&mut agent).await.is_empty());
+        }
+        assert_eq!(current.settle(&mut agent).await[0].value, "Proofing");
+        current.view.fields.insert("Queue".into(), "Hold".into());
+        assert!(agent.observe(&mut Hidden).await.is_err());
+        if changed_document {
+            current.view.revision.push('x');
+        }
+        let mut next = ticket(4);
+        next.view.facts.remove("Code");
+        next.committed = Some(current.view);
+        let offer = next.settle(&mut agent).await;
+        assert_eq!(offer.len(), usize::from(changed_document), "{offer:?}");
     }
 }
 

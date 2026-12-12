@@ -5,6 +5,7 @@ pub struct Form {
     pub view: Observation,
     pub focus: String,
     pub manual: bool,
+    pub committed: Option<Observation>,
 }
 
 impl Surface for Form {
@@ -19,6 +20,9 @@ impl Surface for Form {
     }
     fn demonstrated(&self, _: &str) -> bool {
         self.manual
+    }
+    fn committed(&self) -> Option<&Observation> {
+        self.committed.as_ref()
     }
     fn write(&mut self, _: Approved<'_>) -> io::Result<()> {
         panic!("no approval was given")
