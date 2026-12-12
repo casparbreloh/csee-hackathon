@@ -1,5 +1,8 @@
 use super::{
-    super::ui::{label, rgb},
+    super::{
+        talk::{self, Grant as Heard},
+        ui::{label, rgb},
+    },
     target::{Action, Target},
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
@@ -67,6 +70,8 @@ enum Check {
     Accessibility,
     ScreenRecording,
     Automation(&'static str),
+    Microphone,
+    SpeechRecognition,
 }
 
 pub(super) struct Permission {
@@ -75,7 +80,7 @@ pub(super) struct Permission {
     check: Check,
 }
 
-pub(super) const ALL: [Permission; 6] = [
+pub(super) const ALL: [Permission; 8] = [
     Permission {
         name: "Accessibility",
         pane: "Privacy_Accessibility",
@@ -106,7 +111,25 @@ pub(super) const ALL: [Permission; 6] = [
         pane: "Privacy_ScreenCapture",
         check: Check::ScreenRecording,
     },
+    Permission {
+        name: "Microphone · talk to Carry",
+        pane: "Privacy_Microphone",
+        check: Check::Microphone,
+    },
+    Permission {
+        name: "Speech Recognition · talk to Carry",
+        pane: "Privacy_SpeechRecognition",
+        check: Check::SpeechRecognition,
+    },
 ];
+
+fn heard(grant: Heard) -> Grant {
+    match grant {
+        Heard::Granted => Grant::Granted,
+        Heard::Missing => Grant::Missing,
+        Heard::NotAsked => Grant::NotAsked,
+    }
+}
 
 pub(super) fn trusted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
@@ -145,6 +168,8 @@ impl Permission {
             Check::Accessibility => granted(trusted()),
             Check::ScreenRecording => granted(unsafe { CGPreflightScreenCaptureAccess() }),
             Check::Automation(bundle) => automation(bundle),
+            Check::Microphone => heard(talk::microphone()),
+            Check::SpeechRecognition => heard(talk::recognition()),
         }
     }
 }

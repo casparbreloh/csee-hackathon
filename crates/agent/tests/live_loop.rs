@@ -1,6 +1,7 @@
-use axum::{Json, Router, http::StatusCode, routing::post};
+pub mod shared;
+
 use carry_agent::{
-    Adapter, Applied, Change, Executed, Langfuse, Matcher, OfferExit, Outcome, Target, Trace,
+    Adapter, Applied, Change, Executed, Matcher, OfferExit, Outcome, Target, Trace,
     live::{Coordinator, Declined, Desk, LiveConfig, Offered, RoutineTemplate},
     table::{Edit, Sheet, Table},
     text::{Form, Slot, Text},
@@ -13,15 +14,7 @@ use carry_observation::{
 use rig_core::providers::openai::OpenAIConfig;
 use rig_http::test_utils::RecordingHttpClient;
 use serde_json::{Value, json};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    io::Cursor,
-    rc::Rc,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-use tokio::net::TcpListener;
+use std::{cell::RefCell, collections::BTreeMap, io::Cursor, rc::Rc, time::Duration};
 
 const MAIL_NUMBERS: &str = include_str!("../../observation/workflows/mail-numbers.json");
 const NUMBERS_FINDER: &str = include_str!("../../observation/workflows/numbers-finder.json");
@@ -268,27 +261,6 @@ impl<A: Adapter<Error = String>> Adapter for Erased<A> {
     }
 }
 
-struct Spoken<A>(A);
-
-impl<A: Adapter> Adapter for Spoken<A>
-where
-    A::Error: ToString,
-{
-    type Error = String;
-
-    fn current(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.current(change).map_err(|e| e.to_string())
-    }
-
-    fn apply(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.apply(change).map_err(|e| e.to_string())
-    }
-
-    fn holds(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.holds(change).map_err(|e| e.to_string())
-    }
-}
-
 type Made = Result<Box<dyn Adapter<Error = String>>, String>;
 
 fn adapters(office: &Shared) -> impl FnMut(&Change) -> Made + use<> {
@@ -300,8 +272,8 @@ fn adapters(office: &Shared) -> impl FnMut(&Change) -> Made + use<> {
             .log
             .push(format!("adapter {}", change.target.kind()));
         Ok(match change.target {
-            Target::Cells { .. } => Box::new(Spoken(Table::new(Grid(office.clone())))),
-            Target::Text { .. } => Box::new(Spoken(Text::new(Fields(office.clone())))),
+            Target::Cells { .. } => Box::new(shared::Spoken(Table::new(Grid(office.clone())))),
+            Target::Text { .. } => Box::new(shared::Spoken(Text::new(Fields(office.clone())))),
             Target::File { .. } => Box::new(Erased(Folders(office.clone()))),
         })
     }
@@ -887,32 +859,6 @@ fn private(trigger: &Trigger) -> Vec<String> {
     private
 }
 
-async fn langfuse_body(trace: &Trace) -> String {
-    let bodies = Arc::new(Mutex::new(String::new()));
-    let spans = Arc::clone(&bodies);
-    let router = Router::new()
-        .route(
-            "/api/public/otel/v1/traces",
-            post(move |Json(body): Json<Value>| async move {
-                spans.lock().unwrap().push_str(&body.to_string());
-                Json(json!({}))
-            }),
-        )
-        .route(
-            "/api/public/scores",
-            post(|Json(_): Json<Value>| async { StatusCode::ACCEPTED }),
-        );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    Langfuse::new(&url, "pk".into(), "sk".into())
-        .unwrap()
-        .export(trace, None, &[])
-        .await
-        .unwrap();
-    bodies.lock().unwrap().clone()
-}
-
 #[tokio::test]
 async fn trigger_facts_never_reach_the_model_or_langfuse() {
     let template = NUMBERS_FINDER_ROUTINE.replacen("\"slots\"", "\"model\": true, \"slots\"", 1);
@@ -950,7 +896,7 @@ async fn trigger_facts_never_reach_the_model_or_langfuse() {
     assert!(prompt.contains("Brand-new supplier"));
     let (done, trace) = tab(&mut coordinator, offer, &mut office);
     assert!(verified(&done.unwrap().applied));
-    let exported = langfuse_body(&trace).await;
+    let exported = shared::langfuse_body(&trace).await;
     for secret in private(&trigger) {
         assert!(!prompt.contains(&secret), "{secret} reached the model");
         assert!(!exported.contains(&secret), "{secret} reached Langfuse");
@@ -970,7 +916,7 @@ async fn trigger_facts_never_reach_the_model_or_langfuse() {
         "an exact match never asks the model"
     );
     let trace = offer.end(OfferExit::Dismissed);
-    let exported = langfuse_body(&trace).await;
+    let exported = shared::langfuse_body(&trace).await;
     for secret in private(&trigger) {
         assert!(!exported.contains(&secret), "{secret} reached Langfuse");
     }

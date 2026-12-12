@@ -2,6 +2,7 @@ mod live;
 mod permissions;
 mod source;
 mod status;
+mod talk;
 mod target;
 mod wake;
 

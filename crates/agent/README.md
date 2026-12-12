@@ -150,6 +150,31 @@ The host does not build `ObservedEdit`s or `Landing`s itself. It passes what [ch
 - **Carry's own writes are not examples.** After a Tab, `accept(offered, desk, now_ms, adapters)` leaves one mark per written cell, field or file move: app, target, before → after. A captured change that matches a mark within 60 s consumes it and returns `Own`. The same value on another item, a different value, or a match after 60 s is recorded as usual.
 - **Sessions.** A change or presence from a new capture session calls `forget()` first. `forget()` also drops the marks.
 
+## Explicit requests
+
+`carry_agent::request` is the entry point for something the user asks for directly, such as speech from [Talk to Carry](../desktop/docs/talk.md). It is the third source next to workflow triggers and learned repetitions.
+
+- **Input:** `Coordinator::request(Request { transcript, focus, session_id, at_ms })`. `Focus` holds names only:
+  - `Table { app, table, columns, rows, column }`: the selected row keys, plus the focused column if the selection spans exactly one;
+  - `Form { app, labels, field }`;
+  - `Suggestion { changes }`: the offer on screen, for a correction.
+- **Path:** the usual `due → decide → settle → accept`.
+  - `due` reads the table or form.
+  - `decide` interprets the request.
+  - `settle` rereads and checks every `before`.
+  - On Tab, `accept` checks the generation, rereads, and runs the shared executor with its precheck and read-back.
+  - Requests have their own dedup key, and `Ready::explicit()` and `Offered::explicit()` tell them apart.
+- **Intent:** `request::hear` returns `Intent::Do { changes }`, `Intent::Correct { value }` or `Intent::Unclear`, plus a `Trace`.
+  - **Do:** writes one value into one column or field, for every selected row. Rows that already hold the value are skipped. The key column, unknown names and an empty result are `Unclear`.
+  - **Correct:** replaces the ghost value of the visible suggestion everywhere the offer writes it: cells and fields with that value, and a companion file move whose `to` equals it. The destination folder must exist on the fresh read.
+  - **Snapping:** a spoken value is trimmed of trailing punctuation and snapped to the spelling of an existing value in the same column, compared case-insensitively. This happens in-process. Values never leave it.
+  - **Unclear:** stays quiet.
+- **Model:** one call site, opt-in. Pass `Matcher::Description` to `Coordinator::decide`. The model sees the transcript and the focus names, and answers `{"intent":{"kind":"do","target","value"} | {"kind":"correct","value"} | {"kind":"unclear"}}`. Rust binds that answer, so the model can't pick rows, write the key column or invent a target. It never sees cell values or screenshots.
+- **Grammar:** `request::parse` is used without a model. It understands `set <column|these|it> to <value>`, `make it <value>`, `no, <value>` and the German `setze … auf …` and `nein, …`.
+- **Correct keeps the original.** A correcting request doesn't bump the generation. If it is unclear, the visible suggestion is still valid. If it succeeds, the shell ends the original with `Coordinator::end(…, Dismissed)` and shows the corrected offer.
+- **Learning:** accepted requests, including corrections, leave no echo mark, so the captured change counts as an ordinary example through `notice`. There is no second learning path.
+- **Langfuse:** a `carry-request` agent span and, when the model ran, an `interpret-request` generation. They carry kinds and counts only: no transcript, names, values or session.
+
 ## Langfuse
 
 Set `LANGFUSE_BASE_URL` to your project’s HTTPS origin, plus `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the process environment. Omit all three to disable export. Only loopback endpoints allow plain HTTP. Keep keys out of fixture files.

@@ -1,3 +1,5 @@
+pub mod shared;
+
 use carry_agent::{
     Adapter, Applied, Change, Executed, OfferExit, Outcome, Target, Trace,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Offered, RoutineTemplate},
@@ -287,35 +289,14 @@ impl Adapter for Folders {
     }
 }
 
-struct Spoken<A>(A);
-
-impl<A: Adapter> Adapter for Spoken<A>
-where
-    A::Error: ToString,
-{
-    type Error = String;
-
-    fn current(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.current(change).map_err(|e| e.to_string())
-    }
-
-    fn apply(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.apply(change).map_err(|e| e.to_string())
-    }
-
-    fn holds(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.holds(change).map_err(|e| e.to_string())
-    }
-}
-
 type Made = Result<Box<dyn Adapter<Error = String>>, String>;
 
 fn adapters(office: &Shared) -> impl FnMut(&Change) -> Made + use<> {
     let office = office.clone();
     move |change| {
         Ok(match change.target {
-            Target::Cells { .. } => Box::new(Spoken(Table::new(Grid(office.clone())))),
-            Target::Text { .. } => Box::new(Spoken(Text::new(Fields(office.clone())))),
+            Target::Cells { .. } => Box::new(shared::Spoken(Table::new(Grid(office.clone())))),
+            Target::Text { .. } => Box::new(shared::Spoken(Text::new(Fields(office.clone())))),
             Target::File { .. } => Box::new(Folders(office.clone())),
         })
     }

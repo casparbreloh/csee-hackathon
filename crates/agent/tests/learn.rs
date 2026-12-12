@@ -1,20 +1,13 @@
-use axum::{Json, Router, http::StatusCode, routing::post};
+pub mod shared;
+
 use carry_agent::{
-    Adapter, Applied, Cell, Change, Executed, Field, Langfuse, Matcher, OfferExit, Outcome, Target,
-    Trace,
+    Adapter, Applied, Cell, Change, Executed, Field, Matcher, OfferExit, Outcome, Target, Trace,
     learn::{History, ItemKey, Landing, ObservedEdit, Place},
     live::{Coordinator, Declined, Desk, Offered},
     table::{Edit, Sheet, Table},
     text::{Form, Slot, Text},
 };
-use serde_json::{Value, json};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
-use tokio::net::TcpListener;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 const LEDGER: &str = "Ledger";
 const REPAIRS: &str = "Repairs";
@@ -253,35 +246,14 @@ impl Adapter for Folders {
     }
 }
 
-struct Spoken<A>(A);
-
-impl<A: Adapter> Adapter for Spoken<A>
-where
-    A::Error: ToString,
-{
-    type Error = String;
-
-    fn current(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.current(change).map_err(|e| e.to_string())
-    }
-
-    fn apply(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.apply(change).map_err(|e| e.to_string())
-    }
-
-    fn holds(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.holds(change).map_err(|e| e.to_string())
-    }
-}
-
 type Made = Result<Box<dyn Adapter<Error = String>>, String>;
 
 fn adapters(bench: &Shared) -> impl FnMut(&Change) -> Made + use<> {
     let bench = bench.clone();
     move |change| {
         Ok(match change.target {
-            Target::Cells { .. } => Box::new(Spoken(Table::new(Grid(bench.clone())))),
-            Target::Text { .. } => Box::new(Spoken(Text::new(Fields(bench.clone())))),
+            Target::Cells { .. } => Box::new(shared::Spoken(Table::new(Grid(bench.clone())))),
+            Target::Text { .. } => Box::new(shared::Spoken(Text::new(Fields(bench.clone())))),
             Target::File { .. } => Box::new(Folders(bench.clone())),
         })
     }
@@ -634,36 +606,6 @@ fn edits_that_name_another_item_are_rejected_and_history_is_bounded() {
     assert!(history.is_empty());
 }
 
-async fn langfuse_body(trace: &Trace) -> String {
-    let bodies = Arc::new(Mutex::new(String::new()));
-    let spans = Arc::clone(&bodies);
-    let scores = Arc::clone(&bodies);
-    let router = Router::new()
-        .route(
-            "/api/public/otel/v1/traces",
-            post(move |Json(body): Json<Value>| async move {
-                spans.lock().unwrap().push_str(&body.to_string());
-                Json(json!({}))
-            }),
-        )
-        .route(
-            "/api/public/scores",
-            post(move |Json(body): Json<Value>| async move {
-                scores.lock().unwrap().push_str(&body.to_string());
-                StatusCode::ACCEPTED
-            }),
-        );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    Langfuse::new(&url, "pk".into(), "sk".into())
-        .unwrap()
-        .export(trace, None, &[])
-        .await
-        .unwrap();
-    bodies.lock().unwrap().clone()
-}
-
 #[tokio::test]
 async fn learned_values_never_reach_langfuse() {
     let mut bench = bench();
@@ -678,7 +620,7 @@ async fn learned_values_never_reach_langfuse() {
     assert_eq!(evidence.session_id, SESSION);
     assert_eq!(evidence.evidence_event_ids, ["R-1", "R-2"]);
 
-    let exported = langfuse_body(&trace).await;
+    let exported = shared::langfuse_body(&trace).await;
     assert!(exported.contains("cells"), "{exported}");
     for secret in [
         "R-1", "R-2", "R-3", "B2", "B5", "B7", "Triaged", "Kettle", "Lamp", "Shelf", "Status",
@@ -689,7 +631,7 @@ async fn learned_values_never_reach_langfuse() {
 
     assert!(coordinator.land(on_row("R-4", 5_000)));
     let offer = offered(&mut coordinator, &mut bench, 5_100).await.unwrap();
-    let exported = langfuse_body(&offer.end(OfferExit::Dismissed)).await;
+    let exported = shared::langfuse_body(&offer.end(OfferExit::Dismissed)).await;
     for secret in ["R-4", "Radio", "B2", "Triaged", REPAIRS, SESSION] {
         assert!(!exported.contains(secret), "{secret} reached Langfuse");
     }

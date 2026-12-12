@@ -26,6 +26,10 @@ If nothing can be located, a bare marker appears near the top centre of the scre
 - **Esc** dismisses. Typing, clicking or switching apps ignores the suggestion.
 - **⌘↵** accepts every row of a multi-row table offer. It has no hint on screen.
 
+## Talk
+
+While a talk key is held, the pill shows `● listening` in the cursor colour. The transcript then appears briefly as grey text in the pill. See [Talk to Carry](talk.md).
+
 ## After Tab
 
 - **Verified:** the `⇥ tab` in the pill becomes `✓` in the cursor colour. The ghost fades at once, because the real value is now in place, and the marker fades 0.6 s later.

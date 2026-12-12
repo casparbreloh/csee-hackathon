@@ -198,3 +198,33 @@ fn a_window_that_cannot_be_read_is_never_confirmed() {
     assert_eq!(areas, vec![None]);
     assert_eq!(board.reads.len(), 3);
 }
+
+#[test]
+fn several_rows_share_one_fresh_read_and_one_window_check() {
+    let (mut board, mut locator) = prepared();
+    locator.read(&mut board, TABLE).unwrap();
+    board.reads.clear();
+    let mut first = status(TABLE);
+    if let Target::Cells { row, .. } = &mut first.target {
+        "O-1".clone_into(row);
+    }
+    let placed = locator.locate_all(&mut board, &[first, status(TABLE)]);
+    assert!(board.reads.is_empty(), "{:?}", board.reads);
+    assert_eq!(board.windows, 1);
+    let second = placed[1].as_ref().unwrap();
+    assert_eq!(second, &vec![Some(status_cell(100., 50.))]);
+    let above = placed[0].as_ref().unwrap()[0].unwrap();
+    assert_eq!(above.y + above.height, second[0].unwrap().y);
+
+    board.window = Some(window(300., 50.));
+    let placed = locator.locate_all(&mut board, &[status(TABLE), status(TABLE)]);
+    assert_eq!(
+        board.reads,
+        ["survey Orders"],
+        "a moved window surveys once"
+    );
+    assert_eq!(
+        placed[1].as_ref().unwrap(),
+        &vec![Some(status_cell(300., 50.))]
+    );
+}
