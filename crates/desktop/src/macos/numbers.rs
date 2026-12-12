@@ -248,6 +248,31 @@ impl Numbers {
         Ok(Self { id, read: None })
     }
 
+    pub(super) fn opened(path: &std::path::Path) -> Result<Self> {
+        let script = format!(
+            "tell application id \"com.apple.Numbers\"\nset book to open (POSIX file {})\nreturn id of book\nend tell",
+            quoted(&path.to_string_lossy())
+        );
+        let id = compile(&script)
+            .and_then(|script| execute(&script))
+            .map_err(|message| format!("Numbers could not open {}: {message}", path.display()))?;
+        if id.is_empty() {
+            return Err(format!("Numbers did not open {}", path.display()).into());
+        }
+        Ok(Self { id, read: None })
+    }
+
+    pub(super) fn save_and_close(&mut self) -> Result<()> {
+        let script = format!(
+            "tell application id \"com.apple.Numbers\"\nsave document id {id}\nclose document id {id} saving no\nend tell\nreturn \"closed\"",
+            id = quoted(&self.id)
+        );
+        compile(&script)
+            .and_then(|script| execute(&script))
+            .map(drop)
+            .map_err(|message| format!("Numbers could not save the copy: {message}").into())
+    }
+
     pub(super) fn front() -> Self {
         Self {
             id: String::new(),

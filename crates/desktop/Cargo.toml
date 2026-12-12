@@ -14,6 +14,7 @@ tokio = { version = "1", features = ["fs"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+sha2 = "0.11"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = "3"
@@ -30,7 +31,7 @@ objc2-speech = { version = "0.3", default-features = false, features = ["std", "
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioApplication", "AVAudioRecorder", "AVAudioSettings"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage",
-    "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem",
+    "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSStatusBar", "NSStatusBarButton", "NSStatusItem",
     "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSTextField", "NSView",
     "NSWindow", "NSWorkspace", "NSFontDescriptor", "NSAccessibility", "NSAttributedString", "NSText", "objc2-quartz-core", "objc2-core-graphics", "objc2-core-foundation",
 ] }
