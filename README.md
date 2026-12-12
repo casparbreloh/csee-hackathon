@@ -50,7 +50,7 @@ cargo run --locked -p carry-desktop -- --preview crates/agent/tests/fixtures/inv
 cargo run --locked -p carry-desktop -- --preview crates/agent/tests/fixtures/p104-two-changes.json
 ```
 
-Pass a proposal or a scenario with an `expected` proposal. Preview shows the card for six seconds without calling a model, accessing other apps, applying changes or showing a receipt. A single known cell value can also appear on a mock cell alongside any file moves. Text and multi-cell changes stay on the card. A question mark flags changes with guessed values.
+Pass a proposal or a scenario with an `expected` proposal. Use JSON objects with unique field names for actions, changes and targets. Cell and text targets each need at least one edit. Preview shows the card for six seconds without calling a model, accessing other apps, applying changes or showing a receipt. A single known cell value can also appear on a mock cell alongside any file moves. Text and multi-cell changes stay on the card. A question mark flags changes with guessed values.
 
 A `Proposal` can be `wait`, `ask` (`question` and up to three `options`) or `offer` (a `Plan`). A plan names the `action` with its `branch` (`route`, `follow_up` or `remind`) and parameters, a `reason` quoting the observed text, `runs` (cited examples), an optional `alternative`, and an ordered list of `changes`. Each change has an `app`, a `summary` and a `target` of kind `cells`, `text` or `file`. Cells and text fields can include the prior value (`before`) and `guessed: true`. The desktop adds these changes to the live offer’s display plan. The invoice fixtures are Marble's two recorded runs with the reply text and the result added, plus a new case to decide. They have no native adapter yet.
 

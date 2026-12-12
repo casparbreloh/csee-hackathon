@@ -78,15 +78,6 @@ enum Mode {
     Preview(Proposal),
 }
 
-fn load_proposal(path: &str) -> Result<Proposal> {
-    let mut scenario: serde_json::Value = serde_json::from_str(&fs::read_to_string(path)?)?;
-    let proposal = match scenario.get_mut("expected") {
-        Some(expected) => expected.take(),
-        None => scenario,
-    };
-    Ok(serde_json::from_value(proposal)?)
-}
-
 pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let mode = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -96,7 +87,7 @@ pub(super) async fn run() -> Result<()> {
         ["--both"] => Mode::Both { card: false },
         ["--both", "--card"] => Mode::Both { card: true },
         ["--probe-d6"] => Mode::ProbeD6,
-        ["--preview", path] => Mode::Preview(load_proposal(path)?),
+        ["--preview", path] => Mode::Preview(Proposal::from_json(&fs::read(path)?)?),
         _ => {
             return Err(
                 "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --preview <scenario.json>]".into(),

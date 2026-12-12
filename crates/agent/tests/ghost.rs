@@ -116,3 +116,103 @@ fn targets_cannot_hide_outside_a_change() {
     expected["action"]["target"] = target;
     assert!(serde_json::from_value::<Proposal>(expected).is_err());
 }
+
+#[test]
+fn preview_reads_the_same_named_proposal_standalone_or_in_a_scenario() {
+    for input in [
+        include_bytes!("fixtures/p104-two-changes.json").as_slice(),
+        include_bytes!("fixtures/invoice.json"),
+        include_bytes!("fixtures/invoice-partial.json"),
+    ] {
+        let expected = serde_json::from_slice::<Value>(input).unwrap()["expected"].clone();
+        let bare = serde_json::to_vec(&expected).unwrap();
+        assert_eq!(
+            Proposal::from_json(input).unwrap(),
+            Proposal::from_json(&bare).unwrap()
+        );
+    }
+    assert_eq!(
+        Proposal::from_json(br#"{"kind":"wait"}"#).unwrap(),
+        Proposal::Wait {}
+    );
+}
+
+#[test]
+fn only_named_proposals_can_describe_work() {
+    let mut base = proposal();
+    base["alternative"] = json!({"branch":"remind","item":"P-104","draft":"Review"});
+    base["changes"][0]["target"]["values"][0]["guessed"] = json!(false);
+    base["changes"].as_array_mut().unwrap().push(json!({
+        "app":"Notes","summary":"Fill Seat",
+        "target":{"kind":"text","fields":[{"label":"Seat","value":"Window","before":"","guessed":true}]}
+    }));
+    let check = |data: &Value, valid| {
+        for input in [data.clone(), json!({"expected":data})] {
+            let raw = serde_json::to_vec(&input).unwrap();
+            assert_eq!(Proposal::from_json(&raw).is_ok(), valid, "{input}");
+        }
+    };
+    check(&base, true);
+    check(&json!(["wait"]), false);
+    for (path, fields) in [
+        ("/action", "branch item destination"),
+        ("/alternative", "branch item draft"),
+        ("/changes/0", "app summary target"),
+        ("/changes/0/target", "kind table row values"),
+        ("/changes/0/target/values/0", "column value before guessed"),
+        ("/changes/1/target", "kind name from to"),
+        ("/changes/2/target", "kind fields"),
+        ("/changes/2/target/fields/0", "label value before guessed"),
+    ] {
+        let mut data = base.clone();
+        let object = data.pointer_mut(path).unwrap();
+        *object = Value::Array(
+            fields
+                .split_whitespace()
+                .map(|name| object[name].take())
+                .collect(),
+        );
+        check(&data, false);
+    }
+}
+
+#[test]
+fn preview_rejects_repeated_fields_before_their_values_can_be_lost() {
+    let bad = br#"{"expected":{"kind":"ask","question":"First","question":"Second"}}"#;
+    assert!(Proposal::from_json(bad).is_err());
+    let bad = br#"{"expected":{"kind":"ask","question":"First"},"expected":{"kind":"wait"}}"#;
+    assert!(Proposal::from_json(bad).is_err());
+    let bad = proposal().to_string().replace(
+        r#""value":"Vendor review""#,
+        r#""value":"Other","value":"Vendor review""#,
+    );
+    assert!(Proposal::from_json(bad.as_bytes()).is_err());
+}
+
+#[test]
+fn targets_require_something_to_fill() {
+    for target in [
+        json!({"kind":"cells","table":"Orders","row":"R1","values":[]}),
+        json!({"kind":"text","fields":[]}),
+    ] {
+        let mut data = proposal();
+        data["changes"][0]["target"] = target;
+        assert!(Proposal::from_json(&serde_json::to_vec(&data).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn preview_requires_named_kinds() {
+    for data in [
+        json!({"kind":0}),
+        json!({"kind":1,"question":"Which queue?"}),
+        json!({"kind":2,"action":{"branch":"route","item":"P-104","destination":"Review"},"reason":"Matched","runs":2}),
+    ] {
+        for input in [data.clone(), json!({"expected":data})] {
+            assert!(
+                Proposal::from_json(&serde_json::to_vec(&input).unwrap()).is_err(),
+                "{input}"
+            );
+        }
+    }
+}
