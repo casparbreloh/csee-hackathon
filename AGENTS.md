@@ -30,6 +30,7 @@ cargo test --locked --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 ```
 
+- **SonarQube Cloud** — See [setup and scan scope](.github/sonar.md).
 - **Inspector** — Run the [inspector suite](.pi/pipeline.yaml).
 - **macOS** — Check [capture](crates/observation/docs/capture.md#live-verification) or [demo](README.md#try-carry-on-macos) behavior with fictional data. Verify dismissal changes nothing and read back accepted changes. Run the [live end-to-end checks](e2e/README.md) on a dedicated Mac or VM.
 - **Model** — [Replay](README.md#replay-a-decision) held-out cases, including silence, with future events hidden. Compare accuracy, interruptions and latency. Keep live calls opt-in.
