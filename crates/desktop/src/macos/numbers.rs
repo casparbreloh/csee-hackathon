@@ -44,6 +44,9 @@ impl Demo for Numbers {
     const APP: &'static str = "com.apple.Numbers";
 
     fn cell(&self) -> Result<Option<(Area, &'static str)>> {
+        if script("check", &self.id)?.is_empty() {
+            return Ok(None);
+        }
         self.d6()
     }
 
