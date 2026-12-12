@@ -64,16 +64,23 @@ fn runtime() -> Result<Runtime, &'static str> {
         .map_err(|_| "Cannot start Carry")
 }
 
+type OnVerified<S> = Box<dyn FnOnce(&S)>;
+
 async fn watch<S: Surface>(
     mut agent: Agent,
     surface: &mut S,
     report: impl Fn(Trace),
     mut idle: impl FnMut(&mut S),
-    mut hint: impl FnMut(&mut S, &Observation, &[Change], Duration) -> Key,
+    mut hint: impl FnMut(&mut S, &Observation, &[Change], Duration) -> (Key, Option<OnVerified<S>>),
 ) {
     loop {
+        let mut after = None;
         let trace = match agent.observe(surface).await {
-            Ok(Some(Decision::Offer(review))) => review.present(|s, o, c, t| hint(*s, o, c, t)),
+            Ok(Some(Decision::Offer(review))) => review.present(|s, o, c, t| {
+                let (key, action) = hint(*s, o, c, t);
+                after = action;
+                key
+            }),
             Ok(Some(Decision::Quiet(t) | Decision::Failed(t))) => t,
             Ok(None) => {
                 match agent.next_read() {
@@ -87,6 +94,11 @@ async fn watch<S: Surface>(
                 continue;
             }
         };
+        if trace.verified()
+            && let Some(action) = after
+        {
+            action(surface);
+        }
         report(trace)
     }
 }
@@ -146,7 +158,7 @@ fn run() -> Result<(), &'static str> {
                 &mut browser,
                 report,
                 Browser::wait_for_change,
-                |s, o, c, t| s.hint(o, c, t),
+                |s, o, c, t| (s.hint(o, c, t), None),
             ));
         }
         (None, Some(app)) => {
@@ -166,7 +178,7 @@ fn run() -> Result<(), &'static str> {
                         if let [single] = c {
                             keys::hint(&ui, s, o, single, t)
                         } else {
-                            Key::Hidden
+                            (Key::Hidden, None)
                         }
                     },
                 ));

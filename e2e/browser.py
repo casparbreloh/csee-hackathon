@@ -216,6 +216,19 @@ def exercise(home, url):
         result = json.loads(live.stdout.readline())
         assert result["outcome"] == "verified" and result["write"]["calls"] == 1
         print("PASS  real app observed two edits, rendered an inline hint and handled Tab")
+
+        evaluate("""window.addEventListener("keydown", () => reply.style.transform = "translateY(8px)",
+                    {capture:true, once:true});
+            job.textContent="L-3b";reply.value="";window.inputs=0;reply.focus()""")
+        wait_until(hint, True)
+        run("press", "Tab")
+        wait_until(hint, False)
+        observed = evaluate("[document.activeElement.ariaLabel, reply.value, inputs, submits]")
+        assert observed == ["Subject", "", 0, 0], observed
+        assert select.select([live.stdout], [], [], 4)[0]
+        assert json.loads(live.stdout.readline())["write"]["calls"] == 0
+        print("PASS  a field moving during keydown leaves Tab to the browser")
+
         for number, action in [(4, "Escape"), (5, "T")]:
             evaluate(f'job.textContent="L-{number}";reply.value="";window.inputs=0;reply.focus()')
             wait_until(hint, True)
@@ -276,20 +289,21 @@ def exercise(home, url):
 
         evaluate("openPass(3)")
         wait_until(hint, True)
-        run("press", "Tab")
         assert evaluate("[zone.value,badge.value,written]") == ["", "", []]
         run("press", "Escape")
         wait_until(hint, False)
         assert evaluate("[zone.value,badge.value,written]") == ["", "", []]
-        print("PASS  focus on Zone before Badge, partial review and Escape leave both empty")
+        print("PASS  one Escape dismisses both values without an edit")
 
         evaluate("openPass(4)")
         wait_until(hint, True)
         run("press", "Tab")
-        run("press", "Tab")
         wait_until("written.length", 2)
         assert evaluate("[zone.value,badge.value,written]") == ["East", "Guest", ["zone", "badge"]]
-        print("PASS  consecutive Tabs write both fields once in preview order")
+        assert evaluate("[document.activeElement.id,zone.selectionStart,zone.selectionEnd]") == ["zone", 4, 4]
+        run("press", "Tab")
+        assert evaluate("[document.activeElement.id,written]") == ["badge", ["zone", "badge"]]
+        print("PASS  one Tab fills both fields, the next moves focus normally")
     finally:
         Fixture.release_score.set()
         if live:

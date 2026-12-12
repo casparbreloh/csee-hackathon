@@ -300,7 +300,7 @@ async fn tab_is_bound_to_the_initial_field_even_if_the_new_focus_is_also_in_the_
     };
     let trace = review.present(|form, _, _, _| {
         form.focus = "Reference".into();
-        carry::Key::Tab(2)
+        carry::Key::Tab
     });
     assert_eq!(trace.json()["outcome"], "context_changed");
     assert_eq!(trace.json()["write"]["calls"], 0);
