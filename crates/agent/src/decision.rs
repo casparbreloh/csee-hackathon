@@ -7,7 +7,7 @@ use rig_core::{
     providers::openai::OpenAI,
 };
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{Decision, Offer, Question, Request, Usage};
 
@@ -85,13 +85,16 @@ enum Choice {
     },
 }
 
-fn valid_question(question: &str, options: &[String]) -> bool {
+pub(crate) fn visible_chars(text: &str) -> impl Iterator<Item = char> {
     let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    text.chars().filter(move |&c| {
+        !ignorable.contains(c) && c != '\u{2800}' && (!c.is_control() || c.is_whitespace())
+    })
+}
+
+fn valid_question(question: &str, options: &[String]) -> bool {
     let key = |text: &str| {
-        text.chars()
-            .filter(|&c| {
-                !ignorable.contains(c) && c != '\u{2800}' && (!c.is_control() || c.is_whitespace())
-            })
+        visible_chars(text)
             .collect::<String>()
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -116,18 +119,16 @@ pub enum DecisionError {
     Incomplete,
 }
 
-pub(crate) async fn decide_inner(
+pub(crate) async fn complete<T: DeserializeOwned + JsonSchema>(
     client: &OpenAI,
     model: &str,
-    context: &Context,
+    context: &impl Serialize,
+    instructions: &str,
     usage: &mut Option<Usage>,
-) -> Result<Decision, DecisionError> {
-    let Some(selected) = context.eligible_selection() else {
-        return Ok(Decision::Wait);
-    };
+) -> Result<T, DecisionError> {
     let request = CompletionRequest::new(serde_json::to_string(context)?)
-        .preamble(INSTRUCTIONS)
-        .output_schema(schemars::schema_for!(Answer));
+        .preamble(instructions)
+        .output_schema(schemars::schema_for!(T));
     let usage = usage.insert(Usage::default());
     let reply = client
         .completion(model)
@@ -139,7 +140,25 @@ pub(crate) async fn decide_inner(
     if reply.stop() != StopReason::Stop {
         return Err(DecisionError::Incomplete);
     }
-    let answer: Answer = serde_json::from_str(&reply.text())?;
+    let text = reply.text();
+    if !text.trim_start().starts_with('{') {
+        return Err(DecisionError::Json(serde::de::Error::custom(
+            "expected a JSON object",
+        )));
+    }
+    Ok(serde_json::from_str(&text)?)
+}
+
+pub(crate) async fn decide_inner(
+    client: &OpenAI,
+    model: &str,
+    context: &Context,
+    usage: &mut Option<Usage>,
+) -> Result<Decision, DecisionError> {
+    let Some(selected) = context.eligible_selection() else {
+        return Ok(Decision::Wait);
+    };
+    let answer: Answer = complete(client, model, context, INSTRUCTIONS, usage).await?;
     Ok(match answer.decision {
         Choice::Wait => Decision::Wait,
         Choice::Ask { question, options } if valid_question(&question, &options) => {

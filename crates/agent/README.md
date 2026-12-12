@@ -10,6 +10,18 @@ A confirmed move requires an exact match on both ID and queue from a fresh read.
 
 For multiple desks, the first move or read that fails to verify stops later moves. If every desk initially verifies, Carry reads each earlier desk once more in order. The last desk already has a fresh read. A failed confirmation marks only that desk `Unverified`. These sequential checks cannot guarantee an atomic snapshot across apps.
 
+## Match categorical facts
+
+`match_example` returns a zero-based example index or `None`. A match grants no authority to act. Supply only trusted categorical labels and values. The matcher sends the fact maps verbatim, so keep IDs, paths, app data and executable values out of them.
+
+The replay reads one JSON object and prints a one-based `selection` or zero. This exact match prints `{"selection":2}` offline.
+
+```sh
+echo '{"current":{"drink":"tea"},"examples":[{"facts":{"drink":"coffee"}},{"facts":{"drink":"tea"}}]}' | cargo run --locked -p carry-agent --example replay_match
+```
+
+Empty evidence, blank fields or irregular spacing, invisible characters, inconsistent keys and duplicate examples yield zero locally. Duplicate JSON keys in a fact map are rejected. When valid facts have no exact match, replay stops unless you opt in with `-- --live`. That mode loads credentials at startup and makes at most one model request. Zero and out-of-range positions mean abstention. Malformed or incomplete replies fail the replay.
+
 ## Run the evaluation
 
 From the repository root, run the offline suite with no credentials. It exercises the schema, decision guards, simulated desk, scoring and a loopback Langfuse receiver.

@@ -8,10 +8,14 @@ pub fn context() -> Context {
 }
 
 pub fn response(choice: Value) -> Value {
+    completion(json!({"decision":choice}))
+}
+
+pub fn completion(answer: Value) -> Value {
     json!({
         "id": "resp_test", "model": "gpt-5.2", "status": "completed",
         "output": [{"type":"message", "id":"msg_test", "role":"assistant", "status":"completed",
-            "content":[{"type":"output_text","text":json!({"decision":choice}).to_string(),"annotations":[]}]}]
+            "content":[{"type":"output_text","text":answer.to_string(),"annotations":[]}]}]
     })
 }
 
