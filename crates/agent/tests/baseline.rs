@@ -87,6 +87,7 @@ async fn ask_and_wait_are_distinct_ui_decisions() {
         Decision::Wait
     ));
     for (options, expected) in [
+        (vec!["👩‍🔧", "✈️", "می‌روم"], vec!["👩‍🔧", "✈️", "می‌روم"]),
         (vec!["mW", "MW"], vec!["mW", "MW"]),
         (
             vec![" A.txt", "a.txt ", " New  file "],
@@ -108,6 +109,8 @@ async fn malformed_questions_do_not_interrupt() {
     for (question, options) in [
         ("  ", vec!["Yes", "No"]),
         ("\u{200b}", vec!["Yes", "No"]),
+        ("Ready\u{fff9}?", vec!["Yes", "No"]),
+        (question, vec!["Yes", "N\u{fffb}o"]),
         (question, vec![]),
         (question, vec!["Yes"]),
         (question, vec!["Yes", " ", "No"]),

@@ -37,7 +37,9 @@ pub(crate) fn objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         .collect())
 }
 
-fn edits<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<Vec<T>, D::Error> {
+pub(crate) fn edits<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Vec<T>, D::Error> {
     let values = objects(input)?;
     if values.is_empty() {
         return Err(serde::de::Error::custom("expected at least one edit"));

@@ -110,8 +110,18 @@ pub(crate) fn route_exact(
     })
 }
 
-fn values(facts: &Facts) -> Vec<Cow<'_, str>> {
-    facts.values().map(|value| NFC.normalize(value)).collect()
+pub(crate) fn comparable<'a>(facts: &'a Facts, current: &Facts) -> Option<Vec<Cow<'a, str>>> {
+    if facts.keys().ne(current.keys()) {
+        return None;
+    }
+    values(facts)
+}
+
+fn values(facts: &Facts) -> Option<Vec<Cow<'_, str>>> {
+    facts
+        .values()
+        .map(|value| valid(value).then(|| NFC.normalize(value)))
+        .collect()
 }
 
 impl MatchContext {
@@ -152,31 +162,30 @@ pub enum Matcher<'a> {
 
 impl Matcher<'_> {
     pub async fn select(self, context: &MatchContext) -> Result<Option<usize>, DecisionError> {
-        self.select_inner(context, &mut None).await
+        self.select_inner(context, &mut None, |_| true).await
     }
 
     pub(crate) async fn select_inner(
         self,
         context: &MatchContext,
         usage: &mut Option<Usage>,
+        available: impl Fn(usize) -> bool,
     ) -> Result<Option<usize>, DecisionError> {
         let Some(mut keys) = distinct(context.current.keys().map(String::as_str)) else {
             return Ok(None);
         };
-        if context.examples.is_empty()
-            || keys.is_empty()
-            || !context.current.values().all(|v| valid(v))
-        {
+        if context.examples.is_empty() || keys.is_empty() {
             return Ok(None);
         }
-        let current = values(&context.current);
+        let Some(current) = values(&context.current) else {
+            return Ok(None);
+        };
         let mut seen = HashSet::new();
         let mut exact = None;
         for (index, ExampleFacts { facts }) in context.examples.iter().enumerate() {
-            if facts.keys().ne(context.current.keys()) || !facts.values().all(|v| valid(v)) {
+            let Some(example) = comparable(facts, &context.current) else {
                 return Ok(None);
-            }
-            let example = values(facts);
+            };
             if example == current {
                 exact = Some(index);
             }
@@ -202,14 +211,17 @@ impl Matcher<'_> {
         }
         let projection = (!identity.is_empty()).then(|| context.project(identity));
         let request = projection.as_ref().map_or(context, |(input, _)| input);
-        if request.examples.is_empty() {
+        let candidate = |i: usize| {
+            let index = projection.as_ref().map_or(i, |(_, indices)| indices[i]);
+            (exact.is_none_or(|matched| matched == index) && available(index)).then_some(index)
+        };
+        if (0..request.examples.len()).find_map(candidate).is_none() {
             return Ok(None);
         }
         let Selection { selection } = complete(client, model, request, POLICY, usage).await?;
         Ok((selection as usize)
             .checked_sub(1)
             .filter(|&i| i < request.examples.len())
-            .map(|i| projection.as_ref().map_or(i, |(_, indices)| indices[i]))
-            .filter(|&i| exact.is_none_or(|matched| matched == i)))
+            .and_then(candidate))
     }
 }

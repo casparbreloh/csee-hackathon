@@ -1,3 +1,4 @@
+mod binding;
 mod credentials;
 mod decision;
 mod execute;
@@ -6,6 +7,7 @@ mod matching;
 mod plan;
 mod trace;
 
+pub use binding::{Preview, Routine};
 pub use credentials::{openai_client, project_openai_config};
 pub use execute::Applied;
 pub use langfuse::{ExportError, Langfuse};
