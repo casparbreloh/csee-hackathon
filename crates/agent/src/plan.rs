@@ -1,4 +1,53 @@
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+};
+use std::{fmt, marker::PhantomData};
+
+pub(crate) fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<T, D::Error> {
+    struct Named<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Named<T> {
+        type Value = T;
+
+        fn expecting(&self, out: &mut fmt::Formatter) -> fmt::Result {
+            out.write_str("an object with named fields")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    input.deserialize_map(Named(PhantomData))
+}
+
+#[derive(Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct Object<T>(#[serde(deserialize_with = "object")] T);
+
+pub(crate) fn objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Vec<T>, D::Error> {
+    Ok(Vec::<Object<T>>::deserialize(input)?
+        .into_iter()
+        .map(|value| value.0)
+        .collect())
+}
+
+fn edits<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<Vec<T>, D::Error> {
+    let values = objects(input)?;
+    if values.is_empty() {
+        return Err(serde::de::Error::custom("expected at least one edit"));
+    }
+    Ok(values)
+}
+
+fn alternative<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Action>, D::Error> {
+    Ok(Option::<Object<Action>>::deserialize(input)?.map(|value| value.0))
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "branch", rename_all = "snake_case", deny_unknown_fields)]
@@ -58,9 +107,11 @@ pub enum Target {
     Cells {
         table: String,
         row: String,
+        #[serde(deserialize_with = "edits")]
         values: Vec<Cell>,
     },
     Text {
+        #[serde(deserialize_with = "edits")]
         fields: Vec<Field>,
     },
     File {
@@ -81,18 +132,28 @@ impl Target {
 pub struct Change {
     pub app: String,
     pub summary: String,
+    #[serde(deserialize_with = "object")]
     pub target: Target,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
+    #[serde(deserialize_with = "object")]
     pub action: Action,
     pub reason: String,
     pub runs: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "alternative",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub alternative: Option<Action>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "objects",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub changes: Vec<Change>,
 }
 
@@ -110,6 +171,22 @@ pub enum Proposal {
     Wait {},
     Ask(Question),
     Offer(Plan),
+}
+
+impl Proposal {
+    pub fn from_json(bytes: &[u8]) -> serde_json::Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Input {
+            Scenario { expected: Object<Proposal> },
+            Bare(Proposal),
+        }
+        let Object(input) = serde_json::from_slice(bytes)?;
+        Ok(match input {
+            Input::Scenario { expected } => expected.0,
+            Input::Bare(proposal) => proposal,
+        })
+    }
 }
 
 impl Plan {
