@@ -97,6 +97,12 @@ impl Default for PurchaseTrigger {
 }
 
 impl PurchaseTrigger {
+    pub(crate) fn pending_request(&self) -> Option<(&str, &str)> {
+        self.engine
+            .binding()
+            .map(|item| (item.id.as_str(), item.event_id.as_str()))
+    }
+
     pub(crate) fn replay_context(&self) -> ReplayContext {
         ReplayContext::PurchaseReplayContext {
             schema_version: 1,

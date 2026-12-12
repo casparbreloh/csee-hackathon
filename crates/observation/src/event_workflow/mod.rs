@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     capture::Observation,
-    decision_step::{DecisionOutcome, DecisionProvider, DecisionRecord, Evidence},
+    decision_step::{DecisionOutcome, DecisionProvider, DecisionRecord, Evidence, HoldReason},
 };
 
 use self::config::{GateCheck, Path};
@@ -119,6 +119,40 @@ pub(crate) enum Check {
     Triggered(TriggerCandidate),
 }
 
+pub(crate) enum Transition<'a> {
+    Reset,
+    Expired(&'a str),
+    Bound {
+        event: &'a str,
+        waiting: &'a str,
+    },
+    Checking {
+        event: &'a str,
+        signal: &'a str,
+    },
+    Selected {
+        signal: &'a str,
+        branch: &'a str,
+        evidence: &'a [String],
+        continues: bool,
+    },
+    Held {
+        signal: &'a str,
+        reason: HoldReason,
+        event: &'a str,
+    },
+    Waiting {
+        signal: &'a str,
+        event: &'a str,
+    },
+    Mismatch {
+        signal: &'a str,
+        event: &'a str,
+        matching: bool,
+    },
+    Candidate(&'a TriggerCandidate),
+}
+
 impl WorkflowEngine {
     pub fn new(workflow: Workflow) -> Self {
         Self {
@@ -135,6 +169,14 @@ impl WorkflowEngine {
     }
 
     pub async fn ingest(&mut self, frame: &SignalFrame) -> io::Result<Option<TriggerCandidate>> {
+        self.ingest_with_progress(frame, |_| {}).await
+    }
+
+    pub(crate) async fn ingest_with_progress(
+        &mut self,
+        frame: &SignalFrame,
+        mut progress: impl FnMut(Transition<'_>),
+    ) -> io::Result<Option<TriggerCandidate>> {
         let event = &frame.event;
         let mut signals = HashMap::new();
         if frame.signals.iter().any(|signal| {
@@ -151,12 +193,26 @@ impl WorkflowEngine {
                 "invalid named signals for observation frame",
             ));
         }
-        if !self.advance(event).accept {
+        let advance = self.advance(event);
+        if advance.reset {
+            progress(Transition::Reset);
+        }
+        if !advance.accept {
             return Ok(None);
         }
-        self.expire_at(event.observed_at_ms);
+        if let Some(binding) = self.expire_at(event.observed_at_ms) {
+            progress(Transition::Expired(&binding.event_id));
+        }
         if let Some((name, value)) = signals.get_key_value(self.workflow.bind_signal.as_str()) {
             self.push(event, name, *value);
+            if self.pending.is_some() {
+                progress(Transition::Bound {
+                    event: &event.event_id,
+                    waiting: self.expected_signal(0),
+                });
+            } else {
+                progress(Transition::Reset);
+            }
         }
         while let Some(binding) = &self.pending {
             let gate = self.workflow.gates.get(binding.gate);
@@ -175,6 +231,10 @@ impl WorkflowEngine {
                         value: signal.value.clone(),
                     })
                     .collect();
+                progress(Transition::Checking {
+                    event: &event.event_id,
+                    signal: name,
+                });
                 let outcome = match &self.decisions {
                     DecisionMode::Disabled => {
                         DecisionOutcome::Hold(crate::decision_step::HoldReason::Disabled)
@@ -184,21 +244,69 @@ impl WorkflowEngine {
                         decision.evaluate(&evidence, Some(provider.as_ref())).await
                     }
                 };
-                if matches!(outcome, DecisionOutcome::Selected { branch, .. } if paths.get(&branch) == Some(&Path::Continue))
-                {
-                    self.pending.as_mut().unwrap().gate += 1;
-                    continue;
+                match outcome {
+                    DecisionOutcome::Selected {
+                        branch,
+                        evidence_ids,
+                    } => {
+                        let continues = paths.get(&branch) == Some(&Path::Continue);
+                        progress(Transition::Selected {
+                            signal: name,
+                            branch: &branch,
+                            evidence: &evidence_ids,
+                            continues,
+                        });
+                        if continues {
+                            let next = binding.gate + 1;
+                            self.pending.as_mut().unwrap().gate = next;
+                            progress(Transition::Waiting {
+                                signal: self.expected_signal(next),
+                                event: &event.event_id,
+                            });
+                            continue;
+                        }
+                    }
+                    DecisionOutcome::Hold(reason) => progress(Transition::Held {
+                        signal: name,
+                        reason,
+                        event: &event.event_id,
+                    }),
                 }
                 self.clear_binding();
                 break;
             }
+            let matching = gate.is_none();
             match self.push(event, name, *value) {
-                Check::Triggered(candidate) => return Ok(Some(candidate)),
-                Check::Progressed => {}
-                Check::Mismatch | Check::Ignored => break,
+                Check::Triggered(candidate) => {
+                    progress(Transition::Candidate(&candidate));
+                    return Ok(Some(candidate));
+                }
+                Check::Progressed => {
+                    let next = self.pending.as_ref().unwrap().gate;
+                    progress(Transition::Waiting {
+                        signal: self.expected_signal(next),
+                        event: &event.event_id,
+                    });
+                }
+                Check::Mismatch => {
+                    progress(Transition::Mismatch {
+                        signal: name,
+                        event: &event.event_id,
+                        matching,
+                    });
+                    break;
+                }
+                Check::Ignored => break,
             }
         }
         Ok(None)
+    }
+
+    fn expected_signal(&self, gate: usize) -> &str {
+        self.workflow
+            .gates
+            .get(gate)
+            .map_or(&self.workflow.match_signal, |gate| &gate.signal)
     }
 
     pub(crate) fn continues_with(&self, event: &Observation) -> bool {

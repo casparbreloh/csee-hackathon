@@ -7,6 +7,7 @@ import { EventDetails } from './event-details';
 import { RecordingControls } from './recording-controls';
 import { appName } from './observation';
 import { emptyFilters, useInspector } from './use-inspector';
+import { WorkflowTimeline } from './workflow-timeline';
 import './styles.css';
 
 function Inspector() {
@@ -36,9 +37,12 @@ function Inspector() {
       {state.connection === 'disconnected' && <div role="alert" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-1 text-xs text-red-800"><span>Stream disconnected. Buffered events are still available.</span><Button variant="subtle" size="xs" color="red" onClick={state.reconnect}>Reconnect</Button></div>}
       {state.captureError !== null && <div role="alert" className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"><strong>Capture stopped. </strong><span>{state.captureError}</span><span> Restart the inspector to resume capture.</span></div>}
       {state.gap && <p role="status" className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">Some events may be missing.</p>}
-      <div className="grid min-h-100 overflow-hidden rounded-lg border border-line bg-white shadow-xs lg:grid-cols-[minmax(0,1fr)_340px]">
-        <EventList visible={state.visible} total={state.events.length} selected={state.selected?.observation.event_id} paused={state.paused} focusRequest={focusRequest} onSelect={state.select} onToggle={state.togglePause} onClear={state.clear}/>
-        <EventDetails item={state.selected} buffered={buffered} onFollow={followEvidence}/>
+      <div className={state.workflow ? 'grid items-start gap-4 min-[900px]:grid-cols-[minmax(0,1fr)_minmax(280px,0.42fr)]' : undefined}>
+        <div className={`grid min-h-100 min-w-0 overflow-hidden rounded-lg border border-line bg-white shadow-xs ${state.workflow ? '2xl:grid-cols-[minmax(0,1fr)_250px]' : 'lg:grid-cols-[minmax(0,1fr)_340px]'}`}>
+          <EventList signalReplay={state.signalReplay} visible={state.visible} total={state.events.length} selected={state.selected?.observation.event_id} paused={state.paused} focusRequest={focusRequest} onSelect={state.select} onToggle={state.togglePause} onClear={state.clear}/>
+          <EventDetails item={state.selected} buffered={buffered} onFollow={followEvidence}/>
+        </div>
+        {state.workflow && <div className="row-start-1 min-[900px]:col-start-2"><WorkflowTimeline progress={state.workflow} buffered={new Set(buffered.keys())} onFollow={followEvidence}/></div>}
       </div>
     </main>
   </>;

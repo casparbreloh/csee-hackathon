@@ -311,6 +311,19 @@ impl InspectorDriver {
         )));
     }
 
+    #[track_caller]
+    pub fn should_restore_purchase_step(&mut self, label: &str, evidence: &[&str]) {
+        let (kind, status) = self.message();
+        assert_eq!(kind, "capture_status");
+        let step = status["workflow_progress"]["steps"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(step["label"], label);
+        assert_eq!(step["evidence"], serde_json::json!(evidence));
+    }
+
     pub fn publish_purchase_before_final_selection(&mut self) {
         self.replay = purchase_observations(include_str!("../fixtures/purchase/match.ndjson"));
         for event in &self.replay[..5] {

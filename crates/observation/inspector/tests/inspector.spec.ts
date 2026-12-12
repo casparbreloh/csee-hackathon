@@ -131,6 +131,33 @@ test('purchase mode is announced before any purchase observations arrive', async
   await inspector.shouldShowWaitingForEvents();
 });
 
+test('a configured workflow starts only when a request is bound and links to matching evidence', async () => {
+  await inspector.open(true);
+  await inspector.publishUnrelatedActivity('fixture:1');
+
+  await inspector.shouldShowWorkflowStep('Watching for a match');
+
+  await inspector.bindWorkflowRequest('fixture:2', 'P-104');
+  await inspector.shouldShowWorkflowStep('Waiting for the matching file');
+
+  await inspector.publishPurchaseDecision('fixture:3', 'triggered', ['fixture:2', 'fixture:3']);
+  await inspector.shouldShowWorkflowStep('Candidate ready');
+  await inspector.followWorkflowEvidence('fixture:2');
+
+  await inspector.shouldFocusSelectedRow('fixture:2');
+});
+
+test('named-signal replay renders an in-flight decision without inventing capture events', async () => {
+  await inspector.open(false, true);
+
+  await inspector.publishWorkflowProgress('Checking review evidence', 'pending');
+  await inspector.shouldShowWorkflowStep('Checking review evidence');
+
+  await inspector.publishWorkflowProgress('Decision timed out', 'held');
+  await inspector.shouldShowWorkflowStep('Decision timed out');
+  await inspector.shouldExplainUnavailableCapture();
+});
+
 test('ordinary selection changes remain inspectable without purchase mode', async () => {
   await inspector.open();
   await inspector.publishSelection('fixture:1');
@@ -236,6 +263,17 @@ test('an unannounced sequence gap prevents downloading the partial recording', a
   await inspector.publishSelectionAfterMissingEvent();
 
   await inspector.shouldMarkRecordingIncomplete('Events were missed.');
+});
+
+test('a recording gap does not hide the workflow hold', async () => {
+  await inspector.open(true);
+  await inspector.publishSelection('fixture:1');
+  await inspector.startRecording();
+
+  await inspector.publishPurchaseDecision('fixture:3', 'held', ['fixture:1'], 'stream_gap');
+
+  await inspector.shouldMarkRecordingIncomplete('Events were missed.');
+  await inspector.shouldShowWorkflowStep('Stream gap');
 });
 
 test('a recording that exceeds the byte limit cannot be downloaded', async () => {

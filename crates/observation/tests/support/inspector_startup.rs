@@ -33,10 +33,24 @@ impl InspectorStartup {
     }
 
     #[track_caller]
+    pub fn should_reject_signal_replay_without_workflow(&self) {
+        self.should_fail_with_args(
+            &["--signals", "trace.ndjson"],
+            &["--signals requires --workflow"],
+        );
+    }
+
+    #[track_caller]
     fn should_fail_with(&self, messages: &[&str]) {
+        self.should_fail_with_args(&["--profiles", "profiles.json"], messages);
+    }
+
+    #[track_caller]
+    fn should_fail_with_args(&self, args: &[&str], messages: &[&str]) {
         let mut inspector = Command::new(env!("CARGO_BIN_EXE_observation-inspector"))
             .current_dir(self.directory.path())
-            .args(["--profiles", "profiles.json", "--assets", "missing-assets"])
+            .args(args)
+            .args(["--assets", "missing-assets"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
