@@ -3,6 +3,7 @@ mod decision;
 mod draft;
 mod execute;
 mod langfuse;
+pub mod learn;
 pub mod live;
 mod matching;
 mod plan;
