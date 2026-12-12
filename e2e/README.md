@@ -82,7 +82,7 @@ Each run writes `target/e2e/<scenario>-<mode>-<timestamp>/` with `results.txt`, 
 | --- | --- |
 | status item | The item is in the menu bar and its description reads `Carry: watching` |
 | table offer, then Tab | Ghost cells appear for a new Orders sheet. Tab writes O-311, and the read-back matches. The shell keeps running. |
-| Recent | The menu lists `Verified in Numbers · just now`. Clicking it shows the receipt again. |
+| Recent | The menu lists `Verified in Numbers · just now`. Its submenu shows the receipt line `✓ Numbers · …`. The Cursor colour submenu is captured as a screenshot. |
 | text offer, then Esc | Without a restart, a new TextEdit document gets ghost text. Esc leaves it empty. |
 | Pause, trigger, Resume | While paused, switching apps offers nothing. Resume brings the offer back, and Tab writes the reminder. |
 | reset, then Esc | A fresh Orders sheet is offered again. Esc changes no rows. Only the two accepted offers wrote. |
@@ -90,7 +90,7 @@ Each run writes `target/e2e/<scenario>-<mode>-<timestamp>/` with `results.txt`, 
 | Permissions | The window lists every permission with its state |
 | Quit | **Quit Carry** exits with status 0 |
 
-Screenshots are cropped to the status item, the menu, the re-shown receipt and the Permissions window (`*-crop.png`).
+Screenshots are cropped to the status item, the menu, the Recent and Cursor colour submenus and the Permissions window (`*-crop.png`).
 
 ## What `live-loop` proves
 
@@ -109,10 +109,10 @@ Screenshots are cropped to the status item, the menu, the re-shown receipt and t
 
 | Mode | Proves |
 | --- | --- |
-| `cells-tab`, `text-tab` | The card appears and changes nothing by itself. Tab writes the change, Carry reports it verified, and the read-back from Numbers or TextEdit matches |
-| `cells-esc`, `text-esc` | Esc dismisses the card. The app is unchanged and no step ran |
-| `cells-stale`, `text-stale` | The routine file changes after the card appears. Tab reports `Something changed. Nothing was done.` The app is unchanged and no step ran |
-| `cells-edited` | O-311's Status changes in Numbers after the card appears, while the routine stays the same. The adapter's precheck reports `ContextChanged`, and the user's value remains |
+| `cells-tab`, `text-tab` | The ghost and marker appear and change nothing by themselves. Tab writes the change, Carry reports it verified, and the read-back from Numbers or TextEdit matches |
+| `cells-esc`, `text-esc` | Esc dismisses the marker. The app is unchanged and no step ran |
+| `cells-stale`, `text-stale` | The routine file changes after the marker appears. Tab reports `Something changed. Nothing was done.` The app is unchanged and no step ran |
+| `cells-edited` | O-311's Status changes in Numbers after the marker appears, while the routine stays the same. The adapter's precheck reports `ContextChanged`, and the user's value remains |
 
 ## Add a scenario
 

@@ -5,7 +5,7 @@ use super::{
 use agent_desktop_core::Rect;
 use carry_agent::{
     Change, Field, Target,
-    text::{Form, Slot, fields, same_label},
+    text::{Form, Slot, same_label},
 };
 use carry_desktop::native::Accessibility;
 use objc2::MainThreadMarker;
@@ -82,17 +82,10 @@ pub(super) fn probe(mtm: MainThreadMarker) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(500));
     };
-    let shown = locate(&mut surface, &change)?
-        .into_iter()
-        .zip(fields(&change))
-        .filter_map(|(area, field)| area.map(|area| (area, field)))
-        .collect::<Vec<_>>();
-    for (area, field) in &shown {
-        println!(
-            "Ghost text for {} at x {:.0}, y {:.0}, {:.0} × {:.0}",
-            field.label, area.x, area.y, area.width, area.height
-        );
-    }
-    ui::linger(ui::ghost_text(&shown, mtm), 10.);
+    let areas = locate(&mut surface, &change)?;
+    let (ghosts, stops) = super::offer::shown(&change, &areas, mtm);
+    ui::Offer::new(ghosts, stops, mtm)
+        .ok_or("Couldn’t place ghost text in the focused window")?
+        .linger(10.);
     Ok(())
 }

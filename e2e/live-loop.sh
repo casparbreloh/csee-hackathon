@@ -143,7 +143,7 @@ check "the offer changes nothing by itself" $?
 press tab
 wait_count '^Both changes verified$' 1 20
 check "Tab: both changes verified" $? "$(grep -E '^(Numbers|Finder|Both|Something|Couldn)' "$LOG" | tail -3)"
-nap 0.4
+nap 0.1
 shot cross-app-receipt
 [ "$(queue 5)" = "Vendor review" ] && [ -f "$DEMO/Vendor review/P-104.txt" ] && ! in_intake P-104.txt
 check "read back: P-104 queued and filed in Vendor review" $? "$(queue 5); $(ls "$DEMO/Vendor review" | paste -sd, -)"

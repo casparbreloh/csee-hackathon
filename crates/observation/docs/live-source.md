@@ -7,10 +7,13 @@
 | Item | Use |
 | --- | --- |
 | `WatchConfig::new(profiles).with_workflow(workflow)` | Add workflows; `with_decisions(workflow, mode)` adds one with a decision mode. Workflows run independently over the same frames. |
-| `WatchConfig::on_trigger(wake)` | Optional. The worker calls `wake` right after it queues each trigger. Callers that own an event loop use it to wake up and `try_recv` at once instead of polling. `wake` runs on the worker thread; keep it short. |
+| `WatchConfig::with_changes(changes)` | Optional [change capture](change-capture.md): committed field, Numbers cell and file-move changes as `ChangeEvent`s. Capture accepts it with no workflow. |
+| `WatchConfig::on_trigger(wake)` | Optional. The worker calls `wake` right after it queues each trigger or change. Callers that own an event loop use it to wake up and `try_recv` at once instead of polling. `wake` runs on the worker thread; keep it short. |
 | `LiveSource::capture(config, request_permission)` | Starts opt-in scoped capture on a worker thread. Mail sampling is on only if a workflow waits for `mail.request_id`. |
 | `LiveSource::replay_observations(config, reader, interval)` | Replays Observation NDJSON or an [Inspector recording](inspector.md#record-and-replay) from its capture context. |
 | `LiveSource::replay_signals(config, reader, interval)` | Replays `SignalFrame` NDJSON, for example signals from [app profiles](app-profiles.md). |
+| `LiveSource::replay_changes(config, reader, interval)` | Replays `ChangeEvent` NDJSON through the change receiver. |
+| `recv_change_timeout(duration)`, `try_recv_change()` | Next `ChangeEvent`, from a second receiver. Changes don't expire. |
 | `recv_timeout(duration)`, `try_recv()` | Next fresh `Trigger`. A candidate past its `expires_at_ms` is dropped on receipt (wall clock live, replay cursor in replay). |
 | `pause()`, `resume()`, `stop()`, `status()`, `wait(timeout)` | Pause stops the native helper and clears pending runs; resume starts a new capture session. Drop also stops. `wait` blocks until a replay finishes, stops or fails; then `try_recv` judges staleness at the final cursor. |
 | `progress()` | One `WorkflowProgress` per workflow: `state` (`watching`, `pending`, `held`, `candidate`) and the latest steps with labels, signal names and evidence IDs. |

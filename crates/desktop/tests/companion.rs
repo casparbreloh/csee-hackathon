@@ -33,7 +33,7 @@ fn run(flags: &[&str], events: Value) -> String {
 
 #[test]
 fn the_companion_opens_without_a_model_or_desktop_session() {
-    let tree = render(json!([]));
+    let tree = run(&["--companion"], json!([]));
     assert!(tree.contains("Choose a window"));
     assert!(tree.contains("Carry"));
 }
@@ -83,13 +83,21 @@ fn the_browser_path_names_its_destination_and_headless_actions_stay_isolated() {
 }
 
 #[test]
-fn usage_separates_the_default_local_app_from_opt_in_actions_and_blocks_unattended_input() {
+fn usage_separates_the_companion_from_opt_in_actions_and_blocks_unattended_input() {
     let binary = env!("CARGO_BIN_EXE_carry-desktop");
     let usage = Command::new(binary).arg("--help").output().unwrap();
     assert!(usage.status.success());
     let text = String::from_utf8(usage.stdout).unwrap();
-    assert!(text.contains("--ai") && text.contains("--browser"));
+    assert!(text.contains("--companion") && text.contains("--ai") && text.contains("--browser"));
     assert_eq!(text.contains("--finder"), cfg!(target_os = "macos"));
+    assert!(!text.contains("--card"));
+    #[cfg(target_os = "macos")]
+    {
+        assert!(text.contains("--shell --live"));
+        let bare = Command::new(binary).env_clear().output().unwrap();
+        assert!(bare.status.success());
+        assert_eq!(bare.stdout, text.as_bytes());
+    }
     for flags in [
         &["--script", "actions.json"][..],
         &["--inspect", "open"],

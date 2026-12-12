@@ -2,13 +2,13 @@ use super::{
     super::{
         Result, Settled,
         numbers::Numbers,
-        offer::{adapter, bundle, preview},
-        ui::{self, Card, Pick, Tone},
+        offer::{adapter, bundle, locate, staged},
+        ui::{self, Pick},
     },
     Watch, wake,
 };
 use carry_agent::{
-    Adapter, Change, OfferExit,
+    Adapter, Change, OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Staged},
     table::Sheet,
     text::{Form, Slot},
@@ -20,7 +20,6 @@ use carry_desktop::{
 };
 use carry_observation::live_source::{LiveSource, SourceStatus};
 use objc2::MainThreadMarker;
-use objc2_foundation::NSPoint;
 use std::{
     env,
     error::Error,
@@ -29,7 +28,6 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const CARD_WIDTH: f64 = 420.;
 const SAFETY: Duration = Duration::from_secs(3);
 
 struct Native {
@@ -141,12 +139,12 @@ fn sync(source: &LiveSource, coordinator: &mut Coordinator) -> u64 {
     now_ms()
 }
 
-fn title(changes: &[Change]) -> String {
-    changes
-        .iter()
-        .map(|change| change.summary.as_str())
-        .collect::<Vec<_>>()
-        .join(" and ")
+fn declined(title: &str) -> Receipt {
+    Receipt {
+        title: title.into(),
+        lines: Vec::new(),
+        verified: false,
+    }
 }
 
 impl Watch for Live {
@@ -205,55 +203,33 @@ impl Watch for Live {
         progress(&self.source.progress(), self.coordinator.waiting())
     }
 
-    async fn offer(&mut self, staged: Staged, mtm: MainThreadMarker) -> Result<Option<Settled>> {
-        let first = &staged.changes()[0];
-        let app = bundle(&first.app);
-        let rows = items(staged.changes(), |row| {
-            ui::fits(row, CARD_WIDTH - 56., 12., mtm)
-        });
-        let (Some(app), Some(rows)) = (app, rows) else {
+    async fn offer(&mut self, candidate: Staged, mtm: MainThreadMarker) -> Result<Option<Settled>> {
+        let first = &candidate.changes()[0];
+        let Some(app) = bundle(&first.app) else {
             println!("Carry stays quiet");
             return Ok(None);
         };
-        let mut anchor = ui::preview_anchor(mtm);
-        let areas = if first.target.in_place()
-            && let Ok(mut kind) = adapter(first)
-        {
-            wake::timed("locate", || kind.locate(first)).ok()
-        } else {
-            None
-        };
+        let areas = wake::timed("locate", || locate(first)).unwrap_or_default();
         let Some(offered) = self
             .coordinator
-            .present(staged, &mut self.desk, |coordinator| {
+            .present(candidate, &mut self.desk, |coordinator| {
                 sync(&self.source, coordinator)
             })
         else {
             return Ok(None);
         };
         let first = &offered.changes()[0];
-        let mut panels = Vec::new();
-        if let Some(areas) = areas {
-            if let Some(area) = areas.iter().flatten().next() {
-                anchor = NSPoint::new(area.x + area.width / 2., area.y + area.height + 8.);
-            }
-            panels.extend(preview(first, &areas, mtm));
-        }
-        for row in &rows {
+        let mut shown = staged(first, &areas, mtm);
+        for row in items(offered.changes(), |_| true).unwrap_or_default() {
             println!("Offer · {row}");
         }
         for change in offered.changes() {
             println!("Offer change: {}", serde_json::to_string(change)?);
         }
         println!("Offer shown: {} changes", offered.changes().len());
-        let mut card = Card::preview(title(offered.changes()), rows, "", offered.runs());
-        card.badge = "Tab ⇥";
-        card.tone = Tone::Offer;
-        card.lines.push("Esc dismiss".into());
-        panels.push(ui::panel(anchor, &card, mtm));
         wake::mark("offer drawn");
         let summary = format!("{} · {}", first.app, first.summary);
-        let (settled, trace) = match ui::hold_keys(&app, panels, false, false)? {
+        let (settled, trace) = match shown.hold(&app, false, mtm)? {
             Pick::Primary => {
                 self.desk.stage = "tab";
                 let built = |change: &Change| {
@@ -270,13 +246,13 @@ impl Watch for Live {
                         for (change, result) in done.changes.iter().zip(&done.applied) {
                             println!("{}: {} · {result:?}", change.app, change.summary);
                         }
-                        Card::applied(&done.changes, &done.applied)
+                        done.receipt()
                     }
-                    Err(Declined::Changed) => Card::receipt(CHANGED, false),
-                    Err(Declined::Unread) => Card::receipt(UNREAD, false),
+                    Err(Declined::Changed) => declined(CHANGED),
+                    Err(Declined::Unread) => declined(UNREAD),
                 };
                 println!("{}", receipt.title);
-                ui::show(anchor, &receipt, 3., mtm);
+                shown.settle(receipt.verified, mtm);
                 (
                     Some(Settled {
                         offer: summary,
@@ -287,14 +263,17 @@ impl Watch for Live {
             }
             Pick::Dismissed => {
                 println!("Dismissed");
+                shown.close();
                 (None, offered.end(OfferExit::Dismissed))
             }
             Pick::TimedOut => {
                 println!("Timed out");
+                shown.close();
                 (None, offered.end(OfferExit::TimedOut))
             }
-            Pick::Interrupted | Pick::Alternative | Pick::All => {
+            Pick::Interrupted | Pick::All => {
                 println!("Interrupted");
+                shown.close();
                 (None, offered.end(OfferExit::Superseded))
             }
         };

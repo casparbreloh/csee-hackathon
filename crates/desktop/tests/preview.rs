@@ -92,8 +92,8 @@ fn one_character_too_large_for_a_row_suppresses_the_card() {
 }
 
 #[test]
-fn the_passive_move_quotes_each_component_without_changing_live_offers() {
-    use carry_desktop::preview::Ghost;
+fn one_known_cell_is_ghosted_and_a_linked_file_move_rides_along() {
+    use carry_desktop::preview::ghost_cell;
 
     let Proposal::Offer(mut plan) = Proposal::from_json(include_bytes!(
         "../../agent/tests/fixtures/p104-two-changes.json"
@@ -101,36 +101,22 @@ fn the_passive_move_quotes_each_component_without_changing_live_offers() {
     .unwrap() else {
         unreachable!()
     };
-    assert_eq!(
-        Ghost::Offer.cell(&plan).unwrap().1,
-        [
-            "Tab accept · Esc dismiss",
-            "+ also moves P-104.txt to Vendor review in Finder",
-            "like 2 past runs"
-        ]
-    );
-    let mut note = |name: &str, to: &str| {
-        plan.changes[1].target = Target::File {
-            name: name.into(),
-            from: "Intake".into(),
-            to: to.into(),
+    assert_eq!(ghost_cell(&plan).unwrap().value, "Vendor review");
+    let mut edit = |change: &dyn Fn(&mut carry_agent::Cell)| {
+        let Target::Cells { values, .. } = &mut plan.changes[0].target else {
+            unreachable!()
         };
-        Ghost::Preview
-            .cell(&plan)
-            .map(|(_, chip)| chip[1].replace('\u{200c}', "").replace('\u{a0}', " "))
+        change(&mut values[0]);
+        ghost_cell(&plan).is_some()
     };
-    assert_eq!(
-        note("A to", "B").unwrap(),
-        r#"+ also moves "A to" to "B" in "Finder""#
-    );
-    assert_eq!(
-        note("A", "to B").unwrap(),
-        r#"+ also moves "A" to "to B" in "Finder""#
-    );
-    assert_ne!(note("A to\u{200c} B", "C"), note("A", "B to\u{200c} C"));
-    assert_ne!(note("A\u{a0}to\u{a0}B", "C"), note("A", "B\u{a0}to\u{a0}C"));
-    assert!(note("A\"", "B").is_none());
-    assert!(note("A", "B\nC").is_none());
+    assert!(!edit(&|cell| cell.guessed = true));
+    assert!(!edit(&|cell| {
+        cell.guessed = false;
+        cell.value = " ".into();
+    }));
+    assert!(edit(&|cell| cell.value = "Vendor review".into()));
+    plan.changes[1] = draft("Mail", "Subject");
+    assert!(ghost_cell(&plan).is_none());
 }
 
 #[test]

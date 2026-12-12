@@ -1,6 +1,6 @@
 # The Carry companion
 
-Start `cargo run --locked -p carry-desktop` and choose **Try an example**. These images come from Rune rendering the real practice flow with fictional data. The example uses an in-memory form.
+Start `cargo run --locked -p carry-desktop -- --companion` and choose **Try an example**. These images come from Rune rendering the real practice flow with fictional data. The example uses an in-memory form.
 
 | Start | Review |
 | --- | --- |

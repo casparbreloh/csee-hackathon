@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::{
     capture::Observation,
+    changes::ChangeConfig,
     event_workflow::{
         DecisionMode, NamedSignal, SignalFrame, Transition, TriggerCandidate, Workflow,
         WorkflowEngine, WorkflowLabels,
@@ -33,6 +34,7 @@ pub struct WatchConfig {
     profiles: RequestProfiles,
     workflows: Vec<(Workflow, DecisionMode)>,
     wake: Option<Wake>,
+    changes: Option<ChangeConfig>,
 }
 
 impl WatchConfig {
@@ -41,11 +43,17 @@ impl WatchConfig {
             profiles,
             workflows: Vec::new(),
             wake: None,
+            changes: None,
         }
     }
 
     pub fn on_trigger(mut self, wake: impl Fn() + Send + Sync + 'static) -> Self {
         self.wake = Some(Arc::new(wake));
+        self
+    }
+
+    pub fn with_changes(mut self, changes: ChangeConfig) -> Self {
+        self.changes = Some(changes);
         self
     }
 
@@ -59,8 +67,10 @@ impl WatchConfig {
     }
 
     pub(crate) fn check_capturable(&self) -> io::Result<()> {
-        if self.workflows.is_empty() {
-            return Err(invalid_input("live capture needs at least one workflow"));
+        if self.workflows.is_empty() && self.changes.is_none() {
+            return Err(invalid_input(
+                "live capture needs at least one workflow or change capture",
+            ));
         }
         for (workflow, decisions) in &self.workflows {
             if matches!(decisions, DecisionMode::Live(_)) {
@@ -94,6 +104,10 @@ impl WatchConfig {
 
     pub(crate) fn take_wake(&mut self) -> Option<Wake> {
         self.wake.take()
+    }
+
+    pub(crate) fn changes(&self) -> Option<&ChangeConfig> {
+        self.changes.as_ref()
     }
 }
 

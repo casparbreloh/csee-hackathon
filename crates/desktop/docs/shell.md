@@ -20,7 +20,7 @@ A template SF Symbol shows the state at a glance. Its accessibility description 
 | needs permission | `lock.trianglebadge.exclamationmark` | Accessibility is missing, so nothing is offered |
 | error | `exclamationmark.triangle` | The last poll or offer failed. The next healthy poll clears it. |
 
-The menu shows the state line, **Pause Carry** / **Pause for 1 hour** (or **Resume**), **Recent** (the last 5 receipts, newest first, each with the receipt title, the app's change summary and a relative time; clicking one shows the receipt card again), **Permissions…** and **Quit Carry** (⌘Q).
+The menu shows the state line, **Pause Carry** / **Pause for 1 hour** (or **Resume**), **Recent** (the last 5 receipts, newest first, each with the receipt title, the app's change summary and a relative time; its submenu lists every receipt line, or the title when there are none), **Cursor colour** (six presets with a colour dot and a check mark on the active one; see [the marker](marker.md)), **Permissions…** and **Quit Carry** (⌘Q).
 
 **Resume looks again.** Resuming, by hand or when the hour runs out, re-arms the watch source, so an offer that is still due shows again, even one dismissed before the pause. While paused, the source isn't polled at all.
 
