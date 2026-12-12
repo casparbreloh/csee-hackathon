@@ -1,4 +1,4 @@
-use std::{io::Cursor, time::Duration};
+use std::{io::Cursor, sync::mpsc, time::Duration};
 
 use carry_observation::{
     capture::{AppIdentity, CaptureSession, Change, NativeEvent, Observation, Selection},
@@ -474,4 +474,40 @@ impl DecisionProvider for Silent {
     fn decide<'a>(&'a self, _: &'a DecisionRequest) -> ProviderReply<'a> {
         Box::pin(std::future::pending())
     }
+}
+
+fn woken(workflows: &[&str]) -> (WatchConfig, mpsc::Receiver<()>) {
+    let (wake, woke) = mpsc::channel();
+    let config = config(workflows).on_trigger(move || {
+        let _ = wake.send(());
+    });
+    (config, woke)
+}
+
+#[test]
+fn a_queued_trigger_wakes_its_reader_and_is_ready_at_once() {
+    let (config, woke) = woken(&[MAIL_NUMBERS, NUMBERS_FINDER]);
+    let source = LiveSource::replay_signals(
+        config,
+        Cursor::new(HANDOFF_SIGNALS.to_owned()),
+        Duration::ZERO,
+    );
+
+    woke.recv_timeout(DEADLINE).unwrap();
+    let first = source.try_recv().unwrap();
+
+    assert_eq!(first.candidate.workflow_id, "mail-to-numbers");
+}
+
+#[test]
+fn each_delivered_trigger_wakes_once_and_a_quiet_stream_never_wakes() {
+    let (config, woke) = woken(&[MAIL_NUMBERS, NUMBERS_FINDER]);
+    let run = Run::signals(config, HANDOFF_SIGNALS);
+    assert_eq!(run.triggers.len(), 2);
+    assert_eq!(woke.try_iter().count(), 2);
+
+    let (config, woke) = woken(&[AMBIGUOUS]);
+    let run = Run::signals(config, AMBIGUOUS_SIGNALS);
+    run.should_stay_quiet();
+    assert_eq!(woke.try_iter().count(), 0);
 }

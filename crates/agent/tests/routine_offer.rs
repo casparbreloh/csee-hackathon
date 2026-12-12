@@ -542,3 +542,16 @@ async fn an_unpresented_preview_is_neither_an_offer_nor_a_dismissal() {
         assert!(!body.contains("Returns desk"));
     }
 }
+
+#[tokio::test]
+async fn confirming_a_stale_prepared_routine_marks_its_trace_superseded() {
+    let (result, mut trace) = Trace::prepare_routine(Matcher::Identity, routine(CELLS)).await;
+    let prepared = result.unwrap().unwrap();
+    let changed = routine(&CELLS.replace("Returns desk", "Front desk"));
+    assert!(trace.confirm(prepared, changed).is_none());
+    assert!(trace.superseded());
+    let (scores, body) = exported(&trace).await;
+    assert!(scores.is_empty());
+    assert!(body.contains("superseded"));
+    assert!(!body.contains("Returns desk"));
+}

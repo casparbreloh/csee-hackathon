@@ -1,5 +1,5 @@
 use crate::{
-    Change, Executed, Matcher, OfferExit, Routine, RoutineOffer, Trace, text::Slot,
+    Change, Executed, Matcher, OfferExit, Prepared, Routine, RoutineOffer, Trace, text::Slot,
     text::same_label,
 };
 use carry_observation::{
@@ -229,6 +229,12 @@ impl RoutineTemplate {
         self.slots.first().map_or("", SlotTemplate::app)
     }
 
+    fn reads_focus(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| matches!(slot, SlotTemplate::Text { .. }))
+    }
+
     fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Routine, u64)> {
         let History {
             app,
@@ -342,6 +348,7 @@ struct Pending {
     identity: Identity,
     evidence: Evidence,
     deadline_ms: u64,
+    tried: bool,
 }
 
 struct Context {
@@ -352,17 +359,29 @@ struct Context {
     deadline_ms: u64,
 }
 
+enum Work {
+    Build(Routine),
+    Prepared(Box<(Prepared, Trace)>),
+}
+
 pub struct Ready {
     context: Context,
     key: Key,
-    routine: Routine,
+    work: Work,
 }
 
 pub struct Decided {
     context: Context,
     key: Key,
-    offer: Option<RoutineOffer>,
+    prepared: Option<Prepared>,
     trace: Option<Trace>,
+}
+
+struct Warm {
+    context: Context,
+    key: Key,
+    prepared: Prepared,
+    trace: Trace,
 }
 
 pub struct Offered {
@@ -404,6 +423,7 @@ impl Offered {
 pub struct Coordinator {
     templates: Vec<RoutineTemplate>,
     pending: Option<Pending>,
+    warm: Option<Warm>,
     in_flight: Option<Identity>,
     generation: u64,
     decided: HashSet<Key>,
@@ -458,11 +478,15 @@ impl Coordinator {
         let kept = self.in_flight.as_ref() == Some(&identity)
             || self.pending.as_ref().is_some_and(|pending| {
                 pending.identity == identity && pending.deadline_ms >= matched_ms
+            })
+            || self.warm.as_ref().is_some_and(|warm| {
+                warm.context.identity == identity && warm.context.deadline_ms >= matched_ms
             });
         if kept {
             return true;
         }
         self.generation += 1;
+        self.warm = None;
         self.pending = Some(Pending {
             template,
             identity,
@@ -473,6 +497,7 @@ impl Coordinator {
                 evidence_event_ids: trigger.candidate.evidence_event_ids,
             },
             deadline_ms: trigger.candidate.expires_at_ms,
+            tried: false,
         });
         true
     }
@@ -481,10 +506,20 @@ impl Coordinator {
         self.pending
             .as_ref()
             .map(|pending| self.templates[pending.template].anchor())
+            .or_else(|| {
+                self.warm
+                    .as_ref()
+                    .map(|warm| warm.context.template.anchor())
+            })
+    }
+
+    pub fn prepared(&self) -> bool {
+        self.warm.is_some()
     }
 
     pub fn interrupt(&mut self) {
         self.pending = None;
+        self.warm = None;
         self.in_flight = None;
         self.generation += 1;
     }
@@ -497,14 +532,37 @@ impl Coordinator {
     }
 
     pub fn due<D: Desk>(&mut self, desk: &mut D, now_ms: u64) -> Option<Ready> {
-        let pending = self.pending.as_ref()?;
+        if let Some(warm) = &self.warm {
+            if now_ms > warm.context.deadline_ms || warm.context.generation != self.generation {
+                self.warm = None;
+            } else if !desk.frontmost(warm.context.template.anchor()) {
+                return None;
+            } else {
+                let Warm {
+                    context,
+                    key,
+                    prepared,
+                    trace,
+                } = self.warm.take()?;
+                self.in_flight = Some(context.identity.clone());
+                return Some(Ready {
+                    context,
+                    key,
+                    work: Work::Prepared(Box::new((prepared, trace))),
+                });
+            }
+        }
+        let pending = self.pending.as_mut()?;
         if now_ms > pending.deadline_ms {
             self.pending = None;
             return None;
         }
         let template = &self.templates[pending.template];
         if !desk.frontmost(template.anchor()) {
-            return None;
+            if pending.tried || template.reads_focus() {
+                return None;
+            }
+            pending.tried = true;
         }
         let Identity { item, session, .. } = &pending.identity;
         let (routine, revision) = template.build(item, session, desk)?;
@@ -527,33 +585,28 @@ impl Coordinator {
                 deadline_ms: pending.deadline_ms,
             },
             key,
-            routine,
+            work: Work::Build(routine),
         })
     }
 
-    pub async fn decide<D: Desk>(
-        ready: Ready,
-        desk: &mut D,
-        model: Option<Matcher<'_>>,
-    ) -> Decided {
-        let Ready {
-            context,
-            key,
-            routine,
-        } = ready;
-        let (template, item, session) = (
-            &context.template,
-            context.identity.item.as_str(),
-            context.identity.session.as_str(),
-        );
-        let fallback = model.filter(|m| template.model && matches!(m, Matcher::Description { .. }));
-        let (result, trace) =
-            Trace::live_offer(routine, fallback, || template.fresh(item, session, desk)).await;
+    pub async fn decide(ready: Ready, model: Option<Matcher<'_>>) -> Decided {
+        let Ready { context, key, work } = ready;
+        let (result, trace) = match work {
+            Work::Prepared(warm) => {
+                let (prepared, trace) = *warm;
+                (Ok(Some(prepared)), trace)
+            }
+            Work::Build(routine) => {
+                let fallback = model
+                    .filter(|m| context.template.model && matches!(m, Matcher::Description { .. }));
+                Trace::prepare_with_fallback(Matcher::Identity, fallback, routine).await
+            }
+        };
         Decided {
             context,
             key,
             trace: result.is_ok().then_some(trace),
-            offer: result.ok().flatten(),
+            prepared: result.ok().flatten(),
         }
     }
 
@@ -577,32 +630,44 @@ impl Coordinator {
         let Decided {
             context,
             key,
-            offer,
+            prepared,
             trace,
         } = decided;
         if self.in_flight.as_ref() == Some(&context.identity) {
             self.in_flight = None;
         }
-        let trace = trace?;
-        let Some(offer) = offer else {
-            if context.generation == self.generation && !trace.superseded() {
+        let mut trace = trace?;
+        let Some(prepared) = prepared else {
+            if context.generation == self.generation {
                 self.remember(key);
             }
             return None;
         };
-        let exit = if context.generation != self.generation {
-            Some(OfferExit::ContextChanged)
-        } else if now_ms > context.deadline_ms {
-            Some(OfferExit::TimedOut)
-        } else if !desk.frontmost(context.template.anchor()) {
-            Some(OfferExit::ContextChanged)
-        } else {
-            None
-        };
-        if let Some(exit) = exit {
-            offer.end(exit);
+        if context.generation != self.generation || now_ms > context.deadline_ms {
             return None;
         }
+        let anchor = context.template.anchor();
+        if !desk.frontmost(anchor) {
+            self.warm = Some(Warm {
+                context,
+                key,
+                prepared,
+                trace,
+            });
+            return None;
+        }
+        let Identity { item, session, .. } = &context.identity;
+        let current = context.template.fresh(item, session, desk);
+        if current.is_some() && !desk.frontmost(anchor) {
+            self.warm = Some(Warm {
+                context,
+                key,
+                prepared,
+                trace,
+            });
+            return None;
+        }
+        let offer = trace.confirm(prepared, current)?;
         self.remember(key);
         self.links
             .push_back((trace.id().to_owned(), context.evidence.clone()));

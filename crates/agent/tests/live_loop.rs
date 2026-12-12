@@ -1,6 +1,7 @@
 use axum::{Json, Router, http::StatusCode, routing::post};
 use carry_agent::{
-    Adapter, Applied, Change, Executed, Langfuse, Matcher, OfferExit, Outcome, Target, Trace,
+    Adapter, Applied, Change, Executed, Langfuse, Matcher, OfferExit, OpenAI, Outcome, Target,
+    Trace,
     live::{Coordinator, Declined, Desk, LiveConfig, Offered, RoutineTemplate},
     table::{Edit, Sheet, Table},
     text::{Form, Slot, Text},
@@ -382,7 +383,7 @@ async fn offered(
     now_ms: u64,
 ) -> Option<Offered> {
     let ready = coordinator.due(office, now_ms)?;
-    let decided = Coordinator::decide(ready, office, None).await;
+    let decided = Coordinator::decide(ready, None).await;
     coordinator.settle(decided, office, now_ms)
 }
 
@@ -601,7 +602,7 @@ async fn switching_items_during_a_delayed_decision_offers_nothing_stale() {
 
     coordinator.observe(first);
     let ready = coordinator.due(&mut office, 1_500).unwrap();
-    let late = Coordinator::decide(ready, &mut office, None);
+    let late = Coordinator::decide(ready, None);
     coordinator.observe(second);
     let decided = late.await;
     assert!(coordinator.settle(decided, &mut office, 2_400).is_none());
@@ -875,17 +876,26 @@ async fn langfuse_body(trace: &Trace) -> String {
     bodies.lock().unwrap().clone()
 }
 
-#[tokio::test]
-async fn trigger_facts_never_reach_the_model_or_langfuse() {
+fn model_fixture() -> (Vec<RoutineTemplate>, OpenAI, RecordingHttpClient) {
     let template = NUMBERS_FINDER_ROUTINE.replacen("\"slots\"", "\"model\": true, \"slots\"", 1);
     let templates = vec![RoutineTemplate::from_json(template.as_bytes()).unwrap()];
     let http = RecordingHttpClient::new(completion(json!({"selection": 1})).to_string());
     let client = OpenAIConfig::new("test").connect(http.clone());
-    let model = Matcher::Description {
-        client: &client,
+    (templates, client, http)
+}
+
+fn description(client: &OpenAI) -> Matcher<'_> {
+    Matcher::Description {
+        client,
         model: "test-model",
         identity: &[],
-    };
+    }
+}
+
+#[tokio::test]
+async fn trigger_facts_never_reach_the_model_or_langfuse() {
+    let (templates, client, http) = model_fixture();
+    let model = description(&client);
 
     let mut office = office();
     office.front("Numbers");
@@ -894,7 +904,7 @@ async fn trigger_facts_never_reach_the_model_or_langfuse() {
     let mut local = Coordinator::new(self::templates());
     local.observe(trigger.clone());
     let ready = local.due(&mut office, 1_700).unwrap();
-    let decided = Coordinator::decide(ready, &mut office, Some(model)).await;
+    let decided = Coordinator::decide(ready, Some(model)).await;
     assert!(local.settle(decided, &mut office, 1_700).is_none());
     assert!(
         http.requests().is_empty(),
@@ -904,7 +914,7 @@ async fn trigger_facts_never_reach_the_model_or_langfuse() {
     let mut coordinator = Coordinator::new(templates.clone());
     coordinator.observe(trigger.clone());
     let ready = coordinator.due(&mut office, 1_700).unwrap();
-    let decided = Coordinator::decide(ready, &mut office, Some(model)).await;
+    let decided = Coordinator::decide(ready, Some(model)).await;
     let offer = coordinator.settle(decided, &mut office, 1_700).unwrap();
     let requests = http.requests();
     assert_eq!(requests.len(), 1);
@@ -924,7 +934,7 @@ async fn trigger_facts_never_reach_the_model_or_langfuse() {
     let mut coordinator = Coordinator::new(templates);
     coordinator.observe(trigger.clone());
     let ready = coordinator.due(&mut office, 1_700).unwrap();
-    let decided = Coordinator::decide(ready, &mut office, Some(model)).await;
+    let decided = Coordinator::decide(ready, Some(model)).await;
     let offer = coordinator.settle(decided, &mut office, 1_700).unwrap();
     assert_eq!(
         http.requests().len(),
@@ -967,25 +977,232 @@ fn a_live_config_pairs_each_workflow_with_the_routine_it_starts() {
     assert!(error.to_string().contains("mail-to-numbers"), "{error}");
 }
 
+fn reads(office: &Shared) -> usize {
+    office.0.borrow().reads
+}
+
+#[tokio::test]
+async fn a_trigger_away_from_the_anchor_prepares_so_its_return_needs_one_fresh_read() {
+    let mut office = office();
+    office.front("Finder");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(numbers_then_finder("P-302").triggers(&ALL).remove(0));
+
+    assert!(
+        offered(&mut coordinator, &mut office, 1_700)
+            .await
+            .is_none()
+    );
+    assert_eq!(coordinator.waiting(), Some("Numbers"));
+    let prepared = reads(&office);
+    assert_eq!(prepared, 1, "history is read while Finder is in front");
+    for now in [2_000, 5_000, 9_000] {
+        assert!(offered(&mut coordinator, &mut office, now).await.is_none());
+    }
+    assert_eq!(reads(&office), prepared, "waiting reads nothing");
+
+    office.front("Numbers");
+    let offer = offered(&mut coordinator, &mut office, 9_500).await.unwrap();
+    assert_eq!(reads(&office), prepared + 1, "only the fresh read remains");
+    assert_eq!(offer.changes().len(), 2);
+    assert_eq!(coordinator.waiting(), None);
+    assert!(office.log().is_empty(), "nothing is written before Tab");
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    assert!(verified(&done.unwrap().applied));
+    assert_eq!(office.cell("P-302", "Queue"), "Purchasing");
+}
+
+#[tokio::test]
+async fn a_row_changed_while_prepared_is_reread_and_offers_nothing_stale() {
+    let mut office = office();
+    office.front("Finder");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(numbers_then_finder("P-302").triggers(&ALL).remove(0));
+    assert!(
+        offered(&mut coordinator, &mut office, 1_700)
+            .await
+            .is_none()
+    );
+
+    office.set("P-302", "Queue", "Purchasing");
+    office.front("Numbers");
+    assert!(
+        offered(&mut coordinator, &mut office, 2_000)
+            .await
+            .is_none()
+    );
+    assert!(
+        offered(&mut coordinator, &mut office, 2_100)
+            .await
+            .is_none()
+    );
+    assert_eq!(coordinator.waiting(), None);
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn changed_history_drops_the_prepared_match_and_allows_a_new_trigger_for_the_same_row() {
+    let (templates, client, http) = model_fixture();
+    let model = description(&client);
+    let mut office = office();
+    office.front("Finder");
+    let mut coordinator = Coordinator::new(templates);
+    let trigger = numbers_then_finder("P-303").triggers(&ALL).remove(0);
+    coordinator.observe(trigger.clone());
+    let ready = coordinator.due(&mut office, 1_700).unwrap();
+    let decided = Coordinator::decide(ready, Some(model)).await;
+    assert!(coordinator.settle(decided, &mut office, 1_700).is_none());
+    assert!(coordinator.prepared());
+
+    office.set("P-100", "Category", "Special vendor");
+    office.front("Numbers");
+    let ready = coordinator.due(&mut office, 2_000).unwrap();
+    let decided = Coordinator::decide(ready, Some(model)).await;
+    assert!(coordinator.settle(decided, &mut office, 2_000).is_none());
+    assert!(http.requests().is_empty());
+    assert_eq!(coordinator.waiting(), None);
+    assert_eq!(reads(&office), 2);
+
+    coordinator.observe(trigger);
+    let offer = offered(&mut coordinator, &mut office, 2_100).await.unwrap();
+    assert_eq!(offer.runs(), 1);
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_new_item_or_a_pause_drops_the_prepared_decision() {
+    let mut office = office();
+    office.front("Finder");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(numbers_then_finder("P-301").triggers(&ALL).remove(0));
+    assert!(
+        offered(&mut coordinator, &mut office, 1_700)
+            .await
+            .is_none()
+    );
+    coordinator.observe(
+        Stream::new()
+            .select(2_000, "Numbers", "P-302")
+            .select(2_300, "Finder", "P-302.txt")
+            .triggers(&ALL)
+            .remove(0),
+    );
+    office.front("Numbers");
+    let offer = offered(&mut coordinator, &mut office, 2_400).await.unwrap();
+    let shown = serde_json::to_string(offer.changes()).unwrap();
+    assert!(
+        shown.contains("P-302") && !shown.contains("P-301"),
+        "{shown}"
+    );
+    offer.end(OfferExit::Dismissed);
+
+    let mut office = self::office();
+    office.front("Finder");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(numbers_then_finder("P-303").triggers(&ALL).remove(0));
+    assert!(
+        offered(&mut coordinator, &mut office, 1_700)
+            .await
+            .is_none()
+    );
+    coordinator.interrupt();
+    assert_eq!(coordinator.waiting(), None);
+    office.front("Numbers");
+    let before = reads(&office);
+    assert!(
+        offered(&mut coordinator, &mut office, 1_800)
+            .await
+            .is_none()
+    );
+    assert_eq!(reads(&office), before);
+}
+
+#[tokio::test]
+async fn a_routine_that_reads_a_form_waits_for_its_app_before_reading() {
+    let template = RoutineTemplate::from_json(
+        json!({
+            "schema_version": 1,
+            "workflow_id": "finder-to-numbers",
+            "history": {"app": "Numbers", "table": TABLE, "facts": ["Category"], "values": ["Supplier"]},
+            "slots": [{"kind": "text", "app": "Forms", "fields": [
+                {"label": "Vendor", "column": "Supplier", "rule": {"current": "Supplier"}}
+            ]}]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut office = office();
+    office
+        .0
+        .borrow_mut()
+        .fields
+        .push(("Vendor".into(), String::new()));
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(vec![template]);
+    coordinator.observe(
+        Stream::new()
+            .select(1_000, "Finder", "P-303.txt")
+            .select(1_200, "Numbers", "P-303")
+            .triggers(&[FINDER_NUMBERS])
+            .remove(0),
+    );
+    assert!(
+        offered(&mut coordinator, &mut office, 1_300)
+            .await
+            .is_none()
+    );
+    assert_eq!(reads(&office), 0);
+    assert_eq!(coordinator.waiting(), Some("Forms"));
+    office.front("Forms");
+    assert!(
+        offered(&mut coordinator, &mut office, 1_400)
+            .await
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_model_decision_is_made_ahead_and_not_repeated_on_return() {
+    let (templates, client, http) = model_fixture();
+    let model = description(&client);
+    let mut office = office();
+    office.front("Finder");
+    office.set("P-303", "Category", "Brand-new supplier");
+    let mut coordinator = Coordinator::new(templates);
+    coordinator.observe(numbers_then_finder("P-303").triggers(&ALL).remove(0));
+
+    let ready = coordinator.due(&mut office, 1_700).unwrap();
+    let decided = Coordinator::decide(ready, Some(model)).await;
+    assert!(coordinator.settle(decided, &mut office, 1_700).is_none());
+    assert_eq!(http.requests().len(), 1);
+
+    office.front("Numbers");
+    let ready = coordinator.due(&mut office, 2_000).unwrap();
+    let decided = Coordinator::decide(ready, Some(model)).await;
+    let offer = coordinator.settle(decided, &mut office, 2_000).unwrap();
+    assert_eq!(http.requests().len(), 1, "the return reuses the decision");
+    assert_eq!(offer.changes().len(), 2);
+    let trace = offer.end(OfferExit::Dismissed);
+    assert!(trace.model_called());
+    assert_eq!(
+        coordinator.evidence(trace.id()).unwrap().workflow_id,
+        "numbers-to-finder"
+    );
+}
+
 #[tokio::test]
 async fn losing_the_window_before_presentation_does_not_send_an_exact_match_to_the_model() {
-    let source = NUMBERS_FINDER_ROUTINE.replacen("\"slots\"", "\"model\": true, \"slots\"", 1);
-    let mut coordinator =
-        Coordinator::new(vec![RoutineTemplate::from_json(source.as_bytes()).unwrap()]);
-    let http = RecordingHttpClient::new(completion(json!({"selection": 1})).to_string());
-    let client = OpenAIConfig::new("test").connect(http.clone());
-    let model = Matcher::Description {
-        client: &client,
-        model: "test-model",
-        identity: &[],
-    };
+    let (templates, client, http) = model_fixture();
+    let mut coordinator = Coordinator::new(templates);
+    let model = description(&client);
     let mut office = office();
     office.front("Numbers");
     let trigger = numbers_then_finder("P-303").triggers(&ALL).remove(0);
     coordinator.observe(trigger.clone());
     let ready = coordinator.due(&mut office, 1700).unwrap();
     office.0.borrow_mut().unreadable = true;
-    let decided = Coordinator::decide(ready, &mut office, Some(model)).await;
+    let decided = Coordinator::decide(ready, Some(model)).await;
     assert!(coordinator.settle(decided, &mut office, 1800).is_none());
     assert!(
         http.requests().is_empty(),

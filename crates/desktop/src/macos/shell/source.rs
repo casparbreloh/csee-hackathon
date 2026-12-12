@@ -90,7 +90,7 @@ impl Scenarios {
 impl Watch for Scenarios {
     type Due = Due;
 
-    fn due(&mut self) -> Result<Option<Due>> {
+    async fn due(&mut self) -> Result<Option<Due>> {
         let mut found = None;
         for index in 0..self.plans.len() {
             match Self::ready(&self.plans[index]) {

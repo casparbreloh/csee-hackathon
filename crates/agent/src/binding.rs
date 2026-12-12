@@ -140,6 +140,10 @@ impl Preview<'_> {
         self.runs
     }
 
+    pub(crate) fn into_changes(self) -> Vec<Change> {
+        self.changes
+    }
+
     pub fn changes_at(&self, current: &Routine) -> Option<&[Change]> {
         (self.routine == current).then_some(&self.changes)
     }
