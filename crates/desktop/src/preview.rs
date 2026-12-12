@@ -1,4 +1,6 @@
-use carry_agent::{Cell, Change, Matcher, Plan, Routine, Target};
+use carry_agent::{
+    Adapter, Cell, Change, Executed, Matcher, OfferExit, Plan, Routine, RoutineOffer, Target, Trace,
+};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -216,6 +218,12 @@ fn layout(
 pub struct Suggestion {
     pub items: Vec<String>,
     pub runs: usize,
+    pub offer: RoutineOffer,
+    pub trace: Trace,
+}
+
+fn parse(bytes: std::io::Result<Vec<u8>>) -> Option<Routine> {
+    bytes.ok().and_then(|bytes| Routine::from_json(&bytes).ok())
 }
 
 pub async fn suggest(
@@ -223,20 +231,29 @@ pub async fn suggest(
     fits: impl Fn(&str) -> bool,
 ) -> Result<Option<Suggestion>, Box<dyn std::error::Error>> {
     let routine = Routine::from_json(&read()?).map_err(|_| "Invalid routine JSON")?;
-    let Some(preview) = routine.preview(Matcher::Identity).await? else {
+    let (offer, trace) = Trace::offer_routine(Matcher::Identity, routine, || parse(read())).await;
+    let Some(offer) = offer? else {
         return Ok(None);
     };
-    let Some(fresh) = read()
-        .ok()
-        .and_then(|bytes| Routine::from_json(&bytes).ok())
-    else {
-        return Ok(None);
+    Ok(items(offer.changes(), fits).map(|items| Suggestion {
+        items,
+        runs: offer.runs(),
+        offer,
+        trace,
+    }))
+}
+
+pub const CHANGED: &str = "Something changed. Nothing was done.";
+pub const UNREAD: &str = "Couldn’t recheck the offer. Nothing was done.";
+
+pub fn accept<'s, E: 's>(
+    offer: RoutineOffer,
+    read: impl FnOnce() -> std::io::Result<Vec<u8>>,
+    adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
+) -> Result<Executed<E>, &'static str> {
+    let Some(current) = parse(read()) else {
+        offer.end(OfferExit::RefreshError);
+        return Err(UNREAD);
     };
-    Ok(preview
-        .changes_at(&fresh)
-        .and_then(|changes| items(changes, fits))
-        .map(|items| Suggestion {
-            items,
-            runs: preview.runs(),
-        }))
+    offer.accept(&current, adapter).ok_or(CHANGED)
 }

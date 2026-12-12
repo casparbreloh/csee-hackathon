@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-trait Kind: Adapter<Error = Box<dyn Error>> {
+pub(super) trait Kind: Adapter<Error = Box<dyn Error>> {
     fn locate(&mut self, change: &Change) -> Result<Vec<Option<Area>>>;
 }
 
@@ -48,7 +48,7 @@ impl Kind for Numbers {
     }
 }
 
-fn adapter(change: &Change) -> Result<Box<dyn Kind>> {
+pub(super) fn adapter(change: &Change) -> Result<Box<dyn Kind>> {
     match &change.target {
         Target::Text { .. } => Ok(Box::new(Fill(Text::new(Accessibility::of(Some(
             &change.app,

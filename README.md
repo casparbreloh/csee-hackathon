@@ -80,7 +80,9 @@ A `Proposal` can be `wait`, `ask` (`question` and up to three `options`) or `off
 cargo run --locked -p carry-desktop -- --suggest crates/agent/tests/fixtures/routine-preview.json
 ```
 
-Pass a trusted [routine snapshot](#replay-a-typed-routine-offline). Carry matches demonstrations locally and rereads the file before showing a read-only card. The sample shows R2’s lane, guessed seat (`?`) and file destination, with the number of matching runs. Incomplete, unmatched or changed snapshots stay quiet. No model, telemetry, shortcuts or edits are involved.
+Pass a trusted [routine snapshot](#replay-a-typed-routine-offline). Carry matches demonstrations locally and rereads the file before it shows the offer card. The sample shows R2’s lane, guessed seat (`?`) and file destination, with the number of matching runs. Incomplete, unmatched, ambiguous or changed snapshots stay quiet. No model is called.
+
+Keys work while the first change’s app is frontmost. Esc closes the card and writes nothing. Tab rereads the file. If the snapshot changed or the reread fails, nothing is written. Otherwise the shared executor applies each change through its target kind's adapter: cells in Numbers, or text fields in any app found through Accessibility. Before anything is written, every adapter checks the app still holds each change's `before` value. Each change is then read back, and the receipt shows what verified. File moves have no generic adapter yet, so a file change fails its check and nothing is written. With Langfuse configured, the trace exports only target kinds, timings and the outcome.
 
 ## Replay a purchase trigger offline
 

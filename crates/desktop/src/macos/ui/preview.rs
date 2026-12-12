@@ -1,13 +1,16 @@
 use super::{
-    Area, Card, WIDTH,
+    Area, Card, Pick, Tone, WIDTH,
     draw::{fits, linger, show},
     ghost::{chip_width, ghost},
+    keys::accept,
 };
-use carry_agent::Proposal;
-use carry_desktop::preview::{self, Ghost, items};
+use crate::macos::offer::{adapter, bundle};
+use carry_agent::{Adapter, OfferExit, Proposal};
+use carry_desktop::preview::{self, Ghost, Suggestion, items};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
 use objc2_foundation::NSPoint;
+use std::error::Error;
 
 fn preview_anchor(mtm: MainThreadMarker) -> NSPoint {
     let width = NSScreen::screens(mtm).objectAtIndex(0).frame().size.width;
@@ -15,10 +18,57 @@ fn preview_anchor(mtm: MainThreadMarker) -> NSPoint {
 }
 
 pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::Result<()> {
+    let read = || std::fs::read(path);
     let fits_row = |row: &str| fits(row, WIDTH - 56., 12., mtm);
-    if let Some(result) = preview::suggest(|| std::fs::read(path), fits_row).await? {
-        let card = Card::preview("Suggested changes".into(), result.items, "", result.runs);
-        show(preview_anchor(mtm), &card, 6., mtm);
+    let Some(Suggestion {
+        items,
+        runs,
+        offer,
+        trace,
+    }) = preview::suggest(read, fits_row).await?
+    else {
+        println!("Carry stays quiet");
+        return Ok(());
+    };
+    let focused = &offer.changes()[0].app;
+    let app = bundle(focused).ok_or_else(|| format!("Open {focused} first"))?;
+    for item in &items {
+        println!("Offer · {item}");
+    }
+    let mut card = Card::preview("Suggested changes".into(), items, "", runs);
+    card.badge = "Tab ⇥";
+    card.tone = Tone::Offer;
+    card.lines.push("Esc dismiss".into());
+    let anchor = preview_anchor(mtm);
+    match accept(&app, anchor, &card, false, mtm)? {
+        Pick::Primary => {
+            let built = |change: &_| {
+                adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
+            };
+            let result = match preview::accept(offer, read, built) {
+                Ok(done) => {
+                    for (change, result) in done.changes.iter().zip(&done.applied) {
+                        println!("{}: {} · {result:?}", change.app, change.summary);
+                    }
+                    Card::applied(&done.changes, &done.applied)
+                }
+                Err(message) => Card::receipt(message, false),
+            };
+            println!("{}", result.title);
+            show(anchor, &result, 3., mtm);
+        }
+        Pick::Dismissed => {
+            println!("Dismissed");
+            offer.end(OfferExit::Dismissed);
+        }
+        Pick::TimedOut => {
+            println!("Timed out");
+            offer.end(OfferExit::TimedOut);
+        }
+        Pick::Interrupted | Pick::Alternative | Pick::All => println!("Interrupted"),
+    }
+    if let Err(error) = trace.export_if_configured().await {
+        eprintln!("{error}");
     }
     Ok(())
 }

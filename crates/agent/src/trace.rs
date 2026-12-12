@@ -1,6 +1,6 @@
 use crate::{
     Change, Context, Decision, DecisionError, ExportError, Langfuse, Matcher, OpenAI, Outcome,
-    Preview, Request, Routine, decision, execute::Effect, matching,
+    Preview, Request, Routine, RoutineOffer, decision, execute::Effect, matching,
 };
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
@@ -164,6 +164,35 @@ impl Trace {
             Err(_) => ("error", Vec::new()),
         };
         (result, measurement.finish(kind, Details::Routine(kinds)))
+    }
+
+    pub async fn offer_routine(
+        matcher: Matcher<'_>,
+        routine: Routine,
+        fresh: impl FnOnce() -> Option<Routine>,
+    ) -> (Result<Option<RoutineOffer>, DecisionError>, Self) {
+        let (result, mut trace) = Self::decide_routine(matcher, &routine).await;
+        let bound = match result {
+            Ok(Some(preview)) => fresh().and_then(|current| {
+                let changes = preview.changes_at(&current)?.to_vec();
+                Some((
+                    current,
+                    changes,
+                    preview.runs(),
+                    preview.source_id().to_owned(),
+                ))
+            }),
+            Ok(None) => None,
+            Err(error) => return (Err(error), trace),
+        };
+        let offer = bound.map(|(routine, changes, runs, source_id)| RoutineOffer {
+            feedback: trace.resolution(),
+            routine,
+            changes,
+            runs,
+            source_id,
+        });
+        (Ok(offer), trace)
     }
 
     pub async fn decide(
