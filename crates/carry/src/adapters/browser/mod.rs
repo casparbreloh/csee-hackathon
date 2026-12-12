@@ -113,12 +113,13 @@ impl Browser {
                 return None;
             }
         }
-        let hint = if input["suggest"].is_array() {
-            HINT
+        let (hint, suggest) = if input["suggest"].is_array() {
+            (HINT, "hint")
         } else {
-            "null"
+            ("", "null")
         };
-        let script = format!("{SCRIPT}({input}, {hint})");
+        let script =
+            format!("(() => {{\n{SCRIPT}\n{hint}\nreturn observe({input}, {suggest});\n}})()");
         let mut data = self.command(Some(&script)).await?;
         (data["lifecycle"]["reused"] == true).then(|| data["result"].take())
     }
