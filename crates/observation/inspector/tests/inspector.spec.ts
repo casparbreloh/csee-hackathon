@@ -35,6 +35,14 @@ test('combined filters hide unmatched events and reset restores the buffer', asy
   await inspector.shouldShowDetails('fixture:4');
 });
 
+test('app choices are alphabetical regardless of capitalization', async () => {
+  await inspector.open();
+  await inspector.publishApp('Zulu', 1);
+  await inspector.publishApp('alpha', 2);
+
+  await inspector.shouldShowAppChoices(['alpha', 'Zulu']);
+});
+
 test('pause freezes the view while capture continues and resume reveals arrivals', async () => {
   await inspector.openWithEvents(['fixture:1']);
   await inspector.pause();

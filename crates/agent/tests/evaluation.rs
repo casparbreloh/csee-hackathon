@@ -66,6 +66,9 @@ async fn offline(command: &mut Command, base: &str, live: bool) -> std::process:
     let calls = root.join("git.calls");
     fs::write(&calls, []).unwrap();
     command.env_clear().env("PATH", root);
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
     if command.as_std().get_current_dir().is_none() {
         command.current_dir(root);
     }
@@ -560,6 +563,19 @@ async fn invalid_live_identity_rejects_the_whole_batch_before_scoring_silence() 
         "invalid identity for routine fixture 1",
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_missing_routine_fixture_rejects_the_whole_batch_without_leaking_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("Private-first.json");
+    let missing = dir.path().join("Private-missing.json");
+    std::fs::write(&first, routine().to_string()).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"));
+    command.arg("--routine").arg(first).arg(missing);
+
+    assert_rejected(&mut command, "cannot read routine fixture 2").await;
 }
 
 #[tokio::test]

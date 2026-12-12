@@ -3,7 +3,7 @@
 use carry_agent::{Adapter, Applied, Change, Outcome};
 use carry_desktop::{
     filing::Root,
-    preview::{Targets, accept, suggest},
+    preview::{Targets, UNREAD, accept_file, suggest_file},
 };
 use std::{fs, io, path::Path};
 
@@ -26,21 +26,18 @@ fn bound(root: &Root, change: &Change) -> io::Result<Box<dyn Adapter<Error = io:
 async fn a_routine_file_move_is_applied_and_read_back_by_the_generic_adapter() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = desk(dir.path())?;
-    let shown = suggest(|| Ok(ROUTINE.as_bytes().to_vec()), |_| true)
-        .await
-        .unwrap()
-        .unwrap();
+    let routine = dir.path().join("routine.json");
+    fs::write(&routine, ROUTINE)?;
+
+    let shown = suggest_file(&routine, |_| true).await.unwrap().unwrap();
     assert_eq!(
         shown.items.concat(),
         r#"Finder · "Take-23.wav" · "Imports" → "Voices""#
     );
     let mut targets = Targets::bind(shown.offer.changes(), |change| bound(&root, change))?;
-    let done = accept(
-        shown.offer,
-        || Ok(ROUTINE.as_bytes().to_vec()),
-        |change| targets.take(change),
-    )
-    .unwrap();
+    let done = accept_file(shown.offer, &routine, |change| targets.take(change))
+        .await
+        .unwrap();
     assert!(matches!(
         done.applied[..],
         [Applied::Outcome(Outcome::Verified)]
@@ -56,17 +53,14 @@ async fn a_routine_file_move_into_an_occupied_name_moves_nothing() -> io::Result
     let dir = tempfile::tempdir()?;
     let root = desk(dir.path())?;
     fs::write(dir.path().join("Voices/Take-23.wav"), b"occupied")?;
-    let shown = suggest(|| Ok(ROUTINE.as_bytes().to_vec()), |_| true)
-        .await
-        .unwrap()
-        .unwrap();
+    let routine = dir.path().join("routine.json");
+    fs::write(&routine, ROUTINE)?;
+
+    let shown = suggest_file(&routine, |_| true).await.unwrap().unwrap();
     let mut targets = Targets::bind(shown.offer.changes(), |change| bound(&root, change))?;
-    let done = accept(
-        shown.offer,
-        || Ok(ROUTINE.as_bytes().to_vec()),
-        |change| targets.take(change),
-    )
-    .unwrap();
+    let done = accept_file(shown.offer, &routine, |change| targets.take(change))
+        .await
+        .unwrap();
     assert!(matches!(
         done.applied[..],
         [Applied::Outcome(Outcome::ContextChanged)]
@@ -80,12 +74,31 @@ async fn a_routine_file_move_into_an_occupied_name_moves_nothing() -> io::Result
 }
 
 #[tokio::test]
+async fn a_disappearing_routine_file_prevents_the_previewed_move() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = desk(dir.path())?;
+    let routine = dir.path().join("routine.json");
+    fs::write(&routine, ROUTINE)?;
+    let shown = suggest_file(&routine, |_| true).await.unwrap().unwrap();
+
+    let mut targets = Targets::bind(shown.offer.changes(), |change| bound(&root, change))?;
+    fs::remove_file(&routine)?;
+    let result = accept_file(shown.offer, &routine, |change| targets.take(change)).await;
+
+    assert!(matches!(result, Err(UNREAD)));
+    assert_eq!(fs::read(dir.path().join("Imports/Take-23.wav"))?, BYTES);
+    assert!(!dir.path().join("Voices/Take-23.wav").exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn tab_cannot_move_a_changed_file_or_a_replacement_with_identical_bytes() -> io::Result<()> {
     for replace in [false, true] {
         let dir = tempfile::tempdir()?;
         let root = desk(dir.path())?;
-        let read = || Ok(ROUTINE.as_bytes().to_vec());
-        let shown = suggest(read, |_| true).await.unwrap().unwrap();
+        let routine = dir.path().join("routine.json");
+        fs::write(&routine, ROUTINE)?;
+        let shown = suggest_file(&routine, |_| true).await.unwrap().unwrap();
         let mut targets = Targets::bind(shown.offer.changes(), |change| bound(&root, change))?;
         let source = dir.path().join("Imports/Take-23.wav");
         let edited = b"Fictional interview edit.\n";
@@ -96,7 +109,9 @@ async fn tab_cannot_move_a_changed_file_or_a_replacement_with_identical_bytes() 
         } else {
             fs::write(&source, edited)?;
         }
-        let done = accept(shown.offer, read, |change| targets.take(change)).unwrap();
+        let done = accept_file(shown.offer, &routine, |change| targets.take(change))
+            .await
+            .unwrap();
         assert!(
             matches!(
                 done.applied[..],
@@ -138,8 +153,12 @@ async fn a_stale_companion_file_blocks_the_table_and_form_before_either_write() 
     let source = dir.path().join("Intake/R2.pdf");
     fs::write(&source, BYTES)?;
     let root = Root::open(dir.path())?;
-    let read = || Ok(include_bytes!("../../agent/tests/fixtures/routine-preview.json").to_vec());
-    let shown = suggest(read, |_| true).await.unwrap().unwrap();
+    let routine = dir.path().join("routine.json");
+    fs::write(
+        &routine,
+        include_bytes!("../../agent/tests/fixtures/routine-preview.json"),
+    )?;
+    let shown = suggest_file(&routine, |_| true).await.unwrap().unwrap();
     let build = |change: &Change| {
         if matches!(change.target, carry_agent::Target::File { .. }) {
             bound(&root, change)
@@ -149,7 +168,9 @@ async fn a_stale_companion_file_blocks_the_table_and_form_before_either_write() 
     };
     let mut targets = Targets::bind(shown.offer.changes(), build)?;
     fs::write(&source, b"A different document")?;
-    let done = accept(shown.offer, read, |change| targets.take(change)).unwrap();
+    let done = accept_file(shown.offer, &routine, |change| targets.take(change))
+        .await
+        .unwrap();
     assert!(matches!(
         done.applied[..],
         [
