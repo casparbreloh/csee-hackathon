@@ -148,8 +148,12 @@ jobs:
       - name: Generate Rust coverage
         if: env.SONAR_ENABLED == 'true'
         run: |
-          cargo llvm-cov --locked --workspace --lcov --output-path target/sonar.lcov
-          test -s target/sonar.lcov
+          cargo llvm-cov --locked --workspace --lcov --output-path target/sonar-raw.lcov
+          awk -v prefix="SF:$(pwd -P)/" '
+            index($0, prefix) == 1 { $0 = "SF:" substr($0, length(prefix) + 1) }
+            { print }
+          ' target/sonar-raw.lcov > target/sonar.lcov
+          grep -q '^SF:crates/' target/sonar.lcov
 
       - name: Test doctests
         if: env.SONAR_ENABLED == 'true'
