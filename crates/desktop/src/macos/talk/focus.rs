@@ -1,6 +1,9 @@
 use super::super::{Result, numbers::apple_script, text::Accessibility};
 use carry_agent::{request::Focus, text::Form};
-use carry_desktop::talk::selection;
+use carry_desktop::{
+    speech::{hints as short, table_hints},
+    talk::selection,
+};
 use objc2_app_kit::NSWorkspace;
 
 const SEPARATOR: char = '\u{1f}';
@@ -42,7 +45,9 @@ pub(in crate::macos) fn front_app() -> Option<String> {
         .map(|name| name.to_string())
 }
 
-fn numbers() -> Result<Option<Focus>> {
+type Grid = (String, String, Vec<Vec<String>>);
+
+fn grid() -> Result<Option<Grid>> {
     let reply = apple_script(SCRIPT).map_err(|reason| format!("Numbers focus failed: {reason}"))?;
     let mut parts = reply.split(SEPARATOR);
     let (Some(table), Some(range), Some(across)) = (parts.next(), parts.next(), parts.next())
@@ -58,16 +63,41 @@ fn numbers() -> Result<Option<Focus>> {
         .chunks(across)
         .map(<[String]>::to_vec)
         .collect::<Vec<_>>();
-    let Some((rows, column)) = selection(&grid, range) else {
+    Ok(Some((table.to_owned(), range.to_owned(), grid)))
+}
+
+fn numbers() -> Result<Option<Focus>> {
+    let Some((table, range, grid)) = grid()? else {
+        return Ok(None);
+    };
+    let Some((rows, column)) = selection(&grid, &range) else {
         return Ok(None);
     };
     Ok(Some(Focus::Table {
         app: "Numbers".into(),
-        table: table.to_owned(),
+        table,
         columns: grid[0].clone(),
         rows,
         column,
     }))
+}
+
+pub(in crate::macos) fn hints() -> Result<Vec<String>> {
+    let Some(app) = front_app() else {
+        return Ok(Vec::new());
+    };
+    if app == "Numbers" {
+        return Ok(grid()?
+            .map(|(_, range, grid)| table_hints(&grid, &range))
+            .unwrap_or_default());
+    }
+    let slots = Form::slots(&mut Accessibility::of(Some(&app))?)?;
+    Ok(short(
+        slots
+            .iter()
+            .filter(|slot| !slot.secure)
+            .flat_map(|slot| [&slot.label, &slot.value]),
+    ))
 }
 
 pub(in crate::macos) fn focus() -> Result<Option<Focus>> {
