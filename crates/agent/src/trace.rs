@@ -34,9 +34,14 @@ pub(crate) enum Details {
 }
 
 #[derive(Debug, Default)]
-pub struct Approval(Weak<OnceLock<Feedback>>);
+pub(crate) struct Resolution(Weak<OnceLock<Feedback>>);
 
-impl Approval {
+pub struct Approval<'a> {
+    pub(crate) feedback: Resolution,
+    pub(crate) changes: &'a [Change],
+}
+
+impl Resolution {
     pub(crate) fn record(self, feedback: Feedback) {
         if let Some(slot) = self.0.upgrade() {
             let _ = slot.set(feedback);
@@ -119,21 +124,24 @@ impl Measurement {
             },
         );
         if let Some(Decision::Offer(offer)) = result {
-            offer.feedback = trace.approval();
+            offer.feedback = trace.resolution();
         }
         trace
     }
 }
 
 impl Trace {
-    fn approval(&mut self) -> Approval {
-        Approval(Arc::downgrade(self.feedback.get_or_insert_default()))
+    fn resolution(&mut self) -> Resolution {
+        Resolution(Arc::downgrade(self.feedback.get_or_insert_default()))
     }
 
-    pub fn scenario(changes: &[Change]) -> (Self, Approval) {
+    pub fn scenario(changes: &[Change]) -> (Self, Approval<'_>) {
         let kinds = changes.iter().map(|change| change.target.kind()).collect();
         let mut trace = Measurement::start(0).finish("offer", Details::Routine(kinds));
-        let approval = trace.approval();
+        let approval = Approval {
+            feedback: trace.resolution(),
+            changes,
+        };
         (trace, approval)
     }
 

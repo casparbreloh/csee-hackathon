@@ -248,7 +248,11 @@ pub(super) async fn run(proposal: Proposal, mtm: MainThreadMarker) -> Result<()>
                 .zip(&changes)
                 .map(|((_, kind), change)| (change, &mut **kind as &mut dyn Adapter<Error = _>))
                 .collect();
-            let applied = approval.accept_changes(&mut steps);
+            let applied = if matches!(pick, Pick::Primary) {
+                approval.accept_primary(&mut steps)
+            } else {
+                approval.accept_changes(&mut steps)
+            };
             for (change, result) in changes.iter().zip(&applied) {
                 println!("{}: {} · {result:?}", change.app, change.summary);
             }
