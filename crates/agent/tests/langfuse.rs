@@ -570,13 +570,26 @@ async fn semantic_preview_records_one_generation_and_retains_usage_without_scori
 
 #[tokio::test]
 async fn silence_and_errors_never_report_unoffered_targets() {
-    for (category, answer, expected, calls) in [
-        ("", json!({}), "wait", 0),
-        ("Private purchase", json!({"selection":0}), "wait", 1),
-        ("Private purchase", json!({"Private error":1}), "error", 1),
+    let mut refusal = support::completion(Value::Null);
+    refusal["output"][0]["content"] = json!([{"type":"refusal","refusal":r#"{"selection":1}"#}]);
+    for (category, reply, expected, calls) in [
+        ("", support::completion(json!({})), "wait", 0),
+        (
+            "Private purchase",
+            support::completion(json!({"selection":0})),
+            "wait",
+            1,
+        ),
+        (
+            "Private purchase",
+            support::completion(json!({"Private error":1})),
+            "error",
+            1,
+        ),
+        ("Private purchase", refusal, "error", 1),
     ] {
         let routine = routine(category);
-        let http = RecordingHttpClient::new(support::completion(answer).to_string());
+        let http = RecordingHttpClient::new(reply.to_string());
         let client = OpenAIConfig::new("Private key").connect(http.clone());
         let (result, trace) = Trace::decide_routine(
             Matcher::Description {
@@ -591,9 +604,22 @@ async fn silence_and_errors_never_report_unoffered_targets() {
         assert!(result.ok().flatten().is_none());
         assert_eq!(http.requests().len(), calls);
         assert_eq!(trace.model_called(), calls == 1);
-        let (spans, _) = exported(&trace).await;
+        let (spans, scores) = exported(&trace).await;
         assert_eq!(spans.len(), 1 + calls);
+        let timed = expected != "error" && calls == 1;
+        assert_eq!(trace.latency_ms().is_some(), timed);
+        assert_eq!(scores[0]["name"] == "latency_ms", timed);
+        assert_eq!(scores.is_null(), !timed);
         for span in &spans {
+            assert_eq!(
+                span["attributes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a["key"] == "langfuse.observation.level"
+                        && a["value"]["stringValue"] == "ERROR"),
+                expected == "error"
+            );
             assert_eq!(
                 attribute(span, "output"),
                 Some(json!({"kind":expected,"preview_kinds":[],"preview_count":0}))

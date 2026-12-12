@@ -79,13 +79,14 @@ impl Context {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Answer {
+    #[serde(deserialize_with = "crate::plan::object")]
     decision: Choice,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Choice {
-    Wait,
+    Wait {},
     Ask {
         question: String,
         options: Vec<String>,
@@ -169,10 +170,44 @@ fn valid_question(question: &str, options: &[String]) -> bool {
 pub enum DecisionError {
     #[error(transparent)]
     Model(#[from] Box<rig_core::error::ProviderError>),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
+    #[error("invalid model response")]
+    Json(serde_json::error::Category),
     #[error("model did not complete the decision")]
     Incomplete,
+}
+
+impl From<serde_json::Error> for DecisionError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error.classify())
+    }
+}
+
+fn completed_answer(raw: &serde_json::Value) -> bool {
+    let Some((message, prior)) = raw["output"]
+        .as_array()
+        .and_then(|items| items.split_last())
+    else {
+        return false;
+    };
+    raw["status"] == "completed"
+        && raw["error"].is_null()
+        && raw["incomplete_details"].is_null()
+        && prior.iter().all(|item| {
+            item["type"] == "reasoning"
+                && (item["status"].is_null() || item["status"] == "completed")
+        })
+        && message["type"] == "message"
+        && message["role"] == "assistant"
+        && message["status"] == "completed"
+        && (message["phase"].is_null() || message["phase"] == "final_answer")
+        && message["content"].as_array().is_some_and(|parts| {
+            !parts.is_empty()
+                && parts.iter().all(|part| {
+                    part["type"] == "output_text"
+                        && part["text"].is_string()
+                        && part["refusal"].is_null()
+                })
+        })
 }
 
 pub(crate) async fn complete<T: DeserializeOwned + JsonSchema>(
@@ -198,16 +233,14 @@ pub(crate) async fn complete<T: DeserializeOwned + JsonSchema>(
         .map_err(Box::new)?;
     usage.input = reply.usage.input_tokens;
     usage.output = reply.usage.output_tokens;
-    if reply.stop() != StopReason::Stop {
+    if reply.stop() != StopReason::Stop || !completed_answer(&reply.raw) {
         return Err(DecisionError::Incomplete);
     }
     let text = reply.text();
-    if !text.trim_start().starts_with('{') {
-        return Err(DecisionError::Json(serde::de::Error::custom(
-            "expected a JSON object",
-        )));
-    }
-    Ok(serde_json::from_str(&text)?)
+    let mut json = serde_json::Deserializer::from_str(&text);
+    let answer = crate::plan::object(&mut json)?;
+    json.end()?;
+    Ok(answer)
 }
 
 pub(crate) async fn decide_inner(
@@ -229,7 +262,7 @@ pub(crate) async fn decide_inner(
     )
     .await?;
     Ok(match answer.decision {
-        Choice::Wait => Decision::Wait,
+        Choice::Wait {} => Decision::Wait,
         Choice::Ask { question, options } if valid_question(&question, &options) => {
             Decision::Ask(Question {
                 question: question.trim().to_owned(),
