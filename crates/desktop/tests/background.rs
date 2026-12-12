@@ -575,6 +575,7 @@ struct World {
     shared: bool,
     calls: Vec<String>,
     locked_during: Vec<(String, bool)>,
+    fed: Vec<u8>,
 }
 
 struct Fake {
@@ -616,6 +617,11 @@ impl Run for Fake {
             ("ssh", _) => output(if world.shared { 0 } else { 1 }, ""),
             _ => output(1, ""),
         })
+    }
+
+    fn feed(&mut self, program: &str, args: &[String], input: &[u8]) -> io::Result<Output> {
+        self.world.borrow_mut().fed.extend_from_slice(input);
+        self.output(program, args)
     }
 
     fn detach(&mut self, program: &str, args: &[String], _: &Path) -> io::Result<()> {
@@ -731,5 +737,45 @@ fn guest_commands_run_as_the_gui_user_with_each_argument_quoted() -> Result {
         ),
         "{call}"
     );
+    Ok(())
+}
+
+#[test]
+fn secrets_reach_the_guest_over_stdin_and_never_on_the_command_line() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Rc::new(RefCell::new(World {
+        running: true,
+        shared: true,
+        ..World::default()
+    }));
+    let mut vm = vm(dir.path(), &world);
+    let key = "sk-fictional-0000";
+    let ran = vm.guest_with(
+        "192.0.2.7",
+        &[
+            "/Volumes/My Shared Files/carry/bin/carry-desktop-0123",
+            "--background-job",
+            "/j",
+        ],
+        &[
+            ("OPENAI_API_KEY", key.to_owned()),
+            ("CARRY_MODEL", "gpt-fictional".to_owned()),
+        ],
+    )?;
+    assert!(ran.status.success());
+    let world = world.borrow();
+    let call = world.calls.last().cloned().ok_or("no call")?;
+    assert!(!call.contains(key), "{call}");
+    assert!(call.contains("read -r v0; read -r v1;"), "{call}");
+    assert!(call.contains("OPENAI_API_KEY=\"$v0\""), "{call}");
+    assert!(call.contains("CARRY_MODEL=\"$v1\""), "{call}");
+    assert!(
+        call.ends_with(
+            "env HOME=/Users/admin \"$@\" '/Volumes/My Shared Files/carry/bin/carry-desktop-0123' \
+             '--background-job' '/j'"
+        ),
+        "{call}"
+    );
+    assert_eq!(world.fed, format!("{key}\ngpt-fictional\n").into_bytes());
     Ok(())
 }

@@ -10,10 +10,10 @@ use self::{
 use super::{Result, finder::Finder, numbers::Numbers, ui::AgentCursor};
 use carry_agent::{
     Adapter, OpenAI, Step,
-    operator::{Actuator, Limits, ModelPilot, Operator, Stop, Task, Turn},
+    operator::{Actuator, Limits, ModelPilot, Operator, Screen, Stop, Task, Turn},
     receipt,
 };
-use carry_desktop::actuate::Actuators;
+use carry_desktop::{actuate::Actuators, background::Operated};
 use objc2::MainThreadMarker;
 use serde_json::json;
 use std::{env, error::Error, fs, path::PathBuf, sync::atomic::Ordering, thread, time::Duration};
@@ -152,4 +152,83 @@ pub(super) async fn run(
     println!("OPERATOR {summary}");
     operator.hands.pointer.settle(verified);
     Ok(())
+}
+
+fn appkit(mtm: MainThreadMarker) -> Result<()> {
+    objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())?;
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Accessory);
+    app.finishLaunching();
+    Ok(())
+}
+
+fn brief(goal: &str, places: &[PathBuf]) -> String {
+    let places = places
+        .iter()
+        .map(|place| place.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{goal}\nWork only on the files in {places}. They are copies, open in Finder. Save every change before you answer done."
+    )
+}
+
+pub(super) async fn goal(
+    goal: &str,
+    places: &[PathBuf],
+    seen: &mut dyn FnMut(&str),
+    stop: &dyn Fn() -> bool,
+) -> Result<Operated> {
+    let mtm = MainThreadMarker::new().ok_or("The operator runs on the main thread")?;
+    appkit(mtm)?;
+    let (client, model) = carry_agent::openai()?;
+    for place in places {
+        std::process::Command::new("open").arg(place).status()?;
+    }
+    thread::sleep(Duration::from_secs(setting("CARRY_OPERATOR_SETTLE", 2)));
+    let geometry = Geometry::main(mtm);
+    let model = env::var("CARRY_OPERATOR_MODEL").unwrap_or(model);
+    let effort = Some(setting("CARRY_OPERATOR_EFFORT", "low".to_owned())).filter(|e| !e.is_empty());
+    let mut operator = Operator {
+        pilot: ModelPilot::new(client, &model, effort),
+        screen: Display {
+            geometry,
+            shots: env::var_os("CARRY_OPERATOR_SHOTS").map(PathBuf::from),
+            frames: 0,
+            timings: Vec::new(),
+        },
+        hands: Actuators::new(
+            MacDesk::new(),
+            AgentCursor::new(mtm),
+            geometry.points,
+            false,
+        ),
+        limits: Limits {
+            steps: setting("CARRY_OPERATOR_STEPS", Limits::default().steps),
+            budget: Duration::from_secs(setting("CARRY_OPERATOR_SECONDS", 120)),
+        },
+    };
+    let task = Task {
+        goal: brief(goal, places),
+        changes: Vec::new(),
+    };
+    let escape = escape_watch();
+    let mut none: Vec<Step<'_, Box<dyn Error>>> = Vec::new();
+    let report = operator
+        .run(
+            &task,
+            &mut none,
+            &|| escape.load(Ordering::Relaxed) || stop(),
+            &mut |turn: &Turn| seen(&turn.to_string()),
+        )
+        .await;
+    escape.store(true, Ordering::Relaxed);
+    let screenshot = operator.screen.observe().ok().map(|frame| frame.image);
+    operator.hands.pointer.settle(report.stop == Stop::Done);
+    Ok(Operated {
+        finished: report.stop == Stop::Done,
+        stop: report.stop.to_string(),
+        steps: report.turns.len(),
+        screenshot,
+    })
 }

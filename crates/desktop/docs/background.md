@@ -37,7 +37,46 @@ Paths are relative to the task file. The job records each original by its absolu
 | `routine` | A [routine template](live-loop.md#routine-templates), as a path or inline. Every row of the history table whose facts are filled and whose target column is empty becomes an item. The routine is built from the copy and bound with `Matcher::Identity`. Items without a matching example are left alone. `items` limits the rows. |
 | `scenario` | A scenario or proposal file. Its offered changes become a `changes` step when the job is created. |
 
-An operator goal can become another `Work` kind later. The guest dispatches on the kind in `carry_desktop::background::run`.
+| `operator` | A free-form `goal` for the operator (see [Operator goals](#operator-goals)). It runs alone and needs a `document` or a `folder`. |
+
+The guest dispatches on the kind in `carry_desktop::background::run`.
+
+## Operator goals
+
+"Carry, do X" (spoken or typed) or a model-judged request becomes `Intent::Operate { goal }` (see [explicit requests](../../agent/README.md#explicit-requests)). The shell turns it into `Task::operate(goal, folder)`. The folder is `CARRY_OPERATE_FOLDER`, else the live loop's file root (`CARRY_FILE_ROOT`). A folder over 2,000 files or 512 MB is refused before anything is copied. The same job runs from the terminal:
+
+```sh
+carry-desktop --ask "do: rename the three scans in Inbox to their invoice numbers and move them to Invoices" ~/Paperwork
+carry-desktop --background-apply ~/CarryWork/jobs/<id>    # y applies, with the same guard as Tab
+```
+
+```json
+{ "title": "rename the three scans …", "folder": "/Users/…/Paperwork",
+  "work": [{ "kind": "operator", "goal": "rename the three scans …" }] }
+```
+
+- **Guest entry.** `Bench::operate(goal, places, seen, stop)` is the single seam. The guest's bench calls `operator::goal`, which runs the operator on the guest-local copies and opens them in Finder first. Today that is the v1 loop with no expected changes, so it stops when the model says done. Phase 2 points this one function at operator v2.
+- **Progress.** Each step is a line in `progress.ndjson` with `of: 0`, for example `{"step":2,"of":0,"note":"Click at 412, 230 · pid"}`. The menu reads `Background · step 2`. The island shows `Step 2 · Click at 412, 230 · pid · Esc stops`.
+- **Esc** while the island shows a step creates `jobs/<id>/stop`. The guest checks it before every action, as well as its own Esc key.
+- **Result.** An unfinished run (Esc, step limit, budget, error) reports its stop reason as the error and has no diff. It is never offered. A finished run diffs every copy against `input/` and writes `diff` and `operated` into `result.json`, the outputs with their hashes, and the final screenshot as `screen.jpg`. A run that changed nothing is not offered either.
+
+| Delta | When | Counts as |
+| --- | --- | --- |
+| `moved {from, to}` | A file disappeared and one with the same bytes appeared (renames and moves) | 1 |
+| `removed` / `added` | A file only before or only after | 1 |
+| `edited {removed, added}` | A changed UTF-8 text file up to 1 MB, as the lines outside the longest common subsequence (at most 50 each) | the larger side |
+| `cells {cells}` | A changed document whose tables the bench can read (`Bench::tables`), by row key and column | one per cell |
+| `replaced` | Any other changed file. Packages (`.numbers`, `.pages`, `.key`, …) count as one file | 1 |
+| `folder {added}` | A folder only before or only after | 1 |
+
+Paths start with the original's name, for example `Paperwork/Inbox/Scan-01.pdf`. `.DS_Store` is ignored. The offer is the usual **N changes ready · ⇥ tab**, where N is the sum of the counts.
+
+**Apply.** The stale check is #97's: each original keeps its identity and hash, and each output keeps its hash. Then:
+
+- a folder is replayed **in place**: moves go through a hidden staging folder inside it, so files keep their identity; added and changed files are copied in and swapped; removed files and folders are deleted. The folder itself stays the same folder;
+- a document is swapped as before.
+
+The read-back is the whole-original hash, which must equal the output's. The receipt lists each delta with ✓, or with ! and the title `Check <name>` when the hash differs. A verified apply deletes the job.
 
 ## Job layout
 
@@ -91,5 +130,6 @@ The lock has the same `mkdir` + `owner` protocol as [`e2e/vmlib.sh`](../../../e2
 
 ## Verify
 
+- [Operator scenarios](../tests/operate.rs) use a fake guest that renames scans, edits a form file, changes a TSV cell, stops early or waits for the stop file. They cover the task layout, refused goals and huge folders, the diff (moves paired by content, lines, cells, folders), no offer for an unfinished or empty run, Esc through the stop file, an in-place replay that keeps the folder's and the files' identity, a stale original, and the island's step, gate and result lines.
 - [Scenarios](../tests/background.rs) use temp dirs, a TSV stand-in for Numbers and a fake VM runner. They cover the job layout, absolute originals from a relative task path, refused tasks, progress parsing, the guest run on copies, that the first change that fails stops the job without output, result → offer, no offer for a failed job, Tab on unchanged originals with read-back, amber with no write after an edit, a same-bytes replacement or a moved file, declining, Discard, the shell's background line, and that a VM without the share restarts only while the lock is held. A warm VM is reused without the lock, and another holder blocks a restart. Guest commands run as the GUI user with every argument quoted, share paths map to `/Volumes/My Shared Files/carry`, and a build is installed once by content with only the two newest kept.
 - Live: run `--background <task> --dry-run` against `carry-play`, then `--background-apply` with `y` on stdin, and read back the original in the guest's Numbers.

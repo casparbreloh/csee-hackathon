@@ -2,7 +2,7 @@ use crate::{
     Applied, Change, Executed, Matcher, OfferExit, Outcome, Prepared, Routine, RoutineOffer,
     Target, Trace,
     learn::{self, ItemKey, Landing, Learned, ObservedEdit, Place},
-    request::{self, Held, Reads, Request},
+    request::{self, Held, Intent, Reads, Request},
     text::Slot,
     text::same_label,
 };
@@ -533,6 +533,7 @@ pub struct Decided {
     key: Key,
     prepared: Option<Bound>,
     trace: Option<Trace>,
+    goal: Option<String>,
 }
 
 struct Warm {
@@ -756,6 +757,7 @@ pub struct Coordinator {
     history: learn::History,
     session: Option<String>,
     echoes: Vec<Echo>,
+    operated: Option<String>,
 }
 
 pub(crate) fn revision(value: &impl Hash) -> u64 {
@@ -1013,6 +1015,10 @@ impl Coordinator {
             .or_else(|| self.warm.as_ref().map(|warm| warm.context.source.anchor()))
     }
 
+    pub fn operate(&mut self) -> Option<String> {
+        self.operated.take()
+    }
+
     pub fn prepared(&self) -> bool {
         self.warm.is_some()
     }
@@ -1099,6 +1105,7 @@ impl Coordinator {
 
     pub async fn decide(ready: Ready, model: Option<Matcher<'_>>) -> Decided {
         let Ready { context, key, work } = ready;
+        let mut goal = None;
         let (result, trace) = match work {
             Work::Prepared(warm) => {
                 let (prepared, trace) = *warm;
@@ -1108,6 +1115,9 @@ impl Coordinator {
                 let (request, reads) = *heard;
                 let (intent, trace) = request::hear(&request, &reads, model).await;
                 let changes = request::changes(&request.focus, &intent);
+                if let Intent::Operate { goal: asked } = intent {
+                    goal = Some(asked);
+                }
                 (Ok(changes.map(Bound::Request)), trace)
             }
             Work::Build(routine) => {
@@ -1126,6 +1136,7 @@ impl Coordinator {
             key,
             trace: result.is_ok().then_some(trace),
             prepared: result.ok().flatten(),
+            goal,
         }
     }
 
@@ -1151,7 +1162,11 @@ impl Coordinator {
             key,
             prepared,
             trace,
+            goal,
         } = decided;
+        if context.generation == self.generation && goal.is_some() {
+            self.operated = goal;
+        }
         let now_ms = sync(self);
         let mut trace = trace?;
         let Some(prepared) = prepared else {

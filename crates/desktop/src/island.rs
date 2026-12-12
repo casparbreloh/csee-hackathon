@@ -63,6 +63,24 @@ pub enum View {
         line: String,
         verified: bool,
     },
+    Working {
+        step: usize,
+        action: String,
+    },
+    Waiting {
+        question: String,
+    },
+}
+
+pub fn working_line(step: usize, action: &str) -> String {
+    match step {
+        0 => format!("{} · Esc stops", action.trim()),
+        step => format!("Step {step} · {} · Esc stops", action.trim()),
+    }
+}
+
+pub fn waiting_line(question: &str) -> String {
+    format!("Waiting for you: {} ⇥ / Esc", question.trim())
 }
 
 #[derive(Debug)]
@@ -203,6 +221,21 @@ impl Island {
             verified,
         };
         self.since_ms = now_ms;
+    }
+
+    pub fn working(&mut self, step: usize, action: &str) {
+        self.chat = false;
+        self.view = View::Working {
+            step,
+            action: action.trim().to_owned(),
+        };
+    }
+
+    pub fn waiting(&mut self, question: &str) {
+        self.chat = false;
+        self.view = View::Waiting {
+            question: question.trim().to_owned(),
+        };
     }
 
     pub fn dismissed(&mut self) {

@@ -1,8 +1,13 @@
-use super::{Result, numbers::Numbers, ui};
-use carry_agent::{Adapter, Change, table::Sheet};
+use super::{Result, numbers::Numbers, operator, ui};
+use carry_agent::{
+    Adapter, Change,
+    request::{Said, parse},
+    table::Sheet,
+};
 use carry_desktop::{
     background::{
-        self, Applied, Bench, JobDir, Layout, Progress, Ready, Task, apply, describe, remove_tree,
+        self, Applied, Bench, JobDir, Layout, Operated, Progress, Ready, Task, Work, apply,
+        describe, remove_tree,
         vm::{Lock, System, Vm},
     },
     shell::Recent,
@@ -68,6 +73,16 @@ impl Bench for Copy {
         self.numbers = None;
         Ok(())
     }
+
+    async fn operate(
+        &mut self,
+        goal: &str,
+        places: &[PathBuf],
+        seen: &mut dyn FnMut(&str),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Operated> {
+        operator::goal(goal, places, seen, stop).await
+    }
 }
 
 pub(super) async fn guest(dir: &str) -> Result<()> {
@@ -121,10 +136,20 @@ fn lock_path() -> PathBuf {
 }
 
 pub(super) fn start(task: &Path) -> Result<JobDir> {
-    let task = Task::load(task)?;
+    create(&Task::load(task)?)
+}
+
+pub(super) fn create(task: &Task) -> Result<JobDir> {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let id = format!("{stamp}-{}", std::process::id());
-    Ok(Layout::home()?.create(&task, &id)?)
+    Ok(Layout::home()?.create(task, &id)?)
+}
+
+pub(super) fn goal(text: &str) -> Result<String> {
+    match parse(text) {
+        Said::Operate { goal } => Ok(goal),
+        _ => Err("Start the request with \"do:\" or \"Carry, do …\"".into()),
+    }
 }
 
 pub(super) struct Timing {
@@ -146,9 +171,17 @@ pub(super) fn execute(job: &JobDir, mut seen: impl FnMut(&Progress)) -> Result<T
     ];
     let started = Instant::now();
     let ip = warm.ip.clone();
+    let operator = job
+        .read()
+        .is_ok_and(|task| matches!(task.work[..], [Work::Operator { .. }]));
+    let env = if operator {
+        carry_agent::forwarded()
+    } else {
+        Vec::new()
+    };
     let running = thread::spawn(move || {
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        vm.guest(&ip, &args)
+        vm.guest_with(&ip, &args, &env)
     });
     let mut last = None;
     loop {
@@ -194,6 +227,15 @@ fn print_report(job: &JobDir) -> Result<()> {
     for item in &report.quiet {
         println!("  Left alone · {item}");
     }
+    for delta in &report.diff {
+        println!("  {}", delta.line());
+    }
+    if let Some(operated) = &report.operated {
+        println!("  Operator · {} · {} steps", operated.stop, operated.steps);
+    }
+    if job.screen().is_file() {
+        println!("  Final screenshot {}", job.screen().display());
+    }
     if let Some(hash) = &report.document {
         println!("  Output document sha256 {hash}");
     }
@@ -205,7 +247,7 @@ fn print_report(job: &JobDir) -> Result<()> {
     }
     println!(
         "Result: {} changes, verified {}, guest {} ms",
-        report.done.len(),
+        report.changes(),
         report.verified(),
         report.millis
     );
@@ -221,9 +263,22 @@ pub(super) fn dry_run(task: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn ask(text: &str, folder: &str) -> Result<()> {
+    let task = Task::operate(&goal(text)?, Path::new(folder))?;
+    let job = run_created(create(&task)?)?;
+    println!(
+        "Not applied. Apply with --background-apply {} or discard with --background-discard",
+        job.path().display()
+    );
+    Ok(())
+}
+
 fn run_job(task: &str) -> Result<JobDir> {
+    run_created(start(Path::new(task))?)
+}
+
+fn run_created(job: JobDir) -> Result<JobDir> {
     let started = Instant::now();
-    let job = start(Path::new(task))?;
     println!("Job {}", job.path().display());
     let timing = execute(&job, |progress| {
         println!("{} · {}", progress.status().line(), progress.note);

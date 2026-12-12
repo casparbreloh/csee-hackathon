@@ -15,7 +15,7 @@ use super::{
 use carry_agent::{
     Change, OfferExit, Receipt,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
-    request::Focus,
+    request::{Focus, Said, parse},
     table::Sheet,
     text::{Form, Slot},
 };
@@ -124,6 +124,7 @@ pub(super) struct Live {
     front: Shared,
     asking: bool,
     question: Option<(String, Focus)>,
+    operating: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -168,6 +169,7 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         front,
         asking: false,
         question: None,
+        operating: None,
     })
 }
 
@@ -316,8 +318,20 @@ impl Live {
         }
     }
 
+    fn hand_over(&mut self, goal: String, mtm: MainThreadMarker) {
+        println!("Talk: operate · {} characters", goal.chars().count());
+        self.operating = Some(goal);
+        let mut front = self.front.borrow_mut();
+        front.island.working(0, "Starting in the background");
+        front.show(mtm);
+    }
+
     fn submit(&mut self, text: &str, mtm: MainThreadMarker) {
         self.question = None;
+        if let Said::Operate { goal } = parse(text) {
+            self.hand_over(goal, mtm);
+            return;
+        }
         let Some(focus) = self.focus(mtm) else {
             println!("Talk: nothing is selected");
             self.talk.unclear(mtm);
@@ -419,7 +433,11 @@ impl Watch for Live {
         self.drain();
         let mtm = MainThreadMarker::new().ok_or("The shell runs on the main thread")?;
         let asked = std::mem::take(&mut self.asking);
-        let Some(staged) = self.settled().await else {
+        let settled = self.settled().await;
+        if let Some(goal) = self.coordinator.operate() {
+            self.hand_over(goal, mtm);
+        }
+        let Some(staged) = settled else {
             if asked {
                 self.quiet(mtm);
             }
@@ -509,6 +527,13 @@ impl Watch for Live {
 
     fn asking(&self) -> bool {
         self.asking
+    }
+
+    fn operate(&mut self) -> Option<(String, PathBuf)> {
+        let goal = self.operating.take()?;
+        let folder = env::var_os("CARRY_OPERATE_FOLDER")
+            .map_or_else(|| self.desk.root.clone(), PathBuf::from);
+        Some((goal, folder))
     }
 
     async fn offer(

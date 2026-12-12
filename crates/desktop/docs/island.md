@@ -35,8 +35,10 @@ Near-black `#111317`, radius 14, a 0.5 pt white hairline at 14%, white text and 
 | question | The question and up to nine numbered choices | a click or 1–9 continues; Esc cancels |
 | unclear | `Didn't catch that` | collapses after 1.8 s |
 | done | ✓ and the receipt title | collapses after 2.4 s |
+| working | `Step 4 · press Save · Esc stops` while the operator runs (`Starting in the background · Esc stops` before the first step) | Esc stops the job; the result → answer; a failure → done with × |
+| waiting | `Waiting for you: Send this email? ⇥ / Esc` when the [safety gate](../../agent/README.md#safety-gate) asks | Tab continues, Esc stops (wired in phase 2) |
 
-`island::answer` writes the answer lines from the offered changes. Workflow and learned offers keep to the marker; the island answers explicit requests only.
+`island::working_line` and `island::waiting_line` write those two lines. An operator result reuses the answer state with `N changes ready · ⇥ tab` and the goal. `island::answer` writes the answer lines from the offered changes. Workflow and learned offers keep to the marker; the island answers explicit requests only.
 
 ## Chat and questions
 

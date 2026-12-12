@@ -1,6 +1,7 @@
 mod binding;
 mod decision;
 mod execute;
+pub mod gate;
 mod langfuse;
 pub mod learn;
 pub mod live;
@@ -16,7 +17,7 @@ pub mod text;
 mod trace;
 
 pub use binding::{Preview, Routine, RoutineKind};
-pub use carry_model::{OpenAI, openai, project_openai_config};
+pub use carry_model::{OpenAI, forwarded, openai, project_openai_config};
 pub use execute::{Adapter, Applied, Step, execute};
 pub use langfuse::{ExportError, Langfuse};
 pub use plan::{Action, Cell, Change, Field, Plan, Proposal, Question, Target};

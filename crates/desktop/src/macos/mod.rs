@@ -121,7 +121,8 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
   --background <task.json> [--dry-run] Run a task in the warm VM, then offer the result
   --background-apply <job dir>       Apply a verified result after a terminal confirmation
   --background-discard <job dir>     Delete a job and its output
-  --background-job <job dir>         Run a job inside the VM (used by --background)";
+  --background-job <job dir>         Run a job inside the VM (used by --background)
+  --ask <request> <folder>           Run \"do: <goal>\" on copies of a folder in the VM and print the diff";
 
 pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -152,6 +153,7 @@ pub(super) async fn run() -> Result<()> {
         ["--background-apply", dir] => return background::confirm_in_terminal(dir),
         ["--background-discard", dir] => return background::discard(dir),
         ["--background", task] => Mode::Background(task.into()),
+        ["--ask", text, folder] => return background::ask(text, folder),
         ["--hear", path] => Mode::Hear(path.into()),
         ["--shell", ref paths @ ..] if !paths.is_empty() => {
             Mode::Shell(paths.iter().map(|path| (*path).to_owned()).collect())

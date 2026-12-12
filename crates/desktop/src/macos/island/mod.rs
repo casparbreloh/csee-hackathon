@@ -8,7 +8,9 @@ use super::{
 };
 use carry_agent::Question;
 use carry_desktop::{
-    island::{BACKGROUND, Display, Island, RADIUS, SECONDARY, View, place},
+    island::{
+        BACKGROUND, Display, Island, RADIUS, SECONDARY, View, place, waiting_line, working_line,
+    },
     marker::{Colour, Rect},
 };
 use objc2::{
@@ -143,6 +145,7 @@ fn size(shown: &Shown) -> (f64, f64) {
         View::Question { options, .. } => (WIDE, 62. + ROW * options.len() as f64),
         View::Unclear => (300., 58.),
         View::Done { .. } => (340., 40.),
+        View::Working { .. } | View::Waiting { .. } => (WIDE, 40.),
     }
 }
 
@@ -509,6 +512,28 @@ impl Panel {
                     mtm,
                 );
             }
+            View::Working { step, action } => {
+                dot(view, (PAD, 15.), 7., &ink, mtm);
+                text(
+                    view,
+                    &working_line(*step, action),
+                    (PAD + 13., 11.),
+                    inner - 13.,
+                    (13., 0.3, &white),
+                    mtm,
+                );
+            }
+            View::Waiting { question } => {
+                dot(view, (PAD, 15.), 7., &colour(0xe08a00), mtm);
+                text(
+                    view,
+                    &waiting_line(question),
+                    (PAD + 13., 11.),
+                    inner - 13.,
+                    (13., 0.3, &white),
+                    mtm,
+                );
+            }
         }
     }
 
@@ -595,6 +620,8 @@ fn word(shown: &Shown) -> String {
         View::Done { line, verified } => {
             format!("done · {} {line}", if *verified { "✓" } else { "×" })
         }
+        View::Working { step, action } => format!("working · {}", working_line(*step, action)),
+        View::Waiting { question } => format!("waiting · {}", waiting_line(question)),
     }
 }
 
@@ -618,7 +645,7 @@ impl Front {
     pub(crate) fn show(&mut self, mtm: MainThreadMarker) {
         self.panel.render(&self.island, mtm);
         mode(match self.island.view() {
-            View::Question { .. } => Mode::Question,
+            View::Question { .. } | View::Working { .. } | View::Waiting { .. } => Mode::Question,
             View::Compact | View::Unclear | View::Done { .. } if self.overlay.is_some() => {
                 Mode::Draw
             }
