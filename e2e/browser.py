@@ -10,8 +10,12 @@ import tempfile
 import threading
 import uuid
 
-SCRIPT = (Path(__file__).resolve().parents[1] / "crates/desktop/src/browser.js").read_text()
+import select
+import time
+
+BINARY = Path(__file__).resolve().parents[1] / "target/debug/examples/browser-check"
 PAGE = b"""<!doctype html><meta charset="utf-8"><title>Print proofs</title>
+<dl><dt>Job</dt><dd id="job">P-01</dd><dt>Kind</dt><dd id="kind">Proof</dd></dl>
 <form onsubmit="window.submits++;return false">
 <label>Reply<textarea id="reply" oninput="window.inputs++"></textarea></label>
 <input aria-label="Subject">
@@ -41,7 +45,7 @@ class Fixture(BaseHTTPRequestHandler):
 def exercise(home, url):
     program = shutil.which("agent-browser")
     assert program, "Put agent-browser on PATH"
-    session = f"carry-test-{uuid.uuid4().hex[:12]}"
+    session = f"carry-e2e-{uuid.uuid4().hex[:12]}"
     chromium = Path(os.environ["AGENT_BROWSER_EXECUTABLE_PATH"]).resolve(strict=True)
     env = {
         "PATH": os.environ["PATH"],
@@ -51,9 +55,9 @@ def exercise(home, url):
                               "--disable-sync,--no-first-run,--proxy-server=http://127.0.0.1:9",
     }
 
-    def run(*args, script=None):
+    def run(*args, script=None, name=session):
         output = subprocess.run(
-            [program, "--json", "--session", session, *args], input=script, text=True,
+            [program, "--json", "--session", name, *args], input=script, text=True,
             env=env, cwd=home, stdout=subprocess.PIPE, timeout=15,
         )
         result = json.loads(output.stdout)
@@ -65,51 +69,148 @@ def exercise(home, url):
         assert response["lifecycle"]["reused"]
         return response.get("result")
 
-    def page(action, **kw):
-        request = json.dumps(dict(action=action, **kw))
-        return evaluate(f"{SCRIPT}({request})")
 
-    def select():
-        fields = page("list")
-        assert [f["label"] for f in fields] == ["Reply", "Subject"], fields
-        assert all(set(f) == {"label", "title", "key", "origin"} for f in fields)
-        return fields[0]["key"]
+    child = live = None
 
+    def send(command):
+        print(command, file=child.stdin, flush=True)
+        assert select.select([child.stdout], [], [], 8)[0], "Actor timed out"
+        line = child.stdout.readline().strip()
+        assert line, "Actor exited"
+        return line if line in ("quiet", "pending") else json.loads(line)
+
+    def settle():
+        assert send("watch") == "pending"
+        time.sleep(0.35)
+        return send("watch")
+
+    def fresh(number, kind="Proof"):
+        run("open", url)
+        evaluate(f'job.textContent="P-{number}";kind.textContent="{kind}"')
+        return settle()
+
+    text = 'Thanks, Jo! "Proofs"\n$' + '{line} / </script> — café'
+    expected = {"runs": 2, "changes": [{"field": "Reply", "value": text}]}
     try:
         run("open", url)
-        assert session in run("session", "list")["sessions"]
-        key = select()
-        assert page("read", key=key) == ""
+        child = subprocess.Popen([BINARY, session], cwd=home, env=env, text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        assert send("read")["fields"] == {"Reply": "", "Subject": ""}
+        for row in [1, 2]:
+            assert fresh(row) == "quiet"
+            run("fill", "#reply", text)
+            run("focus", "[aria-label=Subject]")
+            assert settle() == "pending"
+        print("PASS  two manual examples without a request or teaching controls")
+        assert fresh(3, "Delivery") == "quiet"
+        assert fresh(4) == expected
+        assert send("escape")["outcome"] == "dismissed"
         assert evaluate("[reply.value, inputs, submits]") == ["", 0, 0]
-        text = 'Thanks, Jo! "Proofs"\n${line} / </script> — café'
-        assert page("write", key=key, text=text) is True
-        assert page("read", key=key) == text
+        assert send("watch") == "pending"
+        print("PASS  unrelated work, Escape and repeated focus stay quiet")
+        assert fresh(5) == expected
+        trace = send("tab")
+        assert trace["scores"]["verified_completion"] == 1, trace
+        assert trace["model"] is None and trace["write"]["calls"] == 1
         assert evaluate("[reply.value, inputs, submits]") == [text, 1, 0]
-        evaluate('reply.value = ""')
-        assert page("write", key=key, text=text) is False
-        print("PASS  visible empty fields only, literal text, readback, once, no submission")
-        for alteration in [
+        print("PASS  automatic review, literal text, readback, once, no submission")
+        for index, alteration in enumerate([
             'reply.value="manual edit"', 'reply.disabled=true', 'reply.readOnly=true',
             'reply.hidden=true', 'reply.setAttribute("aria-label","Different")',
             'reply.replaceWith(reply.cloneNode(true))', 'document.title="Other ticket"',
             'history.pushState(null, "", "/other")', 'reply.maxLength=1',
             'reply.form.append(reply.cloneNode(true))',
-        ]:
-            run("open", url)
-            key = select()
+
+            'job.textContent="P-100"', 'kind.textContent="Other"', 'location.reload()',
+        ], start=6):
+            assert fresh(index) == expected
             evaluate(alteration)
-            assert not page("write", key=key, text=text), alteration
+            trace = send("tab")
+            assert trace["scores"]["verified_completion"] == 0, (alteration, trace)
             assert evaluate("[inputs, submits]") == [0, 0]
             print("PASS ", alteration)
-        run("open", url)
-        key = select()
-        run("open", url)
-        assert not page("write", key=key, text=text)
-        assert evaluate("[reply.value, inputs, submits]") == ["", 0, 0]
-        print("PASS  same URL in a new document")
-    finally:
-        run("close")
 
+        def wait_until(js, expected):
+            until = time.monotonic() + 4
+            while time.monotonic() < until:
+                if evaluate(js) == expected:
+                    return
+                time.sleep(.06)
+            raise AssertionError((js, expected))
+
+        run("open", url)
+        listener = session+"-carry"
+        run("connect",run("get","cdp-url")["cdpUrl"],name=listener)
+        live = subprocess.Popen([BINARY.parents[1] / "carry", "--browser", listener, "--trace", "--memory", "examples"],
+                                cwd=home, env=env, stdout=subprocess.PIPE, text=True)
+        for job in ("L-1", "L-2"):
+            evaluate(f'job.textContent="{job}";reply.value="";reply.focus()')
+            assert select.select([live.stdout],[],[],5)[0]
+            assert json.loads(live.stdout.readline())["decision"]=="wait"
+            if job=="L-1":
+                evaluate("""window.checks=0;
+                  const visible=reply.checkVisibility.bind(reply)
+                  reply.checkVisibility=(...args)=>{window.checks++;return visible(...args)};true""")
+                time.sleep(1.05)
+                checks = evaluate("window.checks")
+                assert checks <= 2, f"{checks} redundant field inspections while idle"
+                print("PASS  idle page waits for a signal")
+            run("fill", "#reply", "Review")
+            run("focus", "[aria-label=Subject]")
+            time.sleep(.9)
+        evaluate('job.textContent="L-3";reply.value="";window.inputs=0;reply.focus()')
+        hint = "Boolean(document.querySelector('[data-carry-hint]'))"
+        wait_until(hint, True)
+        assert evaluate("[reply.value, inputs, submits]") == ["", 0, 0]
+        run("press", "Tab")
+        wait_until("reply.value", "Review")
+        wait_until(hint, False)
+        assert evaluate("[inputs, submits]") == [1, 0]
+        assert select.select([live.stdout], [], [], 4)[0]
+        result = json.loads(live.stdout.readline())
+        assert result["outcome"] == "verified" and result["write"]["calls"] == 1
+        print("PASS  real app observed two edits, rendered an inline hint and handled Tab")
+        for number, action in [(4, "Escape"), (5, "T")]:
+            evaluate(f'job.textContent="L-{number}";reply.value="";window.inputs=0;reply.focus()')
+            wait_until(hint, True)
+            run("press", action)
+            wait_until(hint, False)
+            assert select.select([live.stdout], [], [], 4)[0]
+            result = json.loads(live.stdout.readline())
+            assert result["write"]["calls"] == 0
+            assert result["outcome"] == ("dismissed" if number == 4 else "superseded")
+            assert evaluate("reply.value").lower() == ("" if number == 4 else "t")
+        print("PASS  Escape and typing clear the inline value without accepting")
+
+        evaluate("""document.body.innerHTML='<table><thead><tr><th>Ticket<th>Kind<th>Queue</thead><tbody>'+
+        ['F-1','F-2','F-3','F-4'].map(id=>'<tr><td>'+id+'<td>Loan<td><input id="'+id+'">').join('')+'</tbody></table>'""")
+        for row in ("F-1","F-2"):
+            run("focus","#"+row)
+            assert select.select([live.stdout], [], [], 4)[0]
+            assert json.loads(live.stdout.readline())["decision"] == "wait"
+            run("fill","#"+row,"Registrar")
+            time.sleep(.8)
+        run("focus","#F-3")
+        wait_until(hint, True)
+        evaluate("document.getElementById('F-3').closest('tr').cells[1].textContent='Return'")
+        wait_until(hint, False)
+        assert evaluate("document.getElementById('F-3').value") == ""
+        print("PASS  changed facts retire the marker before the user presses Tab")
+        run("focus","#F-4")
+        wait_until(hint, True)
+        run("press","Tab")
+        wait_until("document.getElementById('F-4').value", "Registrar")
+        assert evaluate("document.getElementById('F-3').value") == ""
+        print("PASS  focused row changes, other rows with matching labels are untouched")
+    finally:
+        if live:
+            live.terminate()
+            live.wait(timeout=4)
+            run("close",name=listener)
+        if child:
+            child.stdin.close()
+            child.wait(timeout=5)
+        run("close")
 
 if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory(dir="/tmp") as home:

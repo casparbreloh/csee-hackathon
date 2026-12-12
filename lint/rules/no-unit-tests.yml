@@ -7,8 +7,7 @@ note: |
   public behavior that uses them or expose the smallest public seam it needs.
   The ignores list is legacy and may only shrink.
 ignores:
-  - crates/*/tests/**
-  - crates/observation/src/capture/infra/macos.rs
+  - tests/**
 utils:
   after-pound:
     any:

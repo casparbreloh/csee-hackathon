@@ -84,7 +84,7 @@ jobs:
         run: cargo doc --locked --workspace --all-features --no-deps
 
   windows:
-    name: Windows companion
+    name: Windows
     runs-on: windows-latest
     timeout-minutes: 25
     env:
@@ -99,4 +99,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Check desktop and test targets
-        run: cargo check --locked -p carry-desktop --all-targets
+        run: cargo check --locked --workspace --all-targets

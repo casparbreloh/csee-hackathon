@@ -7,7 +7,7 @@ note: |
   Fix what the lint found. If the lint is wrong for the whole workspace,
   change [workspace.lints] in Cargo.toml in a PR a human reviews.
 ignores:
-  - crates/*/tests/**
+  - tests/**
 utils:
   after-pound:
     any:

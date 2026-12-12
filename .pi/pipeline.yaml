@@ -1,7 +1,3 @@
-prepare:
-  command: [npm, ci, --include=dev]
-  cwd: crates/observation/inspector
-  timeoutSeconds: 120
 suites:
   rust:
     cwd: .
@@ -27,16 +23,3 @@ suites:
     jobs:
       scan:
         command: [lint/scan]
-  inspector:
-    cwd: crates/observation/inspector
-    timeoutSeconds: 120
-    auto: manual
-    jobs:
-      check:
-        command: [npm, run, check]
-      build:
-        command: [npm, run, build]
-      chromium:
-        command: [npm, exec, --, playwright, install, chromium]
-      test:
-        command: [npm, test]
