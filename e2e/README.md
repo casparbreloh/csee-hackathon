@@ -140,6 +140,17 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. Tab through both writes them, and System Events reads them back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
 | Finder | Scan-01 and Scan-02 moved from Inbox to Filed with ⌘C and ⌥⌘V. Selecting Scan-03 offers the move. Tab moves it, and the read-back shows Scan-04 still in Inbox. Carry's own move is not an example, with no new offer. Only the three accepted offers wrote. |
 
+## What `demo` proves
+
+`e2e/demo.sh` runs the [demo kit](demo/README.md): 48 fictional purchase requests with one shared prefix and five branches, in Numbers and Finder. The harness types Category and Size with real key events, selects rows with AppleScript and types the request ID in Finder to select the file.
+
+| Step | Proves |
+| --- | --- |
+| prefix | For each open request, Category and Size are typed into its row. No trigger and no offer follow. |
+| branches A to E | After the row and then the file are selected, the offer in Numbers writes that branch's Queue, Owner and Folder and moves the file to its folder. It changes nothing by itself. Tab verifies both changes, and Numbers and the folder read them back. |
+| Esc | P-248 (branch B) is offered, and Esc writes nothing |
+| conflicts | Software + Large and New vendor + Large get no offer, and nothing is written. Carry doesn't ask in the island yet. |
+
 ## What `memory` proves
 
 `e2e/memory.sh` starts the live shell with a learn-only config written into the run folder and a fresh `CARRY_MEMORY` there. (`lib.sh` gives every script its own memory file, so no run sees another's rules; set `E2E_MEMORY` to override.) The data is the fictional `Lantern requests` table, L-500 to L-507, and `L-601.txt` to `L-603.txt` in `Intake` under a fresh `CARRY_FILE_ROOT`. Speech goes through `CARRY_SPEECH_TRANSCRIPT`; typed requests use the island chat.
