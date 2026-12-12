@@ -89,7 +89,7 @@ fn completion(answer: Value) -> Value {
 }
 
 fn model(answer: Value) -> (RecordingHttpClient, carry_agent::OpenAI) {
-    let http = RecordingHttpClient::new(completion(json!({ "intent": answer })).to_string());
+    let http = RecordingHttpClient::new(completion(json!({ "steps": answer })).to_string());
     let client = OpenAIConfig::new("test").connect(http.clone());
     (http, client)
 }
@@ -232,10 +232,11 @@ async fn the_model_cannot_turn_a_question_or_negation_into_a_job() {
         "can you file these?",
         "please never rename my scans",
     ] {
-        let (_, client) = model(json!({"kind": "operate", "goal": "Archive the March scans"}));
+        let (_, client) = model(json!([{"tool": "delegate", "goal": "Archive the March scans"}]));
         let heard = hear(&request(said, 1), &reads, Some(described(&client)))
             .await
-            .0;
+            .0
+            .intent;
         assert!(!matches!(heard, Intent::Operate { .. }), "{said:?}");
     }
 }
@@ -295,10 +296,10 @@ async fn typed_changes_still_win_and_unclear_stays_quiet() {
 
 #[tokio::test]
 async fn the_model_routes_a_doable_task_to_the_operator_from_names_only() {
-    let (http, client) = model(json!({
-        "kind": "operate",
-        "goal": "Book the two open kilns in the studio calendar"
-    }));
+    let (http, client) = model(
+        json!([{"tool": "delegate", "goal": "Book the two open kilns in the studio calendar"
+        }]),
+    );
     let mut studio = studio();
     let mut coordinator = Coordinator::default();
     let transcript = "could you put the open ones into the studio calendar";
@@ -319,7 +320,7 @@ async fn the_model_routes_a_doable_task_to_the_operator_from_names_only() {
     let prompt = serde_json::from_slice::<Value>(&requests[0].body)
         .unwrap()
         .to_string();
-    for name in [transcript, TABLE, "K-202", "Kiln", "operate"] {
+    for name in [transcript, TABLE, "K-202", "Kiln", "delegate"] {
         assert!(prompt.contains(name), "{name} is something the model needs");
     }
     for value in ["Ivy Marsh", "Tobin Reed", "Raku", "K-201"] {
@@ -338,41 +339,42 @@ async fn rust_checks_the_operate_answer() {
             hear(&request("anything", 1), &reads, Some(described(&client)))
                 .await
                 .0
+                .intent
         }
     };
     assert_eq!(
-        heard(json!({"kind":"operate","goal":"  File the receipts.  "})).await,
+        heard(json!([{"tool": "delegate", "goal":"  File the receipts.  "}])).await,
         Intent::Operate {
             goal: "File the receipts".into()
         }
     );
     assert_eq!(
-        heard(json!({"kind":"operate","goal":"   "})).await,
+        heard(json!([{"tool": "delegate", "goal":"   "}])).await,
         Intent::Unclear,
         "a blank goal is unclear"
     );
     assert_eq!(
-        heard(json!({"kind":"operate","goal":"x".repeat(501)})).await,
+        heard(json!([{"tool": "delegate", "goal":"x".repeat(501)}])).await,
         Intent::Unclear,
         "a goal is at most 500 chars"
     );
     assert!(matches!(
-        heard(json!({"kind":"do","target":"Kiln","value":"Raku"})).await,
+        heard(json!([{"tool":"propose_changes","changes":[{"target":"Kiln","value":"Raku"}]}])).await,
         Intent::Do { changes } if changes.len() == 2
     ));
 }
 
 #[tokio::test]
 async fn langfuse_sees_an_operate_decision_without_the_goal() {
-    let (_, client) = model(json!({
-        "kind": "operate",
-        "goal": "Book the two open kilns in the studio calendar"
-    }));
+    let (_, client) = model(
+        json!([{"tool": "delegate", "goal": "Book the two open kilns in the studio calendar"
+        }]),
+    );
     let mut studio = studio();
     let reads = Reads::take(&selected(), &mut studio).unwrap();
     let transcript = "please book the open kilns";
-    let (intent, trace) = hear(&request(transcript, 1), &reads, Some(described(&client))).await;
-    assert!(matches!(intent, Intent::Operate { .. }));
+    let (heard, trace) = hear(&request(transcript, 1), &reads, Some(described(&client))).await;
+    assert!(matches!(heard.intent, Intent::Operate { .. }));
     assert!(trace.model_called());
     let exported = shared::langfuse_body(&trace).await;
     assert!(exported.contains("operate"));

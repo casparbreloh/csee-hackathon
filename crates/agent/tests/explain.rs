@@ -170,7 +170,7 @@ fn renewals() -> Memory {
 }
 
 fn model() -> (RecordingHttpClient, carry_agent::OpenAI) {
-    answering(json!({ "text": ANSWER }))
+    answering(json!({ "steps": [{"tool": "answer", "text": ANSWER}] }))
 }
 
 fn answering(answer: Value) -> (RecordingHttpClient, carry_agent::OpenAI) {
@@ -488,8 +488,9 @@ async fn a_spoken_request_gets_the_same_context_so_like_the_others_resolves() {
     let mut coordinator = Coordinator::new(Vec::new());
     coordinator.notice(&edited("K-210", 1_000));
     coordinator.notice(&edited("K-211", 2_000));
-    let (http, client) =
-        answering(json!({"intent": {"kind": "do", "target": "Queue", "value": "Vendor review"}}));
+    let (http, client) = answering(
+        json!({"steps": [{"tool": "propose_changes", "changes": [{"target": "Queue", "value": "Vendor review"}]}]}),
+    );
     let matcher = Matcher::Description {
         client: &client,
         model: "test-model",

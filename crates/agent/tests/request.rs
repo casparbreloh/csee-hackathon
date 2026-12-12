@@ -3,7 +3,7 @@ pub mod shared;
 use carry_agent::{
     Adapter, Applied, Change, Matcher, OfferExit, Outcome, Target, Trace,
     live::{Coordinator, Declined, Desk, Noticed, Offered},
-    request::{Focus, Intent, Reads, Request, Said, hear, parse},
+    request::{Focus, Heard, Intent, Reads, Request, Said, hear, parse},
     table::{Edit, Sheet, Table},
     text::{Form, Slot, Text},
 };
@@ -215,7 +215,7 @@ async fn said(
 }
 
 fn model(answer: Value) -> (RecordingHttpClient, carry_agent::OpenAI) {
-    let http = RecordingHttpClient::new(completion(json!({ "intent": answer })).to_string());
+    let http = RecordingHttpClient::new(completion(json!({ "steps": answer })).to_string());
     let client = OpenAIConfig::new("test").connect(http.clone());
     (http, client)
 }
@@ -562,7 +562,7 @@ async fn cancellation_cannot_be_interpreted_as_a_replacement() {
         changes: offered.changes().to_vec(),
     };
     let reads = Reads::take(&focus, &mut office).unwrap();
-    let (http, client) = model(json!({"kind":"correct","value":"cancel that"}));
+    let (http, client) = model(json!([{"tool":"correct","value":"cancel that"}]));
     for text in [
         "No, cancel that.",
         "Nein, abbrechen.",
@@ -570,8 +570,8 @@ async fn cancellation_cannot_be_interpreted_as_a_replacement() {
     ] {
         let req = request(text, focus.clone(), 2_000);
         for matcher in [Some(described(&client)), None] {
-            let (intent, trace) = hear(&req, &reads, matcher).await;
-            assert_eq!(intent, Intent::Unclear, "{text}");
+            let (heard, trace) = hear(&req, &reads, matcher).await;
+            assert_eq!(heard.intent, Intent::Unclear, "{text}");
             assert!(!trace.model_called());
         }
         assert_eq!(parse(text), Said::Unclear);
@@ -672,9 +672,9 @@ async fn correct_on_a_suggestion_moves_the_companion_file_too() {
     ];
     let focus = Focus::Suggestion { changes };
     let reads = Reads::take(&focus, &mut office).unwrap();
-    let (intent, trace) = hear(&request("no, purchasing", focus.clone(), 1), &reads, None).await;
+    let (heard, trace) = hear(&request("no, purchasing", focus.clone(), 1), &reads, None).await;
     assert_eq!(
-        intent,
+        heard.intent,
         Intent::Correct {
             value: "Purchasing".into()
         }
@@ -722,7 +722,9 @@ async fn do_fills_a_focused_form_field() {
 
 #[tokio::test]
 async fn the_model_answer_becomes_typed_changes_from_names_only() {
-    let (http, client) = model(json!({"kind":"do","target":"Queue","value":"vendor review"}));
+    let (http, client) = model(
+        json!([{"tool":"propose_changes","changes":[{"target":"Queue","value":"vendor review"}]}]),
+    );
     let model = described(&client);
     let mut office = office();
     let mut coordinator = Coordinator::default();
@@ -780,12 +782,12 @@ async fn the_model_answer_becomes_typed_changes_from_names_only() {
 async fn model_answers_are_bound_by_rust() {
     let mut office = office();
     let reads = Reads::take(&selected(), &mut office).unwrap();
-    let heard = |answer: Value| {
+    let heard = |steps: Value| {
         let reads = reads.clone();
         async move {
-            let (_, client) = model(answer);
+            let (_, client) = model(steps);
             hear(
-                &request("set these to Wren", selected(), 1),
+                &request("put Wren on these", selected(), 1),
                 &reads,
                 Some(described(&client)),
             )
@@ -793,53 +795,63 @@ async fn model_answers_are_bound_by_rust() {
             .0
         }
     };
-    assert_eq!(heard(json!({"kind":"unclear"})).await, Intent::Unclear);
-    assert_eq!(
-        heard(json!({"kind":"do","target":"Owner","value":"Wren"})).await,
-        Intent::Unclear,
-        "a target outside the focus is never written"
-    );
-    assert_eq!(
-        heard(json!({"kind":"do","target":"Request","value":"L-9"})).await,
-        Intent::Unclear,
-        "the key column is never written"
-    );
-    assert_eq!(
-        heard(json!({"kind":"correct","value":"Purchasing"})).await,
-        Intent::Unclear,
-        "nothing to correct without a suggestion"
-    );
+    let quiet = Heard {
+        reply: None,
+        intent: Intent::Unclear,
+    };
+    assert_eq!(heard(json!([])).await, quiet, "no steps stay quiet");
+    for (steps, why) in [
+        (
+            json!([{"tool":"propose_changes","changes":[{"target":"Owner","value":"Wren"}]}]),
+            "a target outside the focus is never written",
+        ),
+        (
+            json!([{"tool":"propose_changes","changes":[{"target":"Request","value":"L-9"}]}]),
+            "the key column is never written",
+        ),
+        (
+            json!([{"tool":"correct","value":"Purchasing"}]),
+            "nothing to correct without a suggestion",
+        ),
+    ] {
+        let explained = heard(steps).await;
+        assert_eq!(explained.intent, Intent::Unclear, "{why}");
+        assert!(explained.reply.is_some(), "{why}, and Carry says so");
+    }
     assert!(matches!(
-        heard(json!({"kind":"do","target":"Category","value":"Renewal"})).await,
+        heard(json!([{"tool":"propose_changes","changes":[{"target":"Category","value":"Renewal"}]}])).await.intent,
         Intent::Do { changes } if changes.len() == 2
     ));
     assert_eq!(
-        heard(json!({"kind":"reply","text":"I can set the Queue of these three rows."})).await,
-        Intent::Reply {
-            text: "I can set the Queue of these three rows.".into()
+        heard(json!([{"tool":"answer","text":"I can set the Queue of these three rows."}])).await,
+        Heard {
+            reply: Some("I can set the Queue of these three rows.".into()),
+            intent: Intent::Unclear,
         },
         "the model may answer in words"
     );
     assert_eq!(
-        heard(json!({"kind":"reply","text":"   "})).await,
-        Intent::Unclear,
-        "an empty reply says nothing"
+        heard(json!([{"tool":"answer","text":"   "}])).await,
+        quiet,
+        "an empty answer says nothing"
     );
     assert_eq!(
-        heard(json!({"kind":"reply","text":"word ".repeat(80)})).await,
-        Intent::Unclear,
-        "a reply stays short"
+        heard(json!([{"tool":"answer","text":"word ".repeat(120)}])).await,
+        quiet,
+        "an answer stays short"
     );
     assert_eq!(
-        heard(json!({"kind":"offer","source_id":"L-500"})).await,
-        Intent::Unclear,
-        "a malformed answer is not an intent"
+        heard(json!([{"tool":"offer","source_id":"L-500"}])).await,
+        quiet,
+        "a malformed step is not an intent"
     );
 }
 
 #[tokio::test]
 async fn langfuse_gets_no_transcript_names_or_values() {
-    let (_, client) = model(json!({"kind":"do","target":"Queue","value":"Vendor review"}));
+    let (_, client) = model(
+        json!([{"tool":"propose_changes","changes":[{"target":"Queue","value":"Vendor review"}]}]),
+    );
     let model = described(&client);
     let mut office = office();
     let mut coordinator = Coordinator::default();

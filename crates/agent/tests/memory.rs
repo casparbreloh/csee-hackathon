@@ -794,7 +794,8 @@ async fn memory_values_never_reach_langfuse_and_reach_the_opt_in_model_only_as_c
         assert!(!exported.contains(secret), "{secret} reached Langfuse");
     }
 
-    let answer = json!({"intent": {"kind":"remember","when":"new vendors","then":"Vendor review"}});
+    let answer =
+        json!({"steps": [{"tool":"remember","when":"new vendors","then":"Vendor review"}]});
     let http = RecordingHttpClient::new(completion(answer).to_string());
     let client = OpenAIConfig::new("test").connect(http.clone());
     let model = Matcher::Description {
