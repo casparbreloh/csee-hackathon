@@ -36,11 +36,14 @@ impl Observation {
             && self
                 .facts
                 .iter()
-                .all(|(k, v)| unique(k) && text::visible(v))
+                .all(|(k, v)| unique(k) && !text::sensitive(k) && text::visible(v))
             && self.fields.keys().all(|label| {
                 let key = text::visible_key(label).to_lowercase();
                 let key = key.trim_end_matches(':').trim();
-                unique(label) && !key.is_empty() && keys.insert(key.to_owned())
+                unique(label)
+                    && !text::sensitive(label)
+                    && !key.is_empty()
+                    && keys.insert(key.to_owned())
             })
     }
 

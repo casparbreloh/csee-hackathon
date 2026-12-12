@@ -192,6 +192,26 @@ async fn unsafe_or_ambiguous_evidence_stays_quiet() {
             Decision::Quiet(_)
         ));
     }
+    for fact in [false, true] {
+        let desk = Desk::new();
+        let mut edit = lane();
+        if fact {
+            desk.0
+                .borrow_mut()
+                .facts
+                .insert("OTPInput".into(), "fictional".into());
+        } else {
+            edit.field = "Access PIN".into();
+            desk.0
+                .borrow_mut()
+                .fields
+                .insert(edit.field.clone(), String::new());
+        }
+        assert!(matches!(
+            agent.consider(desk, Cue::Fill(vec![edit])).await,
+            Decision::Quiet(_)
+        ));
+    }
     let desk = Desk::new();
     desk.0.borrow_mut().item.clear();
     assert!(matches!(
