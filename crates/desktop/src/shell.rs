@@ -60,6 +60,19 @@ impl Shell {
         }
     }
 
+    pub fn active(&self, now: Instant) -> bool {
+        !self.paused(now)
+    }
+
+    pub fn toggle(&mut self, now: Instant) -> bool {
+        if self.active(now) {
+            self.pause();
+        } else {
+            self.resume();
+        }
+        self.active(now)
+    }
+
     pub fn status(&self, now: Instant) -> Status {
         if !self.permitted {
             Status::NeedsPermission
