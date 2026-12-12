@@ -320,12 +320,14 @@ pub struct Limits {
     pub replans: usize,
 }
 
+const MAX_REPLANS: usize = 4;
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
             steps: 20,
             budget: Duration::from_secs(120),
-            replans: 4,
+            replans: MAX_REPLANS,
         }
     }
 }
@@ -563,7 +565,7 @@ impl<P: Pilot, D: Screen + Hands> Operator<P, D> {
                 return stop;
             }
             if mismatch.is_some() {
-                if replans >= self.limits.replans {
+                if replans >= self.limits.replans.min(MAX_REPLANS) {
                     return Stop::Replans(replans);
                 }
                 replans += 1;

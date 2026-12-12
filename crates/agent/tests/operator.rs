@@ -897,9 +897,9 @@ async fn an_action_the_gate_stops_never_reaches_the_hands_or_the_adapter() {
     assert!(run.world.borrow().performed.is_empty());
 }
 
-#[tokio::test]
-async fn a_run_stops_after_four_replans_even_when_clean_batches_reset_the_mismatch() {
-    let run = Run::new();
+async fn check_replan_budget(requested: usize, expected: usize) {
+    let mut run = Run::new();
+    run.limits.replans = requested;
     run.world.borrow_mut().stuck = vec![1];
     let stuck = || vec![set(1, "Sam Rivera")];
     let clean = || vec![step(Act::Press { press: 3 }, None)];
@@ -917,11 +917,26 @@ async fn a_run_stops_after_four_replans_even_when_clean_batches_reset_the_mismat
     ]);
     let calls = pilot.calls.clone();
     let (report, _) = run.go(pilot, &never).await;
-    assert_eq!(report.stop, Stop::Replans(4));
-    assert_eq!(calls.get(), 9, "the fifth replan is never asked for");
+    assert_eq!(report.stop, Stop::Replans(expected));
+    assert_eq!(calls.get(), 2 * expected + 1, "no call past the limit");
     assert_eq!(
         report.stop.to_string(),
-        "Stopped after 4 replans. Nothing claimed."
+        format!("Stopped after {expected} replans. Nothing claimed.")
     );
     assert!(report.applied.is_empty());
+}
+
+#[tokio::test]
+async fn a_run_stops_after_four_replans_even_when_clean_batches_reset_the_mismatch() {
+    check_replan_budget(Limits::default().replans, 4).await;
+}
+
+#[tokio::test]
+async fn a_larger_budget_cannot_authorize_a_fifth_replan() {
+    check_replan_budget(5, 4).await;
+}
+
+#[tokio::test]
+async fn a_lower_replan_budget_is_respected() {
+    check_replan_budget(2, 2).await;
 }
