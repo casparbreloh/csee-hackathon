@@ -18,7 +18,7 @@ Choose one command. Replace the session, app and labels with yours. Focus the fi
 
 ## One decision loop
 
-[Observation](src/observation.rs) turns settled activity into evidence. [Memory](src/memory.rs) finds a supported pattern and can copy a varying value from the new record. The [agent](src/lib.rs) owns a single preview. [Browser](src/browser.rs) and [native](src/native.rs) adapters recheck the target before each write. If verification fails, execution stops. An earlier write may remain.
+[Activity](src/agent/activity.rs) waits for focus to settle and records manual edits separately for each workspace. [Memory](src/memory.rs) finds a supported pattern and can copy a varying value from the new record. The [agent](src/agent/mod.rs) selects one proposal. [Review](src/agent/review.rs) binds the focused field to that proposal. The [browser](src/adapters/browser/) and [desktop](src/adapters/desktop.rs) recheck the target before each write. If verification fails, execution stops. An earlier write may remain.
 
 Memory lasts for the session. `--memory PATH` saves examples, including raw labels and values, in local plaintext. Use a private directory. Stop the watcher and run `cargo run --locked -- --memory PATH --forget` to clear it.
 

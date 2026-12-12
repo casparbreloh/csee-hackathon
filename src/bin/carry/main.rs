@@ -1,8 +1,8 @@
 mod keys;
 mod overlay;
-use carry::native::Native;
+use carry::adapters::Desktop;
 use carry::{
-    Agent, Change, Decision, Key, Model, Observation, Surface, browser::Browser, memory::Memory,
+    Agent, Change, Decision, Key, Model, Observation, Surface, adapters::Browser, memory::Memory,
 };
 use std::time::Duration;
 
@@ -140,12 +140,12 @@ fn run() -> Result<(), &'static str> {
             let app = app.clone();
             let item = opts.item.clone().ok_or(USAGE)?;
             let agent = agent()?;
-            Native::observe(&app, &item, &opts.facts).map_err(|_| USAGE)?;
+            Desktop::observe(&app, &item, &opts.facts).map_err(|_| USAGE)?;
             #[cfg(target_os = "macos")]
             objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())
                 .map_err(|_| "Cannot start desktop observation")?;
             overlay::run(move |ui| {
-                let Ok(mut desktop) = Native::observe(&app, &item, &opts.facts) else {
+                let Ok(mut desktop) = Desktop::observe(&app, &item, &opts.facts) else {
                     return;
                 };
                 runtime.block_on(watch(

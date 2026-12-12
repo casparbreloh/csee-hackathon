@@ -1,9 +1,9 @@
-use carry::native::Native;
+use carry::adapters::Desktop;
 
 #[test]
 fn native_requires_an_explicit_app_name() {
     for invalid in ["", "   ", "\nNotes", "Desk\0App", "Notes\rOther", "1234"] {
-        assert!(Native::new(invalid).is_err());
+        assert!(Desktop::new(invalid).is_err());
     }
 }
 
@@ -18,9 +18,9 @@ use agent_desktop_core::{
 use carry::{Agent, Change, Cue, Decision, Surface};
 async fn offer<'a>(
     agent: &mut Agent,
-    native: &'a mut Native,
+    native: &'a mut Desktop,
     change: Change,
-) -> carry::Shown<&'a mut Native> {
+) -> carry::Shown<&'a mut Desktop> {
     let Decision::Offer(review) = agent.consider(native, Cue::Fill(vec![change])).await else {
         panic!()
     };
@@ -84,8 +84,8 @@ impl Desk {
         desk
     }
 
-    fn observe(&self) -> Native {
-        Native::with_adapter("Ledger", Some(("Ticket", &["Kind".into()])), self.clone()).unwrap()
+    fn observe(&self) -> Desktop {
+        Desktop::with_adapter("Ledger", Some(("Ticket", &["Kind".into()])), self.clone()).unwrap()
     }
 }
 
@@ -264,7 +264,7 @@ fn the_observer_reads_only_the_requested_context_and_empty_unique_editable_field
         .into()
     );
     assert_eq!(before, native.read().unwrap());
-    let mut direct = Native::with_adapter("Ledger", None, desk).unwrap();
+    let mut direct = Desktop::with_adapter("Ledger", None, desk).unwrap();
     let manual = direct.read().unwrap();
     assert_eq!(manual.fields, before.fields);
     assert!(manual.facts.is_empty());
@@ -376,7 +376,7 @@ fn missing_unsafe_or_ambiguous_context_cannot_teach() {
         .fields
         .push(field("kind:", "Other", ""));
     assert!(desk.observe().read().is_err());
-    assert!(Native::observe("Ledger", "Ticket", &["ticket:".into()]).is_err());
+    assert!(Desktop::observe("Ledger", "Ticket", &["ticket:".into()]).is_err());
 }
 
 #[tokio::test]
@@ -477,7 +477,7 @@ fn a_synthetic_body_name_cannot_authorize_reading_a_context_value() {
         f.fields[0].name = Absent;
     }
     let mut native =
-        Native::with_adapter("Ledger", Some(("Body", &["Kind".into()])), desk).unwrap();
+        Desktop::with_adapter("Ledger", Some(("Body", &["Kind".into()])), desk).unwrap();
     assert!(native.read().is_err());
 }
 

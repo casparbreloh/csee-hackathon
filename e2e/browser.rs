@@ -1,4 +1,4 @@
-use carry::{Agent, Decision, Surface, browser::Browser};
+use carry::{Agent, Decision, Surface, adapters::Browser};
 use std::io::{self, BufRead};
 
 #[tokio::main(flavor = "current_thread")]

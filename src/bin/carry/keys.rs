@@ -1,10 +1,10 @@
 use crate::overlay::Overlay;
-use carry::{Change, Key, Observation, Surface, native::Native};
+use carry::{Change, Key, Observation, Surface, adapters::Desktop};
 use std::time::{Duration, Instant};
 
 pub fn hint(
     ui: &Overlay,
-    desktop: &mut Native,
+    desktop: &mut Desktop,
     before: &Observation,
     change: &Change,
     timeout: Duration,

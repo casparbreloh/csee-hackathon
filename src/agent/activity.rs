@@ -43,27 +43,6 @@ impl Observation {
     }
 }
 
-impl<T: Surface + ?Sized> Surface for &mut T {
-    fn focused(&self) -> Option<&str> {
-        (**self).focused()
-    }
-    fn can_present(&self, changes: &[Change]) -> bool {
-        (**self).can_present(changes)
-    }
-    fn read(&mut self) -> io::Result<Observation> {
-        (**self).read()
-    }
-    fn write(&mut self, approved: crate::Approved<'_>) -> io::Result<()> {
-        (**self).write(approved)
-    }
-    fn committed(&self) -> Option<&Observation> {
-        (**self).committed()
-    }
-    fn demonstrated(&self, field: &str) -> bool {
-        (**self).demonstrated(field)
-    }
-}
-
 impl Watch {
     fn in_scope(&self, view: &Observation) -> Option<usize> {
         self.work.iter().position(|w| w.first.scope == view.scope)
@@ -173,7 +152,7 @@ impl Agent {
                 self.memory
                     .remember(&first.scope, &first.item, &first.facts, &work.edits)?;
                 self.recent
-                    .retain(|(_, choice)| *choice == crate::Choice::Offer);
+                    .retain(|(_, choice)| *choice == super::Choice::Offer);
             }
         }
         if watch.work.len() == 8 {

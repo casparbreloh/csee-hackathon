@@ -19,7 +19,7 @@ macro_rules! label {
 }
 
 label!(Source: Explicit, Focus, Workflow);
-label!(Decision: Wait, Ask, Offer, Error);
+label!(Choice: Wait, Ask, Offer, Error);
 label!(Phase: Preflight, Write, Verify);
 label!(Outcome: Quiet, Shown, Dismissed, Expired, Superseded, Approved,
        ContextChanged, Failed, Verified);
@@ -29,7 +29,7 @@ pub struct Trace {
     id: String,
     seed: u64,
     source: Source,
-    decision: Decision,
+    decision: Choice,
     planned: usize,
     elapsed: Duration,
     end: Duration,
@@ -48,10 +48,10 @@ fn ms(d: Duration) -> f64 {
 }
 
 impl Trace {
-    pub fn new(source: Source, decision: Decision, planned: usize, elapsed: Duration) -> Self {
+    pub fn new(source: Source, decision: Choice, planned: usize, elapsed: Duration) -> Self {
         let uuid = Uuid::new_v4();
         let (decision, outcome) = match (decision, planned) {
-            (Decision::Error, _) | (Decision::Offer, 0) => (Decision::Error, Outcome::Failed),
+            (Choice::Error, _) | (Choice::Offer, 0) => (Choice::Error, Outcome::Failed),
             _ => (decision, Outcome::Quiet),
         };
         Self {
@@ -81,7 +81,7 @@ impl Trace {
             }
         }
         self.model = Some((elapsed, Value::Object(usage)));
-        if self.decision != Decision::Error {
+        if self.decision != Choice::Error {
             self.scores.insert("latency_ms", json!(ms(elapsed)));
         }
     }
@@ -95,14 +95,14 @@ impl Trace {
     }
 
     pub fn displayed(&mut self) {
-        let visible = matches!(self.decision, Decision::Offer | Decision::Ask);
+        let visible = matches!(self.decision, Choice::Offer | Choice::Ask);
         if visible && self.outcome == Outcome::Quiet {
             self.outcome = Outcome::Shown;
         }
     }
 
     pub fn approved(&mut self) {
-        let offer = self.decision == Decision::Offer;
+        let offer = self.decision == Choice::Offer;
         if offer && self.outcome == Outcome::Shown && self.steps.is_empty() {
             self.outcome = Outcome::Approved;
             self.score("accepted", true);
@@ -132,7 +132,7 @@ impl Trace {
         match (self.outcome, outcome) {
             (Quiet | Shown, Superseded | Failed) | (Shown, Expired) => {}
             (Shown, Dismissed) => {
-                if self.decision == Decision::Offer {
+                if self.decision == Choice::Offer {
                     self.score("accepted", false);
                 }
             }
@@ -229,7 +229,7 @@ impl Trace {
         if self.model_called() {
             let times = [self.end.saturating_sub(elapsed), self.end];
             let answer = json!({"decision":self.decision});
-            let error = self.decision == Decision::Error;
+            let error = self.decision == Choice::Error;
             add(json!("choose-action"), "generation", times, answer, error);
         }
         for &(phase, start, end, ok) in &self.steps {

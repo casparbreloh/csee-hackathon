@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::io::{self, ErrorKind};
 
-pub struct Native {
+pub struct Desktop {
     app: String,
     context: Vec<String>,
     desktop: Box<dyn PlatformAdapter>,
@@ -151,7 +151,7 @@ fn collect<'a>(
     Ok(())
 }
 
-impl Native {
+impl Desktop {
     pub fn foreground_pid(&self) -> Option<u32> {
         self.foreground.then_some(self.pid)
     }
@@ -246,7 +246,7 @@ fn live(
     ))
 }
 
-impl Surface for Native {
+impl Surface for Desktop {
     fn focused(&self) -> Option<&str> {
         let mut active = self
             .bound

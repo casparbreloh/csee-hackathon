@@ -8,7 +8,7 @@ use tokio::{
 };
 
 const HINT: &str = include_str!("hint.js");
-const SCRIPT: &str = include_str!("browser.js");
+const SCRIPT: &str = include_str!("observe.js");
 
 pub struct Browser {
     session: String,
