@@ -13,6 +13,12 @@ These scripts drive the real `carry-desktop` app with real mouse and key events,
 
 On a VM, grant the permissions above once to the terminal app inside the guest. Then run the scripts from that terminal, not over SSH, which usually lacks these permissions.
 
+### The shared `carry-play` VM
+
+`carry-play` stays running **with the Carry share**, which [Run in background](../crates/desktop/docs/background.md) needs. Start or restart it only through `e2e/vm-start.sh` (or `vm_start` in [`vmlib.sh`](vmlib.sh)). It reuses a warm VM that already has the share. Otherwise it takes the lock, stops the VM and runs `tart run carry-play --no-graphics --dir=carry:$HOME/CarryWork`. Never start it with a bare `tart run`, which drops the share.
+
+Every runner must hold the one lock in the **main checkout**, `<repo>/target/vm.lock` (an `mkdir` with an `owner` line), while it restarts the VM or drives the guest's GUI. `vmlib.sh` finds that path through `git rev-parse --git-common-dir`, so it is the same from every worktree. Set `E2E_VM_LOCK` or `CARRY_VM_LOCK` to override it.
+
 ## Run
 
 ```sh
@@ -38,6 +44,26 @@ e2e/stock.sh tab|esc|stale        # Numbers: three cells in SKU-0417 of "Stock c
 | `E2E_RECORD_SECONDS` | `60` | Recording length cap |
 
 Each run writes `target/e2e/<scenario>-<mode>-<timestamp>/` with `results.txt`, `carry.log`, `recording.mov`, and screenshots (`ghost`, `result`, `after`, `failure`, each with a `-window` crop). The script exits with a non-zero status if any check fails. Every wait has a time limit.
+
+## Measure native Rust coverage
+
+On a dedicated Mac or VM, install `cargo-llvm-cov` (the [CI workflow](../.github/workflows/ci.yml) pins the version) and `llvm-tools-preview`. From the repository root with the default Cargo target directory:
+
+```sh
+(
+    set -e
+    cargo llvm-cov --locked --workspace --lcov --output-path target/workspace.lcov
+    export CARGO_TARGET_DIR="$PWD/target/llvm-cov-target"
+    coverage_env=$(cargo llvm-cov show-env --sh)
+    eval "$coverage_env"
+    export E2E_BIN="$CARGO_TARGET_DIR/debug/carry-desktop"
+    e2e/island.sh
+    e2e/live-loop.sh
+    cargo llvm-cov report --lcov --output-path target/workspace-and-live.lcov
+)
+```
+
+Compare the `crates/desktop/src/macos/` records in the two reports. Both scenarios must pass and quit cleanly to contribute complete profiles. The combined report is local and covers Rust only; it is not the [Sonar CI artifact](../.github/sonar.md).
 
 ## What `p104` proves
 

@@ -17,7 +17,7 @@ jobs:
   ci:
     name: Rust
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     env:
       CARGO_BUILD_WARNINGS: deny
       CARGO_INCREMENTAL: "0"
@@ -38,6 +38,9 @@ jobs:
 
       - name: Structural lints
         run: lint/scan
+
+      - name: Check headless dependencies and one-use approvals
+        run: lint/approval
 
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets --all-features
@@ -94,6 +97,13 @@ jobs:
           cargo llvm-cov --locked --workspace --lcov --output-path target/sonar.lcov
           test -s target/sonar.lcov
 
+      - name: Publish Rust coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-rust-lcov
+          path: target/sonar.lcov
+          if-no-files-found: error
+
       - name: Scan and wait for quality gate
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
@@ -108,7 +118,7 @@ jobs:
   macos:
     name: macOS
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       CARGO_BUILD_WARNINGS: deny
       CARGO_INCREMENTAL: "0"
@@ -134,3 +144,21 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --all-features --no-deps
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_WARNINGS: deny
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check desktop and test targets
+        run: cargo check --locked --workspace --all-targets

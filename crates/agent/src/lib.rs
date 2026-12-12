@@ -5,6 +5,7 @@ mod langfuse;
 pub mod learn;
 pub mod live;
 mod matching;
+pub mod operator;
 mod plan;
 mod receipt;
 pub mod request;
