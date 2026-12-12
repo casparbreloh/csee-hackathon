@@ -1,4 +1,4 @@
-use carry_agent::{Change, Target};
+use carry_agent::{Change, Matcher, Routine, Target};
 
 pub const LINE_CHARS: usize = 64;
 const PREVIEW_ROWS: usize = 12;
@@ -83,4 +83,32 @@ pub fn items(changes: &[Change], fits: impl Fn(&str) -> bool) -> Option<Vec<Stri
         }
     }
     Some(rows)
+}
+
+pub struct Suggestion {
+    pub items: Vec<String>,
+    pub runs: usize,
+}
+
+pub async fn suggest(
+    mut read: impl FnMut() -> std::io::Result<Vec<u8>>,
+    fits: impl Fn(&str) -> bool,
+) -> Result<Option<Suggestion>, Box<dyn std::error::Error>> {
+    let routine = Routine::from_json(&read()?).map_err(|_| "Invalid routine JSON")?;
+    let Some(preview) = routine.preview(Matcher::Identity).await? else {
+        return Ok(None);
+    };
+    let Some(fresh) = read()
+        .ok()
+        .and_then(|bytes| Routine::from_json(&bytes).ok())
+    else {
+        return Ok(None);
+    };
+    Ok(preview
+        .changes_at(&fresh)
+        .and_then(|changes| items(changes, fits))
+        .map(|items| Suggestion {
+            items,
+            runs: preview.runs(),
+        }))
 }

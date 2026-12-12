@@ -1,5 +1,5 @@
 use carry_agent::{Applied, Change, Outcome, Plan, Proposal, Question};
-use carry_desktop::preview::{LINE_CHARS, items, visible};
+use carry_desktop::preview::{self, LINE_CHARS, items, visible};
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, CallbackResult, EventField, KeyCode,
@@ -145,18 +145,22 @@ impl Card {
     }
 
     fn plan(plan: &Plan, items: Vec<String>) -> Self {
-        let runs = match plan.runs {
+        Self::preview(plan.action.title(), items, &plan.reason, plan.runs)
+    }
+
+    fn preview(title: String, items: Vec<String>, reason: &str, runs: usize) -> Self {
+        let runs = match runs {
             0 => None,
             1 => Some("matched 1 past run".to_owned()),
             n => Some(format!("matched {n} past runs")),
         };
         let mut lines = Vec::new();
-        if !plan.reason.is_empty() {
-            lines.push(plan.reason.clone());
+        if !reason.is_empty() {
+            lines.push(reason.to_owned());
         }
         lines.extend(runs);
         Self {
-            title: plan.action.title(),
+            title,
             items,
             lines,
             badge: "Preview",
@@ -538,9 +542,22 @@ pub(super) fn hold(
     result.map_err(|_| "Allow Accessibility for Carry to handle Tab".into())
 }
 
-pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
+fn preview_anchor(mtm: MainThreadMarker) -> NSPoint {
     let width = NSScreen::screens(mtm).objectAtIndex(0).frame().size.width;
-    let anchor = NSPoint::new(width / 2., 160.);
+    NSPoint::new(width / 2., 160.)
+}
+
+pub(super) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::Result<()> {
+    let fits_row = |row: &str| fits(row, WIDTH - 56., 12., mtm);
+    if let Some(result) = preview::suggest(|| std::fs::read(path), fits_row).await? {
+        let card = Card::preview("Suggested changes".into(), result.items, "", result.runs);
+        show(preview_anchor(mtm), &card, 6., mtm);
+    }
+    Ok(())
+}
+
+pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
+    let anchor = preview_anchor(mtm);
     match proposal {
         Proposal::Wait {} => println!("Carry stays quiet"),
         Proposal::Ask(question) => show(anchor, &Card::ask(question), 6., mtm),
@@ -561,7 +578,7 @@ pub(super) fn preview(proposal: &Proposal, mtm: MainThreadMarker) {
                 && fits(&target.value, 226., 55. * 0.34, mtm)
                 && {
                     let note = chip_width(&chip).max(238.);
-                    note <= width - anchor.x + 119.
+                    note <= anchor.x + 119.
                         && chip
                             .iter()
                             .all(|line| visible(line) == *line && fits(line, note - 18., 11.5, mtm))
