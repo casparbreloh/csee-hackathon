@@ -82,7 +82,7 @@ enum Mode {
     Preview(Proposal),
     Suggest(String),
     Offer(Proposal),
-    Operator(String),
+    Operator { path: String, real_mouse: bool },
 }
 
 fn proposal(path: &str) -> Result<Proposal> {
@@ -102,10 +102,17 @@ pub(super) async fn run() -> Result<()> {
         ["--preview", path] => Mode::Preview(proposal(path)?),
         ["--suggest", path] => Mode::Suggest(path.into()),
         ["--offer", path] => Mode::Offer(proposal(path)?),
-        ["--operator", path] => Mode::Operator(path.into()),
+        ["--operator", path] => Mode::Operator {
+            path: path.into(),
+            real_mouse: false,
+        },
+        ["--operator", path, "--real-mouse"] => Mode::Operator {
+            path: path.into(),
+            real_mouse: true,
+        },
         _ => {
             return Err(
-                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json> | --operator <scenario.json>]".into(),
+                "Usage: carry-desktop [--numbers [--card] | --both [--card] | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json> | --operator <scenario.json> [--real-mouse]]".into(),
             );
         }
     };
@@ -123,9 +130,9 @@ pub(super) async fn run() -> Result<()> {
         Mode::ProbeD6 => probe_d6(mtm),
         Mode::TextProbe => text::probe(mtm),
         Mode::Offer(proposal) => offer::run(proposal, mtm).await,
-        Mode::Operator(path) => {
+        Mode::Operator { path, real_mouse } => {
             let (client, model) = openai()?;
-            operator::run(&path, client, model, mtm).await
+            operator::run(&path, real_mouse, client, model, mtm).await
         }
         Mode::Numbers { card } | Mode::Both { card } => {
             let mut more: Vec<Box<dyn Surface>> = vec![];

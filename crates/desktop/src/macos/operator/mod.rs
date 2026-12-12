@@ -1,20 +1,23 @@
+mod desk;
 mod display;
 mod textedit;
 
 use self::{
-    display::{Display, Geometry, Mouse, escape_watch},
+    desk::MacDesk,
+    display::{Display, Geometry, escape_watch},
     textedit::TextEdit,
 };
 use super::{
     Result,
     finder::Finder,
     numbers::Numbers,
-    ui::{self, Card, Tone},
+    ui::{self, AgentCursor, Card, Tone},
 };
 use carry_agent::{
     Adapter, OpenAI, Step,
-    operator::{Limits, ModelPilot, Operator, Task, Turn},
+    operator::{Actuator, Limits, ModelPilot, Operator, Task, Turn},
 };
+use carry_desktop::actuate::Actuators;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::NSPanel;
 use objc2_foundation::NSPoint;
@@ -41,7 +44,7 @@ fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
         .unwrap_or(default)
 }
 
-fn progress(task: &Task, turns: &[String], limits: &Limits) -> Card {
+fn progress(task: &Task, turns: &[String], limits: &Limits, real_mouse: bool) -> Card {
     let skipped = turns.len().saturating_sub(SHOWN_STEPS);
     Card {
         title: task.goal.clone(),
@@ -52,9 +55,14 @@ fn progress(task: &Task, turns: &[String], limits: &Limits) -> Card {
             .map(|(i, turn)| format!("{}. {turn}", i + 1))
             .collect(),
         lines: vec![format!(
-            "Operator · step {} of {} · Esc stops",
+            "Operator · step {} of {} · {} · Esc stops",
             turns.len() + 1,
-            limits.steps
+            limits.steps,
+            if real_mouse {
+                "real mouse allowed"
+            } else {
+                "hands off your mouse"
+            }
         )],
         badge: "⏵",
         tone: Tone::Offer,
@@ -63,6 +71,7 @@ fn progress(task: &Task, turns: &[String], limits: &Limits) -> Card {
 
 pub(super) async fn run(
     path: &str,
+    real_mouse: bool,
     client: OpenAI,
     model: String,
     mtm: MainThreadMarker,
@@ -93,11 +102,17 @@ pub(super) async fn run(
             frames: 0,
             timings: Vec::new(),
         },
-        hands: Mouse { geometry },
+        hands: Actuators::new(
+            MacDesk::new(),
+            AgentCursor::new(mtm),
+            geometry.points,
+            real_mouse,
+        ),
         limits,
     };
     let anchor = NSPoint::new(geometry.points.0 - 250., geometry.points.1 - 330.);
-    let mut panel: Retained<NSPanel> = ui::panel(anchor, &progress(&task, &[], &limits), mtm);
+    let mut panel: Retained<NSPanel> =
+        ui::panel(anchor, &progress(&task, &[], &limits, real_mouse), mtm);
     ui::tick(0.05);
     let escape = escape_watch();
     let mut shown: Vec<String> = Vec::new();
@@ -117,7 +132,7 @@ pub(super) async fn run(
         );
         shown.push(turn.to_string());
         panel.orderOut(None);
-        panel = ui::panel(anchor, &progress(&task, &shown, &limits), mtm);
+        panel = ui::panel(anchor, &progress(&task, &shown, &limits, real_mouse), mtm);
         ui::tick(0.02);
     };
     let report = operator
@@ -130,6 +145,7 @@ pub(super) async fn run(
         .await;
     escape.store(true, Ordering::Relaxed);
     panel.orderOut(None);
+    operator.hands.pointer.hide();
     let card = if report.stop == carry_agent::operator::Stop::Done {
         Card::applied(&task.changes, &report.applied)
     } else {
@@ -139,6 +155,18 @@ pub(super) async fn run(
     for line in &card.items {
         println!("  {line}");
     }
+    let mix: std::collections::BTreeMap<String, usize> =
+        [Actuator::Ax, Actuator::Pid, Actuator::Hid]
+            .into_iter()
+            .map(|actuator| {
+                let count = report
+                    .turns
+                    .iter()
+                    .filter(|turn| turn.by == Some(actuator))
+                    .count();
+                (actuator.to_string(), count)
+            })
+            .collect();
     let summary = json!({
         "model": model,
         "effort": effort,
@@ -150,6 +178,11 @@ pub(super) async fn run(
         "act_ms": report.turns.iter().map(|turn| turn.took.as_millis()).collect::<Vec<_>>(),
         "observe_ms": operator.screen.timings.iter().map(Duration::as_millis).collect::<Vec<_>>(),
         "actions": report.turns.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "real_mouse": real_mouse,
+        "means": operator.hands.steps.iter().map(|step| step.means.map(|means| means.to_string())).collect::<Vec<_>>(),
+        "tried": operator.hands.steps.iter().map(|step| step.tried.clone()).collect::<Vec<_>>(),
+        "cursor_moved": operator.hands.steps.iter().map(|step| step.cursor_moved).collect::<Vec<_>>(),
+        "mix": mix,
     });
     println!("OPERATOR {summary}");
     ui::show(anchor, &card, 3., mtm);

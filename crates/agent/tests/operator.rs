@@ -1,8 +1,8 @@
 use carry_agent::{
     Adapter, Applied, Change, Outcome,
     operator::{
-        Act, Choice, Failure, Hands, Key, Limits, ModelPilot, Observation, Operator, Pilot, Report,
-        Screen, Stop, Task, Turn,
+        Act, Actuator, Choice, Failure, Handled, Hands, Key, Limits, ModelPilot, Observation,
+        Operator, Pilot, Report, Screen, Stop, Task, Turn,
     },
 };
 use rig_core::providers::openai::OpenAIConfig;
@@ -21,6 +21,7 @@ struct Sheet {
     editing: String,
     queue: String,
     performed: Vec<Act>,
+    hands_off_fails_at: Option<(i64, i64)>,
 }
 
 type World = Rc<RefCell<Sheet>>;
@@ -43,8 +44,13 @@ impl Screen for FakeScreen {
 struct FakeHands(World);
 
 impl Hands for FakeHands {
-    fn perform(&mut self, act: &Act, _: &Observation) -> Result<(), Failure> {
+    fn perform(&mut self, act: &Act, _: &Observation) -> Result<Handled, Failure> {
         let mut sheet = self.0.borrow_mut();
+        if let Act::Click { x, y } = act
+            && sheet.hands_off_fails_at == Some((*x, *y))
+        {
+            return Ok(Handled::Refused("no hands-off way to click there".into()));
+        }
         sheet.performed.push(act.clone());
         match act {
             Act::Click { x, y } => sheet.selected = Some((*x, *y)),
@@ -54,7 +60,10 @@ impl Hands for FakeHands {
             }
             _ => {}
         }
-        Ok(())
+        Ok(Handled::By(match act {
+            Act::Click { .. } => Actuator::Pid,
+            _ => Actuator::Ax,
+        }))
     }
 }
 
@@ -62,6 +71,7 @@ struct Script {
     acts: VecDeque<Act>,
     calls: Rc<Cell<usize>>,
     abort_on_call: Option<(usize, Rc<Cell<bool>>)>,
+    seen: Rc<RefCell<Vec<Vec<Option<String>>>>>,
 }
 
 impl Script {
@@ -70,13 +80,17 @@ impl Script {
             acts: acts.into_iter().collect(),
             calls: Rc::default(),
             abort_on_call: None,
+            seen: Rc::default(),
         }
     }
 }
 
 impl Pilot for Script {
-    async fn next(&mut self, _: &Task, _: &[Turn], _: &Observation) -> Result<Choice, Failure> {
+    async fn next(&mut self, _: &Task, turns: &[Turn], _: &Observation) -> Result<Choice, Failure> {
         self.calls.set(self.calls.get() + 1);
+        self.seen
+            .borrow_mut()
+            .push(turns.iter().map(|turn| turn.refused.clone()).collect());
         if let Some((call, flag)) = &self.abort_on_call
             && *call == self.calls.get()
         {
@@ -184,8 +198,38 @@ async fn a_scripted_run_finishes_as_soon_as_the_adapter_read_back_holds() {
     assert_eq!(world.borrow().performed, fill()[..3]);
     assert_eq!(
         shown,
-        ["Click at 640, 300", "Type “Vendor review”", "Press Return"]
+        [
+            "Click at 640, 300 · pid",
+            "Type “Vendor review” · ax",
+            "Press Return · ax"
+        ]
     );
+    assert_eq!(
+        report.turns.iter().map(|turn| turn.by).collect::<Vec<_>>(),
+        [Some(Actuator::Pid), Some(Actuator::Ax), Some(Actuator::Ax)]
+    );
+}
+
+#[tokio::test]
+async fn an_action_the_hands_cannot_do_hands_off_is_refused_reported_and_the_run_goes_on() {
+    let world = World::default();
+    world.borrow_mut().hands_off_fails_at = Some((900, 40));
+    let mut acts = vec![Act::Click { x: 900, y: 40 }];
+    acts.extend(fill());
+    let pilot = Script::new(acts);
+    let seen = pilot.seen.clone();
+    let (report, shown) = operate(&world, pilot, Limits::default(), &never).await;
+    assert_eq!(world.borrow().performed, fill()[..3]);
+    assert_eq!(
+        shown[0],
+        "Click at 900, 40 · refused: no hands-off way to click there"
+    );
+    assert_eq!(report.turns[0].by, None);
+    assert_eq!(
+        seen.borrow()[1],
+        [Some("no hands-off way to click there".to_owned())]
+    );
+    assert!(report.verified());
 }
 
 #[tokio::test]

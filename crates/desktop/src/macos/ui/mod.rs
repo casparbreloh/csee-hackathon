@@ -1,6 +1,7 @@
 mod draw;
 mod ghost;
 mod keys;
+mod pointer;
 mod preview;
 mod text;
 
@@ -8,6 +9,7 @@ pub(crate) use self::{
     draw::{linger, panel, show, tick},
     ghost::{Area, ghost, ghost_cells, note},
     keys::{accept, frontmost, hold, hold_keys},
+    pointer::AgentCursor,
     preview::{preview, suggest},
     text::ghost_text,
 };
