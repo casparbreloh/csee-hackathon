@@ -31,6 +31,8 @@ Every runner must hold the one lock in the **main checkout**, `<repo>/target/vm.
 - `send`: the same goal, then Send. The gate asks `Send?` (the fictional app is not a mail app). `y` continues and sends; `n` stops, nothing more is performed and nothing is offered.
 - `scans`: three fictional invoice PDFs from [`scan.swift`](scan.swift) in `Inbox`, renamed and moved to `Invoices`.
 
+The harness requires `jq`. It checks each PDF against its original bytes, including the existing invoice. For Send, it checks the gate decision and reads the form back after approval or compares the whole workspace after refusal. Missing results and failed jobs exit nonzero. Run `bash e2e/computer-use-offline.sh` to test these checks with a fictional CLI and no VM.
+
 Set `CARRY_OPERATOR_STEPS`, `CARRY_OPERATOR_SECONDS` and `CARRY_OPERATOR_SETTLE` on the host. They are forwarded to the guest along with the key, over ssh stdin.
 
 ```sh
