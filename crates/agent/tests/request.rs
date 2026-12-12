@@ -1,6 +1,7 @@
-use axum::{Json, Router, http::StatusCode, routing::post};
+pub mod shared;
+
 use carry_agent::{
-    Adapter, Applied, Change, Langfuse, Matcher, OfferExit, Outcome, Target, Trace,
+    Adapter, Applied, Change, Matcher, OfferExit, Outcome, Target, Trace,
     live::{Coordinator, Declined, Desk, Noticed, Offered},
     request::{Focus, Intent, Reads, Request, Said, hear, parse},
     table::{Edit, Sheet, Table},
@@ -10,13 +11,7 @@ use carry_observation::changes::{ChangeApp, ChangeEvent, Edit as Captured};
 use rig_core::providers::openai::OpenAIConfig;
 use rig_http::test_utils::RecordingHttpClient;
 use serde_json::{Value, json};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
-use tokio::net::TcpListener;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 const TABLE: &str = "Lantern requests";
 const SESSION: &str = "talk-session-3";
@@ -26,7 +21,7 @@ const ROWS: [&str; 3] = ["L-501", "L-502", "L-503"];
 struct Office {
     front: String,
     table: Vec<Vec<String>>,
-    fields: Vec<(String, String)>,
+    slots: Vec<Slot>,
     folders: BTreeMap<String, Vec<String>>,
     log: Vec<String>,
     unreadable: bool,
@@ -52,10 +47,13 @@ fn office() -> Shared {
             .collect(),
         ..Office::default()
     };
-    office.fields = vec![
-        ("Owner".into(), String::new()),
-        ("Note".into(), "Ask about wax".into()),
-    ];
+    office.slots = [("Owner", ""), ("Note", "Ask about wax")]
+        .map(|(label, value)| Slot {
+            label: label.into(),
+            value: value.into(),
+            secure: false,
+        })
+        .to_vec();
     office
         .folders
         .insert("Intake".into(), vec!["L-501.txt".into()]);
@@ -83,13 +81,8 @@ impl Shared {
 
     fn field(&self, label: &str) -> String {
         let office = self.0.borrow();
-        office
-            .fields
-            .iter()
-            .find(|(l, _)| l == label)
-            .unwrap()
-            .1
-            .clone()
+        let slot = office.slots.iter().find(|slot| slot.label == label);
+        slot.unwrap().value.clone()
     }
 }
 
@@ -100,35 +93,24 @@ impl Desk for Shared {
         self.0.borrow().front == app
     }
 
-    fn table(&mut self, _app: &str, table: &str) -> Result<Vec<Vec<String>>, String> {
+    fn table(&mut self, _: &str, table: &str) -> Result<Vec<Vec<String>>, String> {
         let office = self.0.borrow();
-        if office.unreadable || table != TABLE {
-            return Err("unreadable".into());
-        }
-        Ok(office.table.clone())
+        (!office.unreadable && table == TABLE)
+            .then(|| office.table.clone())
+            .ok_or_else(|| "unreadable".to_owned())
     }
 
-    fn fields(&mut self, _app: &str) -> Result<Vec<Slot>, String> {
-        Ok(self
-            .0
-            .borrow()
-            .fields
-            .iter()
-            .map(|(label, value)| Slot {
-                label: label.clone(),
-                value: value.clone(),
-                secure: false,
-            })
-            .collect())
+    fn fields(&mut self, _: &str) -> Result<Vec<Slot>, String> {
+        Ok(self.0.borrow().slots.clone())
     }
 
-    fn folder(&mut self, _app: &str, folder: &str) -> Result<Vec<String>, String> {
-        self.0
-            .borrow()
+    fn folder(&mut self, _: &str, folder: &str) -> Result<Vec<String>, String> {
+        let office = self.0.borrow();
+        office
             .folders
             .get(folder)
             .cloned()
-            .ok_or_else(|| format!("no folder {folder}"))
+            .ok_or_else(|| folder.to_owned())
     }
 }
 
@@ -168,35 +150,10 @@ impl Form for Fields {
 
     fn write(&mut self, label: &str, value: &str) -> Result<(), String> {
         let mut office = self.0.0.borrow_mut();
-        office
-            .fields
-            .iter_mut()
-            .find(|(name, _)| name == label)
-            .ok_or("no field")?
-            .1 = value.into();
+        let slot = office.slots.iter_mut().find(|slot| slot.label == label);
+        slot.ok_or("no field")?.value = value.into();
         office.log.push(format!("fill {label}"));
         Ok(())
-    }
-}
-
-struct Spoken<A>(A);
-
-impl<A: Adapter> Adapter for Spoken<A>
-where
-    A::Error: ToString,
-{
-    type Error = String;
-
-    fn current(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.current(change).map_err(|e| e.to_string())
-    }
-
-    fn apply(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.apply(change).map_err(|e| e.to_string())
-    }
-
-    fn holds(&mut self, change: &Change) -> Result<bool, String> {
-        self.0.holds(change).map_err(|e| e.to_string())
     }
 }
 
@@ -205,13 +162,12 @@ fn tab(
     offered: Offered,
     office: &mut Shared,
 ) -> (Result<Vec<Applied<String>>, Declined>, Trace) {
-    let shared = office.clone();
+    let desk = office.clone();
     let (result, trace) = coordinator.accept(offered, office, 5_000, move |change| {
         Ok(match change.target {
-            Target::Cells { .. } => {
-                Box::new(Spoken(Table::new(Grid(shared.clone())))) as Box<dyn Adapter<Error = _>>
-            }
-            Target::Text { .. } => Box::new(Spoken(Text::new(Fields(shared.clone())))),
+            Target::Cells { .. } => Box::new(shared::Spoken(Table::new(Grid(desk.clone()))))
+                as Box<dyn Adapter<Error = _>>,
+            Target::Text { .. } => Box::new(shared::Spoken(Text::new(Fields(desk.clone())))),
             Target::File { .. } => return Err("no file adapter".to_owned()),
         })
     });
@@ -240,6 +196,30 @@ fn request(transcript: &str, focus: Focus, at_ms: u64) -> Request {
         focus,
         session_id: SESSION.into(),
         at_ms,
+    }
+}
+
+async fn said(
+    coordinator: &mut Coordinator,
+    office: &mut Shared,
+    words: &str,
+    focus: Focus,
+    at_ms: u64,
+) -> Option<Offered> {
+    ask(coordinator, office, request(words, focus, at_ms), None).await
+}
+
+fn model(answer: Value) -> (RecordingHttpClient, carry_agent::OpenAI) {
+    let http = RecordingHttpClient::new(completion(json!({ "intent": answer })).to_string());
+    let client = OpenAIConfig::new("test").connect(http.clone());
+    (http, client)
+}
+
+fn described(client: &carry_agent::OpenAI) -> Matcher<'_> {
+    Matcher::Description {
+        client,
+        model: "test-model",
+        identity: &[],
     }
 }
 
@@ -335,11 +315,12 @@ fn the_grammar_reads_set_and_no_in_english_and_german() {
 async fn do_on_three_selected_rows_ghosts_three_changes_and_writes_nothing() {
     let mut office = office();
     let mut coordinator = Coordinator::default();
-    let offered = ask(
+    let offered = said(
         &mut coordinator,
         &mut office,
-        request("Set these to vendor review.", selected(), 1_000),
-        None,
+        "Set these to vendor review.",
+        selected(),
+        1_000,
     )
     .await
     .expect("a grammar request offers");
@@ -369,11 +350,12 @@ async fn do_on_three_selected_rows_ghosts_three_changes_and_writes_nothing() {
 async fn tab_applies_a_request_through_the_shared_executor() {
     let mut office = office();
     let mut coordinator = Coordinator::default();
-    let offered = ask(
+    let offered = said(
         &mut coordinator,
         &mut office,
-        request("set queue to Vendor review", selected(), 1_000),
-        None,
+        "set queue to Vendor review",
+        selected(),
+        1_000,
     )
     .await
     .unwrap();
@@ -389,11 +371,12 @@ async fn tab_applies_a_request_through_the_shared_executor() {
 async fn a_stale_tab_writes_nothing() {
     let mut office = office();
     let mut coordinator = Coordinator::default();
-    let offered = ask(
+    let offered = said(
         &mut coordinator,
         &mut office,
-        request("set these to Vendor review", selected(), 1_000),
-        None,
+        "set these to Vendor review",
+        selected(),
+        1_000,
     )
     .await
     .unwrap();
@@ -402,11 +385,12 @@ async fn a_stale_tab_writes_nothing() {
     assert_eq!(applied.unwrap_err(), Declined::Changed);
     assert!(office.log().is_empty());
 
-    let offered = ask(
+    let offered = said(
         &mut coordinator,
         &mut office,
-        request("set these to Vendor review", selected(), 2_000),
-        None,
+        "set these to Vendor review",
+        selected(),
+        2_000,
     )
     .await
     .unwrap();
@@ -435,11 +419,12 @@ async fn unclear_speech_stays_quiet() {
         } else {
             selected()
         };
-        let offered = ask(
+        let offered = said(
             &mut coordinator,
             &mut office,
-            request(transcript, focus, 1_000 + at as u64),
-            None,
+            transcript,
+            focus,
+            1_000 + at as u64,
         )
         .await;
         assert!(offered.is_none(), "{transcript} must stay quiet");
@@ -452,11 +437,12 @@ async fn unclear_speech_stays_quiet() {
 async fn correct_replaces_the_ghost_value_and_tab_applies_it() {
     let mut office = office();
     let mut coordinator = Coordinator::default();
-    let suggestion = ask(
+    let suggestion = said(
         &mut coordinator,
         &mut office,
-        request("set these to Vendor review", selected(), 1_000),
-        None,
+        "set these to Vendor review",
+        selected(),
+        1_000,
     )
     .await
     .unwrap();
@@ -464,20 +450,15 @@ async fn correct_replaces_the_ghost_value_and_tab_applies_it() {
         changes: suggestion.changes().to_vec(),
     };
 
-    let unclear = ask(
-        &mut coordinator,
-        &mut office,
-        request("hmm", focus.clone(), 1_500),
-        None,
-    )
-    .await;
+    let unclear = said(&mut coordinator, &mut office, "hmm", focus.clone(), 1_500).await;
     assert!(unclear.is_none());
 
-    let corrected = ask(
+    let corrected = said(
         &mut coordinator,
         &mut office,
-        request("No, purchasing.", focus, 2_000),
-        None,
+        "No, purchasing.",
+        focus,
+        2_000,
     )
     .await
     .expect("a correction offers the spoken value");
@@ -549,14 +530,9 @@ async fn correct_on_a_suggestion_moves_the_companion_file_too() {
     assert!(!trace.model_called());
 
     let mut coordinator = Coordinator::default();
-    let corrected = ask(
-        &mut coordinator,
-        &mut office,
-        request("no, purchasing", focus, 2),
-        None,
-    )
-    .await
-    .unwrap();
+    let corrected = said(&mut coordinator, &mut office, "no, purchasing", focus, 2)
+        .await
+        .unwrap();
     assert!(matches!(
         &corrected.changes()[0].target,
         Target::Cells { values, .. } if values[0].value == "Purchasing" && !values[0].guessed
@@ -577,11 +553,12 @@ async fn do_fills_a_focused_form_field() {
         labels: vec!["Owner".into(), "Note".into()],
         field: Some("Owner".into()),
     };
-    let offered = ask(
+    let offered = said(
         &mut coordinator,
         &mut office,
-        request("set owner to Wren Ashby", focus, 10),
-        None,
+        "set owner to Wren Ashby",
+        focus,
+        10,
     )
     .await
     .unwrap();
@@ -593,16 +570,8 @@ async fn do_fills_a_focused_form_field() {
 
 #[tokio::test]
 async fn the_model_answer_becomes_typed_changes_from_names_only() {
-    let http = RecordingHttpClient::new(
-        completion(json!({"intent":{"kind":"do","target":"Queue","value":"vendor review"}}))
-            .to_string(),
-    );
-    let client = OpenAIConfig::new("test").connect(http.clone());
-    let model = Matcher::Description {
-        client: &client,
-        model: "test-model",
-        identity: &[],
-    };
+    let (http, client) = model(json!({"kind":"do","target":"Queue","value":"vendor review"}));
+    let model = described(&client);
     let mut office = office();
     let mut coordinator = Coordinator::default();
     let offered = ask(
@@ -662,16 +631,14 @@ async fn model_answers_are_bound_by_rust() {
     let heard = |answer: Value| {
         let reads = reads.clone();
         async move {
-            let http = RecordingHttpClient::new(completion(json!({"intent": answer})).to_string());
-            let client = OpenAIConfig::new("test").connect(http);
-            let model = Matcher::Description {
-                client: &client,
-                model: "test-model",
-                identity: &[],
-            };
-            hear(&request("anything", selected(), 1), &reads, Some(model))
-                .await
-                .0
+            let (_, client) = model(answer);
+            hear(
+                &request("anything", selected(), 1),
+                &reads,
+                Some(described(&client)),
+            )
+            .await
+            .0
         }
     };
     assert_eq!(heard(json!({"kind":"unclear"})).await, Intent::Unclear);
@@ -701,44 +668,10 @@ async fn model_answers_are_bound_by_rust() {
     );
 }
 
-async fn langfuse_body(trace: &Trace) -> String {
-    let bodies = Arc::new(Mutex::new(String::new()));
-    let spans = Arc::clone(&bodies);
-    let router = Router::new()
-        .route(
-            "/api/public/otel/v1/traces",
-            post(move |Json(body): Json<Value>| async move {
-                spans.lock().unwrap().push_str(&body.to_string());
-                Json(json!({}))
-            }),
-        )
-        .route(
-            "/api/public/scores",
-            post(|Json(_): Json<Value>| async { StatusCode::ACCEPTED }),
-        );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    Langfuse::new(&url, "pk".into(), "sk".into())
-        .unwrap()
-        .export(trace, None, &[])
-        .await
-        .unwrap();
-    bodies.lock().unwrap().clone()
-}
-
 #[tokio::test]
 async fn langfuse_gets_no_transcript_names_or_values() {
-    let http = RecordingHttpClient::new(
-        completion(json!({"intent":{"kind":"do","target":"Queue","value":"Vendor review"}}))
-            .to_string(),
-    );
-    let client = OpenAIConfig::new("test").connect(http);
-    let model = Matcher::Description {
-        client: &client,
-        model: "test-model",
-        identity: &[],
-    };
+    let (_, client) = model(json!({"kind":"do","target":"Queue","value":"Vendor review"}));
+    let model = described(&client);
     let mut office = office();
     let mut coordinator = Coordinator::default();
     let transcript = "please route these three lanterns";
@@ -752,7 +685,7 @@ async fn langfuse_gets_no_transcript_names_or_values() {
     .unwrap();
     let (applied, trace) = tab(&mut coordinator, offered, &mut office);
     assert!(verified(&applied.unwrap()));
-    let exported = langfuse_body(&trace).await;
+    let exported = shared::langfuse_body(&trace).await;
     assert!(exported.contains("carry-request"));
     assert!(exported.contains("interpret-request"));
     for secret in [
@@ -773,11 +706,12 @@ async fn langfuse_gets_no_transcript_names_or_values() {
 async fn an_accepted_correction_counts_as_a_captured_example() {
     let mut office = office();
     let mut coordinator = Coordinator::default();
-    let suggestion = ask(
+    let suggestion = said(
         &mut coordinator,
         &mut office,
-        request("set these to Vendor review", rows(&["L-501"]), 1_000),
-        None,
+        "set these to Vendor review",
+        rows(&["L-501"]),
+        1_000,
     )
     .await
     .unwrap();
@@ -785,11 +719,12 @@ async fn an_accepted_correction_counts_as_a_captured_example() {
         changes: suggestion.changes().to_vec(),
     };
     coordinator.end(suggestion, OfferExit::Dismissed);
-    let corrected = ask(
+    let corrected = said(
         &mut coordinator,
         &mut office,
-        request("no, purchasing", focus, 2_000),
-        None,
+        "no, purchasing",
+        focus,
+        2_000,
     )
     .await
     .unwrap();
