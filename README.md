@@ -22,7 +22,7 @@ cargo run --locked -p carry -- --browser work --item Ticket --match Kind --trace
 cargo run --locked -p carry -- --app 'Print Desk' --item Ticket --match Kind --trace
 ```
 
-Choose one command and substitute your own session, app and labels. Run one watcher per app so two listeners cannot compete for Tab. For browser discovery, omit both labels if just one context value contains digits. Enter the same kind of change on two different records, then focus a matching empty field. The browser shows the proposed values together. Tab advances the marker. The final Tab applies the preview and reads it back. Escape or typing cancels. A failed readback stops the remaining writes. Earlier writes may remain.
+Choose one command and substitute your own session, app and labels. Run one watcher per app so two listeners cannot compete for Tab. For browser discovery, omit both labels if just one context value contains digits. Enter the same kind of change on two different records, then focus a matching empty field. The browser shows the proposed values together. One Tab applies all visible suggestions and reads each one back. Escape or typing cancels. A failed readback stops the remaining writes. Earlier writes may remain.
 
 The [inline agent](crates/carry/src/agent/) learns settled [activity](crates/carry/src/agent/activity.rs) and binds each [review](crates/carry/src/agent/review.rs) to its original target. [Agent Browser](crates/carry/src/adapters/browser/) handles pages. [Agent Desktop](crates/carry/src/adapters/desktop.rs) reads native controls and [Rune](crates/carry/src/bin/carry/overlay.rs) draws one field hint at a time. On macOS grant Accessibility and keyboard access. Windows and Linux support clicking the marker where placement is available. Native runs have been verified on macOS only.
 
@@ -43,7 +43,7 @@ python3 -B e2e/browser.py
 
 `lint/approval` checks the headless build and compiles examples of invalid approvals to confirm Rust rejects them. Browser checks use a temporary profile with fictional data, `agent-browser` on PATH and `AGENT_BROWSER_EXECUTABLE_PATH` pointing to Chromium.
 
-[Focus cases](evals/focus.jsonl) evaluate one decision. [Activity flows](evals/activity.jsonl) replay settled observations in order, with fresh memory per line. The agent sees only the current event and prior examples. `--trace` emits counts, timings and outcomes without field contents. Decision timing excludes rendering. For opt-in Langfuse export pass `--langfuse` with `LANGFUSE_BASE_URL`, `LANGFUSE_SECRET_KEY` and either `LANGFUSE_PUBLIC_KEY` or `LANGFUSE_PROJECT_ID`.
+[Focus cases](evals/focus.jsonl) evaluate one decision. [Activity flows](evals/activity.jsonl) replay settled observations in order, with fresh memory per line. The agent sees only the current event and prior examples. `--trace` emits counts, timings and outcomes without field contents. Decision timing excludes rendering. For opt-in Langfuse export pass `--langfuse` with `LANGFUSE_BASE_URL`, `LANGFUSE_SECRET_KEY` and either `LANGFUSE_PUBLIC_KEY` or `LANGFUSE_PROJECT_ID`. The inline watcher sends traces in order on a separate thread. It drops a new trace with a warning if 32 are already queued. Stopping the app can leave pending exports unsent. The evaluator waits for each response and fails on a rejected export.
 
 ## Shared model settings
 

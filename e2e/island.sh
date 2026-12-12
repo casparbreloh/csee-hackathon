@@ -89,7 +89,7 @@ island_shot() {
     read -r x y w h <<< "$(grep '^Island frame: ' "$LOG" | tail -1 | sed 's/^Island frame: //')"
     [ -n "${h:-}" ] || return 0
     nap 0.4
-    screencapture -x -R "$((x - 40)),$((y - 8)),$((w + 80)),$((h + 40))" "$RUN_DIR/island-$1.png"
+    screencapture -x -R "$((x - 40)),$((y > 8 ? y - 8 : 0)),$((w + 80)),$((h + 40))" "$RUN_DIR/island-$1.png"
 }
 
 table_shot() {
@@ -155,12 +155,12 @@ wait_for '^Status item at ' 15
 read -r ITEM_X ITEM_Y ITEM_W ITEM_H <<< "$(system_events "get {position, size} of $(menu_path)" | tr -d ',')"
 [ -n "${ITEM_H:-}" ] && [ "$ITEM_H" -gt 0 ]
 check "status item in the menu bar" $? || finish
-wait_for '^Island: compact · Carry · watching$' 10
-check "the compact island shows Carry · watching" $? "$(grep -m1 '^Island frame' "$LOG")"
+wait_for '^Island: watching$' 10
+check "the idle notch shows only the watching dot" $? "$(grep -m1 '^Island frame' "$LOG")"
 read -r IX IY IW IH <<< "$(grep '^Island frame: ' "$LOG" | tail -1 | sed 's/^Island frame: //')"
 SCREEN_W=$(osascript -e 'tell application "Finder" to get item 3 of (get bounds of window of desktop)')
-[ $((IX + IW / 2)) -ge $((SCREEN_W / 2 - 1)) ] && [ $((IX + IW / 2)) -le $((SCREEN_W / 2 + 1)) ] && [ "$IY" -ge 20 ] && [ "$IY" -le 40 ]
-check "no notch: the island sits top-centre under the menu bar" $? "x $IX y $IY w $IW · screen $SCREEN_W"
+[ $((IX + IW / 2)) -ge $((SCREEN_W / 2 - 1)) ] && [ $((IX + IW / 2)) -le $((SCREEN_W / 2 + 1)) ] && [ "$IY" = 0 ] && [ "$IH" -ge 20 ] && [ "$IH" -le 40 ]
+check "no notch: the shape hangs from the top centre at menu-bar height" $? "x $IX y $IY w $IW h $IH · screen $SCREEN_W"
 island_shot compact
 
 # (a) Carry active off: nothing offered; the island still opens
@@ -168,8 +168,8 @@ menu_open && menu_click 'Carry active'
 wait_count '^Carry active: off$' 1 5 && wait_count '^Status: paused$' 1 5
 [ "$(item_state)" = "Carry: paused" ]
 check "Carry active off pauses" $? "$(item_state)" || finish
-wait_count '^Island: compact · Carry · paused$' 1 5
-check "the island says Carry · paused" $?
+wait_count '^Island: paused$' 1 5
+check "paused: the dot becomes a hollow ring" $?
 island_shot paused
 OFFERS=$(count_of '^Offer shown')
 select_file P-105.txt
@@ -184,7 +184,7 @@ island_shot chat-paused
 check "the island does not take the front app" $? "$(frontmost_bundle)"
 mark
 press esc
-wait_next '^Island: compact · Carry · paused$' 5
+wait_next '^Island: (paused|hover)$' 5
 check "Esc closes the chat" $?
 menu_open && menu_click 'Carry active'
 wait_count '^Carry active: on$' 1 5 && wait_count '^Status: watching$' 2 5
@@ -227,7 +227,7 @@ island_shot done
 [ "$(queue 5)" = "Vendor review" ] && [ "$(queue 6)" = "Vendor review" ] && [ "$(queue 7)" = "Vendor review" ]
 check "read back: P-104 to P-106 are in Vendor review" $? "$(queue 5); $(queue 6); $(queue 7)"
 wait_next '^Island: collapsed$' 6
-check "done collapses to compact" $?
+check "done returns to watching" $?
 wait_count '^Back to watching$' 2 10
 select_range B3
 "$E2E_INPUT" type "Studio West Ltd"
@@ -260,7 +260,6 @@ empty 8 && empty 9
 check "read back: Esc after the answer wrote nothing" $? "$(queue 8); $(queue 9)"
 
 # (d) listening by speech, unclear and Esc write nothing
-WRITES=$(writes)
 select_range D10:D11
 printf '%s' "set these to Purchasing" > "$SPEECH"
 mark
@@ -284,7 +283,7 @@ open_chat
 "$E2E_INPUT" type "set these to Purchasing"
 mark
 press esc
-wait_next '^Island: compact' 5
+wait_next '^Island: (watching|paused|hover)$' 5
 nap 1
 [ "$(count_of '^Chat: ')" = "$CHATS" ]
 check "Esc in the chat sends nothing" $?

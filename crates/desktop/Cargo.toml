@@ -42,11 +42,11 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep",
     "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSStatusBar", "NSStatusBarButton", "NSStatusItem",
     "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSTextField", "NSView", "NSScrollView", "NSClipView",
-    "NSWindow", "NSWorkspace", "libc", "NSFontDescriptor", "NSAccessibility", "NSAttributedString", "NSText", "objc2-quartz-core", "objc2-core-graphics", "objc2-core-foundation",
+    "NSWindow", "NSWorkspace", "libc", "NSFontDescriptor", "NSBezierPath", "NSStringDrawing", "NSParagraphStyle", "NSAffineTransform", "NSAccessibility", "NSAttributedString", "NSText", "objc2-quartz-core", "objc2-core-graphics", "objc2-core-foundation",
 ] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAShapeLayer", "CATransaction", "objc2-core-graphics", "objc2-core-foundation"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColor", "CGPath"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAppleEventDescriptor", "NSAppleScript", "NSAttributedString", "NSData", "NSDictionary", "NSDate", "NSEnumerator", "NSError", "NSLocale", "NSValue", "NSOperation", "NSSet", "NSNotification", "NSObjCRuntime", "NSRange", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAffineTransform", "NSArray", "NSAppleEventDescriptor", "NSAppleScript", "NSAttributedString", "NSData", "NSDictionary", "NSDate", "NSEnumerator", "NSError", "NSLocale", "NSValue", "NSOperation", "NSSet", "NSNotification", "NSTimer", "NSObjCRuntime", "NSRange", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
 
 [dev-dependencies]

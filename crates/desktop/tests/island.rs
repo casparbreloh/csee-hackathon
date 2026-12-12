@@ -1,101 +1,17 @@
 use carry_agent::{Cell, Change, Field, Target};
 use carry_desktop::{
-    island::{DONE_MS, Display, Island, Miss, SAID_MS, View, answer, place},
-    marker::Rect,
+    island::{DONE_MS, Island, Miss, SAID_MS, View, answer},
     shell::{Shell, Wake, Wakes},
 };
 use std::time::{Duration, Instant};
 
-const LAPTOP: Rect = Rect {
-    x: 0.,
-    y: 0.,
-    width: 1512.,
-    height: 982.,
-};
-
-fn notched() -> Display {
-    Display {
-        frame: LAPTOP,
-        top_inset: 38.,
-        menu_bar: 38.,
-        notch: Some((662., 850.)),
-    }
-}
-
-fn flat() -> Display {
-    Display {
-        frame: Rect {
-            x: 0.,
-            y: 0.,
-            width: 1024.,
-            height: 768.,
-        },
-        top_inset: 0.,
-        menu_bar: 24.,
-        notch: None,
-    }
-}
-
 #[test]
-fn the_island_sits_centred_under_the_notch() {
-    let at = place(&notched(), 320., 64.);
-    assert_eq!(at.x + at.width / 2., 756.);
-    assert!(at.y >= 38. && at.y <= 46., "{at:?}");
-    assert_eq!((at.width, at.height), (320., 64.));
-}
-
-#[test]
-fn a_compact_island_is_never_narrower_than_the_notch() {
-    let at = place(&notched(), 120., 30.);
-    assert_eq!(at.width, 188.);
-    assert_eq!(at.x, 662.);
-}
-
-#[test]
-fn an_off_centre_notch_still_centres_the_island_on_it() {
-    let display = Display {
-        notch: Some((700., 900.)),
-        ..notched()
-    };
-    let at = place(&display, 300., 40.);
-    assert_eq!(at.x + at.width / 2., 800.);
-}
-
-#[test]
-fn without_a_notch_the_island_sits_top_centre_under_the_menu_bar() {
-    let at = place(&flat(), 300., 40.);
-    assert_eq!(at.x + at.width / 2., 512.);
-    assert!(at.y >= 24. && at.y <= 32., "{at:?}");
-}
-
-#[test]
-fn a_screen_to_the_right_offsets_the_island() {
-    let display = Display {
-        frame: Rect {
-            x: 1512.,
-            y: 0.,
-            width: 1920.,
-            height: 1080.,
-        },
-        ..flat()
-    };
-    let at = place(&display, 300., 40.);
-    assert_eq!(at.x + at.width / 2., 1512. + 960.);
-}
-
-#[test]
-fn a_wide_island_stays_on_screen() {
-    let at = place(&flat(), 2000., 40.);
-    assert_eq!((at.x, at.width), (0., 1024.));
-}
-
-#[test]
-fn compact_names_the_activation_state() {
+fn compact_keeps_the_activation_state() {
     let mut island = Island::new(true);
     assert_eq!(island.view(), &View::Compact);
-    assert_eq!(island.caption(), "Carry · watching");
+    assert!(island.active());
     island.activate(false);
-    assert_eq!(island.caption(), "Carry · paused");
+    assert!(!island.active());
 }
 
 #[test]
@@ -268,7 +184,7 @@ fn inactive_carry_offers_nothing_but_the_island_still_opens() {
     let mut island = Island::new(shell.active(now));
     island.tap();
     assert!(island.chatting());
-    assert_eq!(island.caption(), "Carry · paused");
+    assert!(!island.active());
     assert_eq!(
         island.send("set these to Vendor review"),
         Some("set these to Vendor review".to_owned())

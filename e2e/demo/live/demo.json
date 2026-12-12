@@ -1,0 +1,4 @@
+{
+  "profiles": "profiles.json",
+  "workflows": [{ "workflow": "purchase.json", "routine": "purchase.routine.json" }]
+}

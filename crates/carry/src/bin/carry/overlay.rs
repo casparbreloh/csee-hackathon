@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use rune::{
@@ -9,7 +10,20 @@ use rune::{
 const INSET: f32 = 15.0;
 const MARKER: f32 = 58.0;
 const GAP: f32 = 4.0;
-type Hint = Option<(String, Sender<()>)>;
+
+struct Suggestion {
+    row_key: String,
+    value: String,
+    accept: Sender<()>,
+    measured: mpsc::SyncSender<[f32; 4]>,
+}
+
+type Hint = Option<Suggestion>;
+
+pub struct Presented {
+    pub clicks: Receiver<()>,
+    pub marker: [f32; 4],
+}
 
 pub struct Overlay(AppHandle<OverlayHandle<Hint>>);
 
@@ -40,9 +54,10 @@ impl Overlay {
         &self,
         (x, y, width, height): (f32, f32, f32, f32),
         value: &str,
-    ) -> Option<Receiver<()>> {
+    ) -> Option<Presented> {
         let (send, clicks) = mpsc::channel();
         let (ready, frame) = mpsc::channel();
+        let (measured, layout) = mpsc::sync_channel(1);
         if value.trim().is_empty()
             || width <= 0.0
             || height <= 0.0
@@ -69,7 +84,16 @@ impl Overlay {
                 width: width / scale + MARKER,
                 height: panel,
             }));
-            hint.update(move |state, _| *state = Some((value, send)));
+            hint.update(move |state, tx| {
+                static NEXT_ROW: AtomicU64 = AtomicU64::new(0);
+                tx.instant();
+                *state = Some(Suggestion {
+                    row_key: NEXT_ROW.fetch_add(1, Ordering::Relaxed).to_string(),
+                    value,
+                    accept: send,
+                    measured,
+                });
+            });
             hint.show();
             hint.after_presented(move |_, outcome, _| {
                 if outcome.is_presented() {
@@ -77,14 +101,16 @@ impl Overlay {
                 }
             });
         });
-        if frame
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .is_err()
-        {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let remaining = || deadline.saturating_duration_since(std::time::Instant::now());
+        let Ok(marker) = frame
+            .recv_timeout(remaining())
+            .and_then(|()| layout.recv_timeout(remaining()))
+        else {
             self.hide();
             return None;
-        }
-        Some(clicks)
+        };
+        Some(Presented { clicks, marker })
     }
 
     pub fn hide(&self) {
@@ -107,7 +133,7 @@ impl Drop for Overlay {
 }
 
 fn view(state: &Hint, _: &mut Cx<Hint>) -> El {
-    let Some((value, _)) = state else { return el() };
+    let Some(suggestion) = state else { return el() };
     let slate = Color::srgb(0x8991a8);
     let kite = "M1.5 3 Q1 1 3 1.5 L14 6 Q16 7 14 8 L9 9.5 L7.5 14 Q6.5 16 5.5 14 Z";
     let pointer = Shape::new()
@@ -129,6 +155,7 @@ fn view(state: &Hint, _: &mut Cx<Hint>) -> El {
             .font(TextStyle::new(10.0, 600.0))
             .color(slate),
         );
+    let measured = suggestion.measured.clone();
     let marker = row()
         .key("accept")
         .role("button")
@@ -137,21 +164,25 @@ fn view(state: &Hint, _: &mut Cx<Hint>) -> El {
         .center_y()
         .gap(2.0)
         .hit()
+        .on_screen_layout(move |_: &mut Hint, bounds| {
+            let _ = measured.try_send(bounds);
+        })
         .cursor(Cursor::Pointer)
         .on_press(|state: &mut Hint, tx: &mut rune::Tx| {
-            if let Some((_, send)) = state.take() {
+            if let Some(hint) = state.take() {
                 tx.close_window();
-                let _ = send.send(());
+                let _ = hint.accept.send(());
             }
         })
         .child(canvas(pointer).size(16.0, 16.0))
         .child(tab);
     row()
+        .key(&suggestion.row_key)
         .pl(INSET)
         .gap(GAP)
         .center_y()
         .child(
-            text(value)
+            text(&suggestion.value)
                 .font(TextStyle::new(13.0, 400.0))
                 .color(Color::srgb(0x979eb0)),
         )
