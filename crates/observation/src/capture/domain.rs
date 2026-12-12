@@ -104,6 +104,10 @@ pub enum Change {
         from: String,
         to: String,
     },
+    FileSelected {
+        app: AppIdentity,
+        path: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

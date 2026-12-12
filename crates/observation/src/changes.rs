@@ -149,6 +149,130 @@ pub struct ChangeEvent {
     pub change: Edit,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Spot {
+    Row {
+        document: String,
+        table: String,
+        row_key: String,
+    },
+    Field {
+        label: String,
+    },
+    File {
+        folder: String,
+        name: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    pub session_id: String,
+    pub at_ms: u64,
+    pub app: ChangeApp,
+    pub window: Option<String>,
+    pub at: Spot,
+}
+
+pub struct Presences {
+    config: ChangeConfig,
+    session_id: String,
+    granted: bool,
+    foreground: Option<AppIdentity>,
+    last: Option<(Option<String>, Spot)>,
+}
+
+impl Presences {
+    pub fn new(config: ChangeConfig) -> Self {
+        Self {
+            config,
+            session_id: String::new(),
+            granted: false,
+            foreground: None,
+            last: None,
+        }
+    }
+
+    pub fn interrupt(&mut self) {
+        self.last = None;
+    }
+
+    pub fn observe(&mut self, event: &Observation) -> Option<Presence> {
+        if event.schema_version != 1 {
+            return None;
+        }
+        if self.session_id != event.session_id {
+            self.session_id.clone_from(&event.session_id);
+            self.granted = false;
+            self.foreground = None;
+            self.last = None;
+        }
+        let (app, window, at) = match &event.change {
+            Change::AccessibilityPermission { granted } => {
+                self.granted = *granted;
+                self.last = None;
+                return None;
+            }
+            Change::AppActivated { app } => {
+                self.foreground = Some(app.clone());
+                self.last = None;
+                return None;
+            }
+            Change::TableRead {
+                app,
+                window_title,
+                table,
+            } if self.observes(app) => (app, window_title, row(table)?),
+            Change::FieldFocused {
+                app,
+                window_title,
+                field,
+            } if self.observes(app) && !is_numbers(app) && !field.is_secure() => {
+                let label = field
+                    .label
+                    .clone()
+                    .filter(|label| !label.trim().is_empty())?;
+                (app, window_title, Spot::Field { label })
+            }
+            Change::FileSelected { app, path } if self.observes(app) && !path.ends_with('/') => {
+                let (folder, name) = inside(self.config.file_root()?, Path::new(path))?;
+                (app, &None, Spot::File { folder, name })
+            }
+            _ => return None,
+        };
+        let here = (window.clone(), at.clone());
+        if self.last.as_ref() == Some(&here) {
+            return None;
+        }
+        self.last = Some(here);
+        Some(Presence {
+            session_id: event.session_id.clone(),
+            at_ms: event.observed_at_ms,
+            app: ChangeApp::from(app),
+            window: window.clone(),
+            at,
+        })
+    }
+
+    fn observes(&self, app: &AppIdentity) -> bool {
+        self.granted && self.foreground.as_ref() == Some(app) && !self.config.denies(app)
+    }
+}
+
+fn row(table: &TableSnapshot) -> Option<Spot> {
+    let selection = table.selection?;
+    if selection.rows != 1 || selection.row < table.header_rows {
+        return None;
+    }
+    let key = key_column(table)?;
+    Some(Spot::Row {
+        document: table.document.clone(),
+        table: table.table.clone(),
+        row_key: cell(table, selection.row, key)?.to_owned(),
+    })
+}
+
 struct OpenField {
     app: AppIdentity,
     window: Option<String>,
