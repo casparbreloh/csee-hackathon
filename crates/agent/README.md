@@ -6,7 +6,7 @@ Keep `kind` first in every variant of the response schema. In live Luna replays,
 
 Use [purchase.json](tests/fixtures/purchase.json) as the input contract. Each example needs a distinct request ID, visible events for that ID and a final result. The latest event must name the selection exactly. Use one spelling of the selected ID throughout the activity and omit the current queue from the destinations. Carry rejects duplicate request IDs or destinations, including canonically equivalent Unicode spellings. Citations and queue permissions still require exact strings. Treat a demonstrated final queue as terminal for this single-step workflow. Invalid context yields `Wait` before the model call. Invalid model output is an error.
 
-For model-backed routing, examples with the same ordered app and activity text must all lead to one permitted queue. Text comparison preserves case, spacing and event order with Unicode canonical equivalence. IDs identify the items and timestamps establish order. When all recent events belong to the selected item and match a group exactly, only that group can supply the citation. If no consistent permitted group remains, Carry waits locally. Otherwise the model sees the full history and can still wait or ask a question.
+For model-backed routing, examples with the same ordered app and activity text must all lead to one permitted queue. Text comparison preserves case, spacing and event order with Unicode canonical equivalence. IDs identify the items and timestamps establish order. When all recent events belong to the selected item and match a group exactly, only that group can supply the citation. If the exact group cannot support a move, Carry can still ask a question when other consistent groups support different permitted queues. With no available move or clarification it waits locally. The model sees the full history whenever it is called.
 
 Live routes and description matching expect the OpenAI Responses format. A completed response must contain one completed assistant answer with text parts and no error or refusal. Reasoning may precede the answer if its status is absent, null or completed. A gateway that omits completion status or returns multiple messages fails this check. Carry records the attempted generation and any usage but excludes failed decisions from model latency scores.
 
@@ -56,7 +56,7 @@ Set `OPENAI_API_KEY` in the process environment or the main checkout’s ignored
 cargo run --locked -p carry-agent --bin carry-evaluate
 ```
 
-Each JSON line gives the case, expected and actual decisions, outcome, decision latency and trace ID. The last line summarizes the run. A mismatch, provider failure or configured export failure exits nonzero. Local waits record decision time and contribute no model latency sample. The [cases](src/bin/carry-evaluate/cases.rs) keep labels and desk faults out of the model input.
+Each JSON line gives the case, expected and actual decisions, outcome, decision latency and trace ID. The last line summarizes the run. A mismatch, unexpected model use or omission, provider failure or configured export failure exits nonzero. Local waits record decision time and contribute no model latency sample. The [cases](src/bin/carry-evaluate/cases.rs) keep labels and desk faults out of the model input.
 
 | Case | Expected decision | Expected after Tab |
 | --- | --- | --- |

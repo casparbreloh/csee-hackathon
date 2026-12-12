@@ -89,18 +89,29 @@ impl Context {
             .all(|event| event.item == selected.id)
             .then(|| actions(&self.recent));
         let mut sources = Vec::new();
+        let mut ask_only = false;
         for (key, group) in groups {
             let queue = &group[0].result.queue;
             let supported = self.destinations.contains(queue)
                 && group.iter().all(|demo| demo.result.queue == *queue);
             if current.as_ref() == Some(&key) {
-                return supported.then_some((selected, group));
+                if supported {
+                    return Some((selected, group));
+                }
+                ask_only = true;
             }
             if supported {
                 sources.extend(group);
             }
         }
-        (!sources.is_empty()).then_some((selected, sources))
+        let first = sources.first()?;
+        if ask_only {
+            if sources.iter().all(|d| d.result.queue == first.result.queue) {
+                return None;
+            }
+            sources.clear();
+        }
+        Some((selected, sources))
     }
 }
 

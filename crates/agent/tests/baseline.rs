@@ -252,6 +252,35 @@ async fn opposing_outcomes_for_the_same_actions_cannot_authorize_either_queue() 
 }
 
 #[tokio::test]
+async fn a_disputed_blank_category_can_still_be_clarified_but_cannot_be_routed() {
+    let mut input = context();
+    input.recent[0].activity = "New or renewal? Category blank".into();
+    for (mut demo, id) in context().demonstrations.into_iter().zip(["P-101", "P-100"]) {
+        demo.events[0].activity = input.recent[0].activity.clone();
+        demo.result.id = id.into();
+        for event in &mut demo.events {
+            event.item = id.into();
+        }
+        input.demonstrations.push(demo);
+    }
+    let ask = json!({"kind":"ask","options":["New","Renewal"],"question":"Which category?"});
+    let cite = json!({"kind":"offer","source_id":"P-103"});
+    let mut unsupported = input.clone();
+    unsupported.demonstrations.pop();
+    unsupported.demonstrations[2].result.queue = "Unavailable".into();
+    for input in [input, unsupported] {
+        assert!(matches!(
+            decision(&input, ask.clone()).await,
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            decision(&input, cite.clone()).await,
+            Decision::Wait
+        ));
+    }
+}
+
+#[tokio::test]
 async fn a_literal_history_binds_the_citation_but_does_not_force_an_offer() {
     let mut input = context();
     input.recent[0].activity = input.demonstrations[0].events[0].activity.clone();
