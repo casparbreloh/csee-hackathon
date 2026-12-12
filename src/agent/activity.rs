@@ -76,20 +76,7 @@ impl Agent {
         surface: &'a mut S,
     ) -> io::Result<Option<Decision<&'a mut S>>> {
         let start = Instant::now();
-        let now = surface
-            .read()
-            .inspect_err(|_| self.watch = Watch::default())?;
         let watch = &mut self.watch;
-        if !now.valid() || now.facts.is_empty() {
-            *watch = Watch::default();
-            return Ok(None);
-        }
-        let focused = surface.focused();
-        let same = |last: &Sample| last.view == now && focused == last.focus.as_deref();
-        if watch.settled.as_ref().is_some_and(same) {
-            watch.pending = None;
-            return Ok(None);
-        }
         if self
             .active
             .dispatched
@@ -98,8 +85,27 @@ impl Agent {
         {
             last.dispatched = true;
         }
+        let now = match surface.read() {
+            Ok(view) if view.valid() && !view.facts.is_empty() => view,
+            result => {
+                self.active = Default::default();
+                watch.pending = None;
+                watch.settled = None;
+                watch
+                    .work
+                    .retain(|work| !work.dispatched && !work.edits.is_empty());
+                return result.map(|_| None);
+            }
+        };
+        let focused = surface.focused();
+        let same = |last: &Sample| last.view == now && focused == last.focus.as_deref();
+        if watch.settled.as_ref().is_some_and(same) {
+            watch.pending = None;
+            return Ok(None);
+        }
         let index = watch.in_scope(&now);
         if !watch.pending.as_ref().is_some_and(same) {
+            self.active = Default::default();
             if let Some(work) = index.map(|i| &mut watch.work[i]) {
                 let first = &work.first;
                 if first.same_work(&now)

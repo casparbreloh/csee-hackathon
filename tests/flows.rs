@@ -165,7 +165,7 @@ async fn replay_activity() {
 
 #[tokio::test(start_paused = true)]
 async fn returning_to_an_unchanged_form_preserves_manual_edits_and_corrections_only() {
-    for changed in [false, true] {
+    for (gap, changed) in [(false, false), (true, false), (true, true)] {
         let mut agent = Agent::default();
         for id in 1..=4 {
             let mut form = ticket(id);
@@ -191,6 +191,15 @@ async fn returning_to_an_unchanged_form_preserves_manual_edits_and_corrections_o
             let mut other = ticket(id);
             other.view.scope = "Printing".into();
             assert!(other.settle(&mut agent).await.is_empty());
+            if gap {
+                if id == 3 {
+                    assert!(agent.observe(&mut Hidden).await.is_err());
+                } else {
+                    other.view.facts.clear();
+                    assert!(agent.observe(&mut other).await.unwrap().is_none());
+                }
+                assert!(agent.next_read().is_none());
+            }
             form.manual = false;
             if changed {
                 form.view
@@ -199,6 +208,47 @@ async fn returning_to_an_unchanged_form_preserves_manual_edits_and_corrections_o
             }
             assert!(form.settle(&mut agent).await.is_empty());
         }
+    }
+}
+
+struct Hidden;
+
+impl carry::Surface for Hidden {
+    fn read(&mut self) -> std::io::Result<Observation> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+
+    fn write(&mut self, _: carry::Approved<'_>) -> std::io::Result<()> {
+        panic!("lost target")
+    }
+}
+
+#[tokio::test]
+async fn tab_cannot_resume_a_hint_after_losing_or_switching_the_target() {
+    let mut incomplete = ticket(98);
+    incomplete.view.facts.clear();
+    for changed in [None, Some(incomplete), Some(ticket(99))] {
+        let mut agent = Agent::default();
+        let mut form = ticket(98);
+        let change = Change {
+            field: "Queue".into(),
+            value: "Hold".into(),
+        };
+        let Decision::Offer(review) = agent
+            .consider(&mut form, carry::Cue::Fill(vec![change]))
+            .await
+        else {
+            panic!()
+        };
+        let shown = review.show();
+        if let Some(mut item) = changed {
+            assert!(agent.observe(&mut item).await.unwrap().is_none());
+        } else {
+            assert!(agent.observe(&mut Hidden).await.is_err());
+        }
+        let receipt = shown.accept();
+        assert!(receipt.blocked());
+        assert_eq!(receipt.trace().json()["outcome"], "superseded");
     }
 }
 
