@@ -3,6 +3,7 @@ use super::{
     target::{Action, Target},
 };
 use carry_desktop::{
+    island::Hint,
     marker::Colour,
     shell::{Background, Shell, Status, ago},
 };
@@ -25,6 +26,7 @@ struct View {
     headline: String,
     paused: bool,
     drawing: bool,
+    allow: Option<String>,
     recent: Vec<(String, String, Vec<String>)>,
     colour: Colour,
     background: Option<Background>,
@@ -97,6 +99,7 @@ impl Bar {
         &mut self,
         shell: &Shell,
         drawing: bool,
+        hint: &Hint,
         now: Instant,
         mtm: MainThreadMarker,
     ) -> Option<Status> {
@@ -105,6 +108,7 @@ impl Bar {
             headline: shell.headline(now),
             paused: shell.paused(now),
             drawing,
+            allow: hint.pane().map(|_| hint.line().to_owned()),
             recent: shell
                 .recent()
                 .map(|entry| {
@@ -203,6 +207,11 @@ impl Bar {
     fn fill(&self, view: &View, mtm: MainThreadMarker) {
         self.menu.removeAllItems();
         self.add(&format!("Carry · {}", view.headline), None, mtm);
+        self.separator(mtm);
+        self.add("Chat with Carry…", Some(Action::Chat), mtm);
+        if let Some(allow) = &view.allow {
+            self.add(&format!("{allow}…"), Some(Action::Allow), mtm);
+        }
         self.separator(mtm);
         let active = self.add("Carry active", Some(Action::Active), mtm);
         active.setState(isize::from(!view.paused));

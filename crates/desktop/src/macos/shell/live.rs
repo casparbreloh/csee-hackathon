@@ -1,8 +1,9 @@
 use super::{
     super::{
-        Result, Settled,
+        Result, Settled, demonstrations,
         draw::Surface,
         island::Shared,
+        keyframes::WindowShots,
         numbers::Numbers,
         offer::{Kind, adapter, bundle, retained, shown as ghosts, staged},
         text::Accessibility,
@@ -20,14 +21,15 @@ use carry_agent::{
     text::{Form, Slot},
 };
 use carry_desktop::{
-    island::{Asked, View, answer, clarify},
+    island::{Asked, Miss, answer, clarify},
     locate::Locator,
     preview::{CHANGED, Placement, UNREAD, items},
     shell::{Wake, progress},
     talk::Key,
 };
 use carry_observation::{
-    changes::{ChangeConfig, Edit, Presence},
+    changes::{ChangeConfig, ChangeEvent, Edit, Presence},
+    demonstrations::Recorder,
     live_source::{LiveSource, SourceStatus},
 };
 use objc2::MainThreadMarker;
@@ -124,6 +126,7 @@ pub(super) struct Live {
     front: Shared,
     asking: bool,
     question: Option<(String, Focus)>,
+    recorder: Option<Recorder<WindowShots>>,
     operating: Option<String>,
 }
 
@@ -144,9 +147,15 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         .or_else(|| env::var_os("HOME"))
         .map(PathBuf::from)
         .ok_or("Set CARRY_FILE_ROOT to the folder that holds the workflow's files")?;
-    let watch = if learns {
+    let changes = ChangeConfig::new().with_file_root(&root);
+    let recorder = demonstrations::enabled()
+        .then(|| demonstrations::recorder(changes.clone()))
+        .transpose()?;
+    if learns {
         println!("Learning from repeated edits");
-        watch.with_changes(ChangeConfig::new().with_file_root(&root))
+    }
+    let watch = if learns || recorder.is_some() {
+        watch.with_changes(changes)
     } else {
         watch
     };
@@ -169,6 +178,7 @@ pub(super) fn open(config: &str, front: Shared) -> Result<Live> {
         front,
         asking: false,
         question: None,
+        recorder,
         operating: None,
     })
 }
@@ -205,9 +215,15 @@ fn kind(edit: &Edit) -> &'static str {
 impl Live {
     fn drain(&mut self) {
         triggers(&self.source, &mut self.coordinator);
+        let mut own: Vec<ChangeEvent> = Vec::new();
+        let mut seen: Vec<Presence> = Vec::new();
         while let Some(change) = self.source.try_recv_change() {
             let (app, kind) = (&change.app.name, kind(&change.change));
-            match self.coordinator.notice(&change) {
+            let noticed = self.coordinator.notice(&change);
+            if !matches!(noticed, Noticed::Own) {
+                own.push(change.clone());
+            }
+            match noticed {
                 Noticed::Recorded => println!(
                     "Learn: recorded {kind} edit in {app} · {} in history",
                     self.coordinator.history().len()
@@ -223,6 +239,9 @@ impl Live {
             .drain(..)
             .chain(std::iter::from_fn(|| self.source.try_recv_presence()))
         {
+            if self.recorder.is_some() {
+                seen.push(presence.clone());
+            }
             self.desk.stage = "arrive";
             let began = Instant::now();
             let landed = self.coordinator.arrive(&presence, &mut self.desk);
@@ -230,6 +249,11 @@ impl Live {
             if landed {
                 println!("Learn: landed on a new item in {}", presence.app.name);
             }
+        }
+        if let Some(recorder) = &mut self.recorder
+            && (!own.is_empty() || !seen.is_empty())
+        {
+            demonstrations::note(recorder, &own, &seen);
         }
     }
 }
@@ -333,8 +357,12 @@ impl Live {
             return;
         }
         let Some(focus) = self.focus(mtm) else {
+            if let Said::Reply { text: reply } = parse(text) {
+                self.talk.quiet_reply(Some(reply), mtm);
+                return;
+            }
             println!("Talk: nothing is selected");
-            self.talk.unclear(mtm);
+            self.talk.miss(Miss::Unselected, mtm);
             return;
         };
         let grid = match &focus {
@@ -391,10 +419,8 @@ impl Live {
     }
 
     fn quiet(&mut self, mtm: MainThreadMarker) {
-        let thinking = matches!(self.front.borrow().island.view(), View::Thinking { .. });
-        if thinking {
-            self.talk.unclear(mtm);
-        }
+        let reply = self.coordinator.reply();
+        self.talk.quiet_reply(reply, mtm);
         self.talk.quiet();
     }
 }
@@ -529,6 +555,10 @@ impl Watch for Live {
         self.asking
     }
 
+    fn recheck(&mut self) {
+        self.talk.retry();
+    }
+
     fn operate(&mut self) -> Option<(String, PathBuf)> {
         let goal = self.operating.take()?;
         let folder = env::var_os("CARRY_OPERATE_FOLDER")
@@ -597,6 +627,7 @@ impl Watch for Live {
                     continue;
                 };
                 let Some(Some(next)) = self.settled().await else {
+                    self.coordinator.reply();
                     println!("Carry stays quiet");
                     shown.ready(mtm);
                     continue;

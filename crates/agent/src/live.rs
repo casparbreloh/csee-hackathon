@@ -533,6 +533,7 @@ pub struct Decided {
     key: Key,
     prepared: Option<Bound>,
     trace: Option<Trace>,
+    reply: Option<String>,
     goal: Option<String>,
 }
 
@@ -757,6 +758,7 @@ pub struct Coordinator {
     history: learn::History,
     session: Option<String>,
     echoes: Vec<Echo>,
+    replied: Option<String>,
     operated: Option<String>,
 }
 
@@ -1015,6 +1017,10 @@ impl Coordinator {
             .or_else(|| self.warm.as_ref().map(|warm| warm.context.source.anchor()))
     }
 
+    pub fn reply(&mut self) -> Option<String> {
+        self.replied.take()
+    }
+
     pub fn operate(&mut self) -> Option<String> {
         self.operated.take()
     }
@@ -1105,6 +1111,7 @@ impl Coordinator {
 
     pub async fn decide(ready: Ready, model: Option<Matcher<'_>>) -> Decided {
         let Ready { context, key, work } = ready;
+        let mut reply = None;
         let mut goal = None;
         let (result, trace) = match work {
             Work::Prepared(warm) => {
@@ -1115,8 +1122,10 @@ impl Coordinator {
                 let (request, reads) = *heard;
                 let (intent, trace) = request::hear(&request, &reads, model).await;
                 let changes = request::changes(&request.focus, &intent);
-                if let Intent::Operate { goal: asked } = intent {
-                    goal = Some(asked);
+                match intent {
+                    Intent::Reply { text } => reply = Some(text),
+                    Intent::Operate { goal: asked } => goal = Some(asked),
+                    _ => {}
                 }
                 (Ok(changes.map(Bound::Request)), trace)
             }
@@ -1136,6 +1145,7 @@ impl Coordinator {
             key,
             trace: result.is_ok().then_some(trace),
             prepared: result.ok().flatten(),
+            reply,
             goal,
         }
     }
@@ -1162,9 +1172,11 @@ impl Coordinator {
             key,
             prepared,
             trace,
+            reply,
             goal,
         } = decided;
-        if context.generation == self.generation && goal.is_some() {
+        if context.generation == self.generation {
+            self.replied = reply;
             self.operated = goal;
         }
         let now_ms = sync(self);

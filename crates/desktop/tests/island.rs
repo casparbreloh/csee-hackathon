@@ -1,6 +1,6 @@
 use carry_agent::{Cell, Change, Field, Target};
 use carry_desktop::{
-    island::{DONE_MS, Display, Island, UNCLEAR_MS, View, answer, place},
+    island::{DONE_MS, Display, Island, Miss, SAID_MS, View, answer, place},
     marker::Rect,
     shell::{Shell, Wake, Wakes},
 };
@@ -220,10 +220,10 @@ fn a_question_keeps_at_most_nine_choices() {
 fn unclear_says_so_briefly_then_collapses() {
     let mut island = Island::new(true);
     island.heard("hmm");
-    island.unclear(500);
-    assert_eq!(island.view(), &View::Unclear);
-    assert!(!island.tick(500 + UNCLEAR_MS - 1));
-    assert!(island.tick(500 + UNCLEAR_MS));
+    island.miss(Miss::Unknown("hmm".into()), 500);
+    assert_eq!(island.view(), &View::Missed(Miss::Unknown("hmm".into())));
+    assert!(!island.tick(500 + SAID_MS - 1));
+    assert!(island.tick(500 + SAID_MS));
     assert_eq!(island.view(), &View::Compact);
 }
 

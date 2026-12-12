@@ -3,6 +3,7 @@ use super::{
         talk::{self, Grant as Heard},
         ui::{label, rgb},
     },
+    talk::key,
     target::{Action, Target},
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
@@ -28,6 +29,7 @@ unsafe extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGPreflightListenEventAccess() -> bool;
 }
 
 #[link(name = "CoreServices", kind = "framework")]
@@ -52,11 +54,13 @@ pub(super) enum Grant {
     Missing,
     NotAsked,
     NotRunning,
+    Key(&'static str),
 }
 
 impl Grant {
     fn word(self) -> &'static str {
         match self {
+            Self::Key(label) => label,
             Self::Granted => "Granted",
             Self::Missing => "Missing",
             Self::NotAsked => "Not asked yet",
@@ -72,6 +76,8 @@ enum Check {
     Automation(&'static str),
     Microphone,
     SpeechRecognition,
+    InputMonitoring,
+    TalkKey,
 }
 
 pub(super) struct Permission {
@@ -80,7 +86,7 @@ pub(super) struct Permission {
     check: Check,
 }
 
-pub(super) const ALL: [Permission; 8] = [
+pub(super) const ALL: [Permission; 10] = [
     Permission {
         name: "Accessibility",
         pane: "Privacy_Accessibility",
@@ -120,6 +126,16 @@ pub(super) const ALL: [Permission; 8] = [
         name: "Speech Recognition · talk to Carry",
         pane: "Privacy_SpeechRecognition",
         check: Check::SpeechRecognition,
+    },
+    Permission {
+        name: "Input Monitoring · talk key",
+        pane: "Privacy_ListenEvent",
+        check: Check::InputMonitoring,
+    },
+    Permission {
+        name: "Talk key · hold to talk",
+        pane: "",
+        check: Check::TalkKey,
     },
 ];
 
@@ -170,12 +186,17 @@ impl Permission {
             Check::Automation(bundle) => automation(bundle),
             Check::Microphone => heard(talk::microphone()),
             Check::SpeechRecognition => heard(talk::recognition()),
+            Check::InputMonitoring => granted(unsafe { CGPreflightListenEventAccess() }),
+            Check::TalkKey => Grant::Key(key().label()),
         }
     }
 }
 
 pub(super) fn settings(index: usize) {
-    let Some(permission) = ALL.get(index) else {
+    let Some(permission) = ALL
+        .get(index)
+        .filter(|permission| !permission.pane.is_empty())
+    else {
         return;
     };
     let url = format!("{PANE}{}", permission.pane);
@@ -284,8 +305,10 @@ impl Window {
                 &NSColor::whiteColor(),
                 mtm,
             );
+            let white = NSColor::whiteColor();
             let (mark, color) = match grant {
                 Grant::Granted => ("✓", &good),
+                Grant::Key(_) => ("⌨", &white),
                 _ => ("!", &bad),
             };
             label(
@@ -296,6 +319,9 @@ impl Window {
                 color,
                 mtm,
             );
+            if permission.pane.is_empty() {
+                continue;
+            }
             let button = unsafe {
                 NSButton::buttonWithTitle_target_action(
                     &NSString::from_str("Open Settings"),

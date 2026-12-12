@@ -188,31 +188,21 @@ const OPENED: [&str; 6] = ["app", "txt", "pdf", "rtf", "md", "png"];
 const MOST_OPENED: usize = 6;
 
 fn tidy(places: &[PathBuf]) {
+    let mut prefixes = Vec::new();
+    let mut folders = Vec::new();
     for place in places {
-        let mut prefixes = vec![place.display().to_string()];
+        prefixes.push(place.display().to_string());
         if let Ok(real) = fs::canonicalize(place) {
             prefixes.push(real.display().to_string());
         }
-        for prefix in prefixes {
-            let prefix = prefix.replace('"', "");
-            let script = [
-                "tell application \"Finder\"".to_owned(),
-                "repeat with w in (get every Finder window)".to_owned(),
-                "try".to_owned(),
-                format!("if (POSIX path of (target of w as alias)) starts with \"{prefix}\" then close w"),
-                "end try".to_owned(),
-                "end repeat".to_owned(),
-                "end tell".to_owned(),
-                format!("if application \"TextEdit\" is running then tell application \"TextEdit\" to close (every document whose path starts with \"{prefix}\") saving no"),
-                format!("if application \"Preview\" is running then tell application \"Preview\" to close (every document whose path starts with \"{prefix}\") saving no"),
-            ];
-            let mut osascript = std::process::Command::new("osascript");
-            for line in script {
-                osascript.arg("-e").arg(line);
-            }
-            let _ = osascript.output();
+        if place.is_dir()
+            && let Some(name) = place.file_name()
+        {
+            folders.push(name.to_string_lossy().into_owned());
         }
     }
+    let closed = desk::close_windows(&prefixes, &folders);
+    println!("Operator: closed {closed} windows of the job's copies");
 }
 
 fn is_app(path: &std::path::Path) -> bool {

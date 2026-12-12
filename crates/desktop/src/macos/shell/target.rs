@@ -21,6 +21,8 @@ pub(super) enum Action {
     RunBackground,
     ApplyJob,
     DiscardJob,
+    Chat,
+    Allow,
     Colour(usize),
     Settings(usize),
 }
@@ -39,6 +41,8 @@ impl Action {
             Self::RunBackground => 6,
             Self::ApplyJob => 7,
             Self::DiscardJob => 8,
+            Self::Chat => 9,
+            Self::Allow => 10,
             Self::Colour(index) => COLOUR + index as isize,
             Self::Settings(index) => SETTINGS + index as isize,
         }
@@ -54,6 +58,8 @@ impl Action {
             6 => Self::RunBackground,
             7 => Self::ApplyJob,
             8 => Self::DiscardJob,
+            9 => Self::Chat,
+            10 => Self::Allow,
             COLOUR..SETTINGS => Self::Colour((tag - COLOUR) as usize),
             SETTINGS.. => Self::Settings((tag - SETTINGS) as usize),
             _ => return None,

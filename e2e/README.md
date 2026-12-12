@@ -184,4 +184,17 @@ Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`,
 | (b) chat | P-104 to P-106's Queue selected, "set these to Vendor review": the island answers `Set 3 rows to Vendor review`, three ghosts appear, Numbers stays in front and nothing is written. Tab verifies all three, the island shows done and collapses, and the read-back matches. |
 | (c) question | Supplier to Queue selected for two rows, "set these to Hold": the island asks `Which column gets Hold?`. Key 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |
 | (d) draw | Draw mode maps the table. A dragged ring around P-108 to P-110's Queue marks three cells. "set these to Vendor review" turns the marks into the focus and shows three ghosts. Esc writes nothing. |
-| (e) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows `Didn't catch that`. Esc in the chat sends nothing. Only the accepted chat wrote. |
+| (e) talk, unclear, Esc | Holding right ⌥ shows the waveform and offers two rows. An unclear chat shows the `not understood` miss. Esc in the chat sends nothing. Only the accepted chat wrote. |
+
+## What `chat` proves
+
+`e2e/chat.sh` starts the live shell with `purchase.json` and drives the [chat in the island](../crates/desktop/docs/island.md#conversation) with real key and mouse events. It clicks the island and its buttons at the frames the app logs (`Island frame:`, `Island button:`). Speech goes through `CARRY_SPEECH_TRANSCRIPT`; the data is the fictional purchase table.
+
+| Step | Proves |
+| --- | --- |
+| (a) menu, reply | **Chat with Carry…** opens the chat. "can you hear me" gets a reply, the history is `you · reply`, focus is back in Numbers and nothing is written. |
+| (b) click, help | A click on the island opens the chat. "help" adds a second reply, which collapses after a few seconds. |
+| (c) request, history | "set these to Vendor review" on three rows: the answer and done become Carry turns, Tab verifies three cells, and the history keeps the last six turns. A click reopens the chat with them. Esc closes it. |
+| (d) inline question | "set these to Hold" on two rows asks `Which column gets Hold?` in the chat. A click on choice 3 picks Queue and two Hold ghosts appear. Esc writes nothing. |
+| (e) misses | "paint it blue" shows the `not understood` miss. Holding right ⌥ with an empty transcript shows the `silence` miss with a Microphone settings button. |
+| (f) Clear | **Clear** empties the history. Only the accepted request wrote. |

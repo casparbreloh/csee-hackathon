@@ -6,7 +6,7 @@ use carry_desktop::{
         Applied, Bench, Controls, Delta, JobDir, Layout, Operated, Progress, Ready, Task, apply,
         diff, digest, run,
     },
-    island::{Island, View, waiting_line, working_line},
+    island::{Island, Turn, View, waiting_line, working_line},
     shell::Background,
 };
 use std::{
@@ -591,6 +591,15 @@ fn the_island_shows_steps_the_gate_and_the_result() {
         }
     );
     assert!(!island.tick(u64::MAX), "the gate waits for Tab or Esc");
+    island.waiting("Send this email?");
+    assert_eq!(
+        island.history().turns().cloned().collect::<Vec<_>>(),
+        [Turn::Question {
+            question: "Waiting for you: Send this email? ⇥ / Esc".into(),
+            options: Vec::new()
+        }],
+        "the gate question lands in the chat once; steps do not"
+    );
     island.escape();
     assert_eq!(island.view(), &View::Compact);
     island.working(2, "press Save");
