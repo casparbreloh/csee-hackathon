@@ -1,7 +1,7 @@
 use carry_agent::{
     Adapter, Cell, Change, Executed, Matcher, OfferExit, Plan, Routine, RoutineOffer, Target, Trace,
 };
-use std::ops::Range;
+use std::{collections::VecDeque, io, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const LINE_CHARS: usize = 64;
@@ -180,6 +180,33 @@ fn layout(
         }
     }
     Some(rows)
+}
+
+pub struct Targets<A>(VecDeque<(Change, A)>);
+
+impl<A> Targets<A> {
+    pub fn bind<E>(
+        changes: &[Change],
+        mut build: impl FnMut(&Change) -> Result<A, E>,
+    ) -> Result<Self, E> {
+        let mut targets = VecDeque::with_capacity(changes.len());
+        for change in changes {
+            targets.push_back((change.clone(), build(change)?));
+        }
+        Ok(Self(targets))
+    }
+
+    pub fn primary(&mut self) -> Option<&mut A> {
+        self.0.front_mut().map(|(_, adapter)| adapter)
+    }
+
+    pub fn take(&mut self, change: &Change) -> io::Result<A> {
+        self.0
+            .pop_front()
+            .filter(|(expected, _)| expected == change)
+            .map(|(_, adapter)| adapter)
+            .ok_or_else(|| io::Error::other("No matching target was presented"))
+    }
 }
 
 pub struct Suggestion {

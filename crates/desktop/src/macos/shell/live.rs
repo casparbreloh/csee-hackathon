@@ -2,7 +2,7 @@ use super::{
     super::{
         Result, Settled,
         numbers::Numbers,
-        offer::{adapter, bundle, locate, shown as ghosts, staged},
+        offer::{Kind, adapter, bundle, retained, shown as ghosts, staged},
         text::Accessibility,
         ui::{self, Area, Offer, Pick},
     },
@@ -11,14 +11,14 @@ use super::{
     wake,
 };
 use carry_agent::{
-    Adapter, Change, OfferExit, Receipt, Target,
+    Change, OfferExit, Receipt, Target,
     live::{Coordinator, Declined, Desk, LiveConfig, Noticed, Staged},
     table::Sheet,
     text::{Form, Slot},
 };
 use carry_desktop::{
     locate::Locator,
-    preview::{CHANGED, UNREAD, items},
+    preview::{CHANGED, Targets, UNREAD, items},
     shell::{Wake, progress},
 };
 use carry_observation::{
@@ -35,6 +35,12 @@ use std::{
 };
 
 const SAFETY: Duration = Duration::from_secs(3);
+
+struct Placement {
+    app: String,
+    targets: Targets<Box<dyn Kind>>,
+    areas: Vec<Vec<Option<Area>>>,
+}
 
 struct Native {
     root: PathBuf,
@@ -64,7 +70,7 @@ impl Native {
             .collect()
     }
 
-    fn locate(&mut self, change: &Change) -> Option<Vec<Option<Area>>> {
+    fn locate(&mut self, change: &Change, target: &mut dyn Kind) -> Option<Vec<Option<Area>>> {
         match &change.target {
             Target::Cells { .. } if change.app.eq_ignore_ascii_case("Numbers") => {
                 let placed = self.locator.locate(&mut self.board, change).ok()?;
@@ -76,7 +82,8 @@ impl Native {
                 )
             }
             Target::Cells { .. } => None,
-            _ => Some(locate(change).unwrap_or_default()),
+            Target::File { .. } => target.locate(change).ok(),
+            Target::Text { .. } => Some(target.locate(change).unwrap_or_default()),
         }
     }
 }
@@ -283,19 +290,30 @@ impl Live {
         }))
     }
 
-    fn placed(&mut self, candidate: &Staged) -> Option<Vec<Vec<Option<Area>>>> {
+    fn placed(&mut self, candidate: &Staged) -> Option<Placement> {
         let changes = candidate.changes();
+        let first = changes.first()?;
+        let app = bundle(&first.app)?;
+        let mut targets = Targets::bind(changes, adapter).ok()?;
         let rows = candidate.explicit()
             && changes.len() > 1
             && changes.iter().all(|change| {
                 matches!(change.target, Target::Cells { .. })
                     && change.app.eq_ignore_ascii_case("Numbers")
             });
-        if rows {
-            return wake::timed("locate rows", || self.desk.rows(changes));
-        }
-        let first = &changes[0];
-        Some(vec![wake::timed("locate", || self.desk.locate(first))?])
+        let areas = if rows {
+            wake::timed("locate rows", || self.desk.rows(changes))?
+        } else {
+            let primary = targets.primary()?;
+            vec![wake::timed("locate", || {
+                self.desk.locate(first, &mut **primary)
+            })?]
+        };
+        Some(Placement {
+            app,
+            targets,
+            areas,
+        })
     }
 }
 
@@ -372,13 +390,13 @@ impl Watch for Live {
         mtm: MainThreadMarker,
     ) -> Result<Option<Settled>> {
         let mut released = None;
-        let (offered, shown, summary, pick) = 'offer: loop {
-            let Some(app) = bundle(&candidate.changes()[0].app) else {
-                println!("Carry stays quiet");
-                self.talk.quiet();
-                return Ok(None);
-            };
-            let Some(placed) = self.placed(&candidate) else {
+        let (offered, targets, shown, summary, pick) = 'offer: loop {
+            let Some(Placement {
+                app,
+                targets,
+                areas,
+            }) = self.placed(&candidate)
+            else {
                 println!("Carry stays quiet");
                 self.talk.quiet();
                 return Ok(None);
@@ -393,7 +411,7 @@ impl Watch for Live {
                 return Ok(None);
             };
             let first = offered.changes()[0].clone();
-            let mut shown = drawn(offered.changes(), &placed, mtm);
+            let mut shown = drawn(offered.changes(), &areas, mtm);
             shown.talking();
             for row in items(offered.changes(), |_| true).unwrap_or_default() {
                 println!("Offer · {row}");
@@ -415,7 +433,7 @@ impl Watch for Live {
                     })
                 })?;
                 if pick != Pick::Talk {
-                    break 'offer (offered, shown, summary, pick);
+                    break 'offer (offered, targets, shown, summary, pick);
                 }
                 let Some(at) = self
                     .talk
@@ -444,14 +462,11 @@ impl Watch for Live {
             Pick::Primary => {
                 self.drain();
                 self.desk.stage = "tab";
-                let built = |change: &Change| {
-                    adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
-                };
                 let (result, trace) = self.coordinator.accept(
                     offered,
                     &mut self.desk,
                     |coordinator| sync(&self.source, &mut self.deferred, coordinator),
-                    built,
+                    retained(targets),
                 );
                 let receipt = match result {
                     Ok(done) => {

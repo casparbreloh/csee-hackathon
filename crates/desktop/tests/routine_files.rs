@@ -3,7 +3,7 @@
 use carry_agent::{Adapter, Applied, Change, Outcome};
 use carry_desktop::{
     filing::Root,
-    preview::{accept, suggest},
+    preview::{Targets, accept, suggest},
 };
 use std::{fs, io, path::Path};
 
@@ -34,10 +34,11 @@ async fn a_routine_file_move_is_applied_and_read_back_by_the_generic_adapter() -
         shown.items.concat(),
         r#"Finder · "Take-23.wav" · "Imports" → "Voices""#
     );
+    let mut targets = Targets::bind(shown.offer.changes(), |change| bound(&root, change))?;
     let done = accept(
         shown.offer,
         || Ok(ROUTINE.as_bytes().to_vec()),
-        |change| bound(&root, change),
+        |change| targets.take(change),
     )
     .unwrap();
     assert!(matches!(
@@ -59,10 +60,11 @@ async fn a_routine_file_move_into_an_occupied_name_moves_nothing() -> io::Result
         .await
         .unwrap()
         .unwrap();
+    let mut targets = Targets::bind(shown.offer.changes(), |change| bound(&root, change))?;
     let done = accept(
         shown.offer,
         || Ok(ROUTINE.as_bytes().to_vec()),
-        |change| bound(&root, change),
+        |change| targets.take(change),
     )
     .unwrap();
     assert!(matches!(
@@ -74,5 +76,88 @@ async fn a_routine_file_move_into_an_occupied_name_moves_nothing() -> io::Result
         fs::read(dir.path().join("Voices/Take-23.wav"))?,
         b"occupied"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tab_cannot_move_a_changed_file_or_a_replacement_with_identical_bytes() -> io::Result<()> {
+    for replace in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let root = desk(dir.path())?;
+        let read = || Ok(ROUTINE.as_bytes().to_vec());
+        let shown = suggest(read, |_| true).await.unwrap().unwrap();
+        let mut targets = Targets::bind(shown.offer.changes(), |change| bound(&root, change))?;
+        let source = dir.path().join("Imports/Take-23.wav");
+        let edited = b"Fictional interview edit.\n";
+        if replace {
+            let other = dir.path().join("Other.wav");
+            fs::write(&other, BYTES)?;
+            fs::rename(other, &source)?;
+        } else {
+            fs::write(&source, edited)?;
+        }
+        let done = accept(shown.offer, read, |change| targets.take(change)).unwrap();
+        assert!(
+            matches!(
+                done.applied[..],
+                [Applied::Outcome(Outcome::ContextChanged)]
+            ),
+            "replace={replace}: {:?}",
+            done.applied
+        );
+        assert_eq!(fs::read(&source)?, if replace { BYTES } else { edited });
+        assert!(!dir.path().join("Voices/Take-23.wav").exists());
+    }
+    Ok(())
+}
+
+struct Earlier;
+
+impl Adapter for Earlier {
+    type Error = io::Error;
+
+    fn current(&mut self, _: &Change) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    fn apply(&mut self, _: &Change) -> io::Result<bool> {
+        panic!("a stale file must block all earlier writes")
+    }
+
+    fn holds(&mut self, _: &Change) -> io::Result<bool> {
+        panic!("no writes to verify")
+    }
+}
+
+#[tokio::test]
+async fn a_stale_companion_file_blocks_the_table_and_form_before_either_write() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for folder in ["Intake", "Review"] {
+        fs::create_dir(dir.path().join(folder))?;
+    }
+    let source = dir.path().join("Intake/R2.pdf");
+    fs::write(&source, BYTES)?;
+    let root = Root::open(dir.path())?;
+    let read = || Ok(include_bytes!("../../agent/tests/fixtures/routine-preview.json").to_vec());
+    let shown = suggest(read, |_| true).await.unwrap().unwrap();
+    let build = |change: &Change| {
+        if matches!(change.target, carry_agent::Target::File { .. }) {
+            bound(&root, change)
+        } else {
+            Ok(Box::new(Earlier) as Box<dyn Adapter<Error = io::Error>>)
+        }
+    };
+    let mut targets = Targets::bind(shown.offer.changes(), build)?;
+    fs::write(&source, b"A different document")?;
+    let done = accept(shown.offer, read, |change| targets.take(change)).unwrap();
+    assert!(matches!(
+        done.applied[..],
+        [
+            Applied::Skipped,
+            Applied::Skipped,
+            Applied::Outcome(Outcome::ContextChanged)
+        ]
+    ));
+    assert_eq!(fs::read(source)?, b"A different document");
     Ok(())
 }

@@ -1,12 +1,11 @@
 use super::{Offer, Pick, Stop, draw::screen, ghost};
-use crate::macos::offer::{adapter, bundle, locate, staged};
-use carry_agent::{Adapter, OfferExit, Proposal};
+use crate::macos::offer::{adapter, bundle, retained, staged};
+use carry_agent::{OfferExit, Proposal};
 use carry_desktop::{
     marker::{CURSOR, Placed, Rect, Spot, place},
-    preview::{self, Suggestion, ghost_cell, items},
+    preview::{self, Suggestion, Targets, ghost_cell, items},
 };
 use objc2::MainThreadMarker;
-use std::error::Error;
 
 const MOCK: Rect = Rect {
     x: 0.,
@@ -37,17 +36,19 @@ pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::
     };
     let first = offer.changes()[0].clone();
     let app = bundle(&first.app).ok_or_else(|| format!("Open {} first", first.app))?;
+    let mut targets = Targets::bind(offer.changes(), adapter)?;
+    let areas = targets
+        .primary()
+        .ok_or("Empty offer")?
+        .locate(&first)
+        .unwrap_or_default();
     for item in &items {
         println!("Offer · {item}");
     }
-    let areas = locate(&first).unwrap_or_default();
     let mut shown = staged(&first, &areas, mtm);
     match shown.hold(&app, false, mtm)? {
         Pick::Primary => {
-            let built = |change: &_| {
-                adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
-            };
-            let verified = match preview::accept(offer, read, built) {
+            let verified = match preview::accept(offer, read, retained(targets)) {
                 Ok(done) => {
                     for (change, result) in done.changes.iter().zip(&done.applied) {
                         println!("{}: {} · {result:?}", change.app, change.summary);

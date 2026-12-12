@@ -8,7 +8,10 @@ use super::{
 use carry_agent::{
     Adapter, Change, OfferExit, Plan, Proposal, Step, Target, Trace, receipt, text::Text,
 };
-use carry_desktop::marker::{Spot, place};
+use carry_desktop::{
+    marker::{Spot, place},
+    preview::Targets,
+};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSWorkspace;
 use std::{
@@ -190,8 +193,10 @@ pub(super) fn shown(
     (ghosts, stops)
 }
 
-pub(super) fn locate(change: &Change) -> Option<Vec<Option<Area>>> {
-    adapter(change).ok()?.locate(change).ok()
+pub(super) fn retained(
+    mut targets: Targets<Box<dyn Kind>>,
+) -> impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = Box<dyn Error>>>> {
+    move |change| Ok(targets.take(change)?)
 }
 
 pub(super) fn staged(change: &Change, areas: &[Option<Area>], mtm: MainThreadMarker) -> Offer {

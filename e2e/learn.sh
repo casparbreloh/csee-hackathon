@@ -329,6 +329,30 @@ check "the accepted move offers nothing by itself" $?
 [ "$(count_of '^(Numbers|Finder|Carry Requests): ')" = 3 ]
 check "only the three accepted offers wrote" $? "$(grep -E '^(Numbers|Finder|Carry Requests): ' "$LOG" | paste -sd ';' -)"
 
+for number in 04 05; do
+    name="Scan-$number.pdf"
+    file="$DEMO/Inbox/$name"
+    OFFERS=$(offers)
+    select_file "$name"
+    wait_count '^Offer shown' $((OFFERS + 1)) 15 &&
+        grep '^Offer change: ' "$LOG" | tail -1 | grep -qF "\"name\":\"$name\""
+    check "$name is offered before the file changes" $? || finish
+    returned=$(count_of '^Back to watching$')
+    if [ "$number" = 04 ]; then
+        printf 'Edited before Tab.\n' >> "$file"
+    else
+        cp "$file" "$DEMO/other" && mv -f "$DEMO/other" "$file"
+    fi
+    check "changed $name while the offer was visible" $? || finish
+    before=$(stat -f '%i %z' "$file")
+    press tab
+    wait_count '^Back to watching$' $((returned + 1)) 10 &&
+        in_folder Inbox "$name" && ! in_folder Filed "$name" &&
+        [ "$(stat -f '%i %z' "$file")" = "$before" ] &&
+        [ "$(count_of '^Finder: .*Outcome\(Verified\)')" = 1 ]
+    check "Tab leaves changed $name in Inbox without verified credit" $? "$(grep '^Finder: ' "$LOG" | tail -1)"
+done
+
 menu_open && menu_click 'Quit Carry'
 wait_for '^Quit$' 5
 check "Quit from the menu" $?
