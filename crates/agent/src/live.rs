@@ -229,7 +229,7 @@ impl RoutineTemplate {
         self.slots.first().map_or("", SlotTemplate::app)
     }
 
-    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<Vec<u8>> {
+    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Vec<u8>, u64)> {
         let History {
             app,
             table,
@@ -311,11 +311,12 @@ impl RoutineTemplate {
             },
         });
         let bytes = serde_json::to_vec(&routine).ok()?;
-        Routine::from_json(&bytes).ok().map(|_| bytes)
+        Routine::from_json(&bytes).ok()?;
+        Some((bytes, revision(row)))
     }
 
     fn fresh<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<Routine> {
-        Routine::from_json(&self.build(item, session, desk)?).ok()
+        Routine::from_json(&self.build(item, session, desk)?.0).ok()
     }
 }
 
@@ -329,7 +330,6 @@ pub struct Evidence {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Identity {
-    workflow: String,
     item: String,
     session: String,
 }
@@ -415,9 +415,9 @@ pub struct Coordinator {
     links: VecDeque<(String, Evidence)>,
 }
 
-fn revision(bytes: &[u8]) -> u64 {
+fn revision(row: &[String]) -> u64 {
     let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
+    row.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -450,21 +450,23 @@ impl Coordinator {
             return false;
         }
         let identity = Identity {
-            workflow: trigger.candidate.workflow_id.clone(),
             item: trigger.candidate.request_id.clone(),
             session: trigger.session_id.clone(),
         };
-        let repeated = self.in_flight.as_ref() == Some(&identity)
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.identity == identity);
-        if !repeated {
-            self.generation += 1;
-        }
-        if self.in_flight.as_ref() == Some(&identity) {
+        let matched_ms = trigger
+            .facts
+            .iter()
+            .map(|fact| fact.observed_at_ms)
+            .max()
+            .unwrap_or_default();
+        let kept = self.in_flight.as_ref() == Some(&identity)
+            || self.pending.as_ref().is_some_and(|pending| {
+                pending.identity == identity && pending.deadline_ms >= matched_ms
+            });
+        if kept {
             return true;
         }
+        self.generation += 1;
         self.pending = Some(Pending {
             template,
             identity,
@@ -509,11 +511,11 @@ impl Coordinator {
             return None;
         }
         let Identity { item, session, .. } = &pending.identity;
-        let routine = template.build(item, session, desk)?;
+        let (routine, revision) = template.build(item, session, desk)?;
         let key = Key {
             item: item.clone(),
             session: session.clone(),
-            revision: revision(&routine),
+            revision,
         };
         let pending = self.pending.take()?;
         if self.decided.contains(&key) {

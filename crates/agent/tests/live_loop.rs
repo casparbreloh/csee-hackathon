@@ -557,6 +557,37 @@ async fn the_prefix_an_expired_pair_and_a_duplicate_pair_offer_nothing() {
 }
 
 #[tokio::test]
+async fn a_second_workflow_for_the_same_item_keeps_the_first_candidate() {
+    let triggers = numbers_then_finder("P-302")
+        .select(1_900, "Numbers", "P-302")
+        .triggers(&ALL);
+    let workflows = triggers
+        .iter()
+        .map(|trigger| trigger.candidate.workflow_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(workflows, ["numbers-to-finder", "finder-to-numbers"]);
+
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    for trigger in &triggers {
+        assert!(coordinator.observe(trigger.clone()));
+    }
+    let offer = offered(&mut coordinator, &mut office, 2_000).await.unwrap();
+    assert_eq!(offer.changes().len(), 2);
+    let ready = coordinator.due(&mut office, 2_000);
+    assert!(ready.is_none());
+    offer.end(OfferExit::Dismissed);
+    coordinator.observe(triggers[1].clone());
+    assert!(
+        offered(&mut coordinator, &mut office, 2_100)
+            .await
+            .is_none()
+    );
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
 async fn switching_items_during_a_delayed_decision_offers_nothing_stale() {
     let mut office = office();
     office.front("Numbers");
