@@ -28,7 +28,7 @@ Facts are limited to the workflow's wait signals. They include no Accessibility 
 ## Guarantees
 
 - **Generic signals:** live observations become named signals: `mail.request_id`, `numbers.request_id` and `finder.request_id`. Profiles decide which apps, windows and ID formats count. A signal is extracted only with Accessibility granted and only from the foreground app. A Finder file produces a signal only when it is a new selection, not the first readable baseline after activation. Capture refuses workflows that wait for any other signal; replay those with `replay_signals`.
-- **Focus:** switching to an app that does not produce the signal a workflow waits for next clears that workflow's binding. A permission change, unavailable Accessibility data, a pause, a session change or a sequence gap clears every binding.
+- **Focus:** switching to an app that does not produce the signal a workflow waits for next clears that workflow's binding. A permission change, unavailable Accessibility data, a pause, a session change or a sequence gap clears every binding. This is the generic form of the "switch directly" rule. `PurchaseTrigger` and `MailNumbersCorrelator` keep their stricter app-pair rules and their hold reasons.
 - **Delivery:** each `(workflow_id, workflow_version, evidence_event_ids)` is delivered once per source, even if the same events are replayed in a later session.
 - **Privacy:** capture rejects `DecisionMode::Live`, so live screen data is never sent to a model. `Recorded` and `Disabled` are allowed.
 
