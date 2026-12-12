@@ -1,9 +1,10 @@
-# Operator mode (spike)
+# Operator mode
 
-Adapters are fast and verified, but they only cover the apps we support. Operator mode is the fallback for unfamiliar work. The model uses the computer the way a person would: it looks at a screenshot, picks one action, and repeats. Success is still claimed only after the shared executor reads back the expected typed changes through the same adapters Tab uses.
+Adapters are fast and verified, but they only cover the apps we support. Operator mode is the fallback for unfamiliar work. The model looks at the front window, plans a few actions on numbered elements, and Carry checks each one before it goes on. Where a typed adapter can make a planned change, Carry makes it through the adapter instead of typing. Success is still claimed only after the shared executor reads back the expected typed changes through the same adapters Tab uses.
 
 ```sh
 carry-desktop --operator crates/desktop/scenarios/operator-p104-queue.json
+carry-desktop --operator crates/desktop/scenarios/operator-form-r502.json
 carry-desktop --operator crates/desktop/scenarios/operator-p104-queue.json --real-mouse
 ```
 
@@ -20,35 +21,81 @@ A scenario names a goal and the typed `Change`s that prove it, using the same `C
      "values": [{"column": "Queue", "value": "Vendor review", "before": ""}]}}]}
 ```
 
-Each change's `app` selects the surface that sets up the fictional data and reads it back:
+Two optional keys:
 
-| App | Setup | Read-back (`holds`) |
-| --- | --- | --- |
-| Numbers | Numbers' `create` script operation, as in `--both` | The `read` script operation: D6 of the sheet this run created |
-| Finder | `Finder::alongside()` | The file is in the destination folder on disk with its content intact |
-| TextEdit | A new empty `Reminder draft.txt` opened in TextEdit | Accessibility value of the document's text area |
+- **`window`** binds a text change in any other app to one window title. The read-back and any adapter write then require that window to be in front, so filling the wrong window of the same form is never verified. `operator-form-r502.json` uses it for the fictional *Carry Requests* app (`e2e/requests.swift`), which opens three identical forms.
+- **`demonstration`**: `{"steps": ["…"], "keyframes": ["frame-1.jpg"]}`, with paths relative to the scenario. It becomes `carry_agent::operator::Demonstration { steps: Vec<String>, keyframes: Vec<Vec<u8>> }`. `feat/demonstrations` produces this shape: steps are short plan lines in order, and a step that has a frame ends with ` [keyframe N]`. Keyframes are window-cropped JPEGs, at most 1280 px wide.
+- **`demonstration_case`**: the id of a case recorded with `--record-demonstrations` (#106). Carry opens the store (`CARRY_DEMONSTRATIONS_DIR`) and passes `Store::demonstration(case).operator_input()` as the demonstration.
 
-The operator never calls an adapter's `apply`. The goal text describes the outcome, not the clicks.
+Each change's `app` selects the surface that sets up the fictional data, reads it back and, if it can, writes it:
+
+| App | Setup | Read-back (`holds`) | Adapter write |
+| --- | --- | --- | --- |
+| Numbers | Numbers' `create` script operation, as in `--both` | The `read` script operation: D6 of the sheet this run created | yes |
+| Finder | `Finder::alongside()` | The file is in the destination folder on disk with its content intact | yes |
+| TextEdit | A new empty `Reminder draft.txt` opened in TextEdit | Accessibility value of the document's text area | no |
+| Any app, text fields, with `window` | none (the app is already open) | The text adapter (`Text<Accessibility>`) on that window | yes |
+
+`CARRY_OPERATOR_WRITES=0` turns every adapter write off, so the model has to operate the GUI.
 
 ## Loop
 
-`carry_agent::operator` is platform-independent and tested offline. The desktop provides the three seams.
+`carry_agent::operator` is platform-independent and tested offline (`crates/agent/tests/operator.rs`). The desktop provides one desk that both observes (`Screen`) and acts (`Hands`), plus the model (`Pilot`).
 
-1. **Precheck.** If every expected change already holds, stop with `AlreadyDone` and claim nothing, so the operator never takes credit for existing state.
-2. **Observe** (`Screen`). ScreenCaptureKit captures the main display in process, scaled to 1280 px wide, as a JPEG. Carry's own windows (the agent cursor and its ripple) are excluded, and so is the system cursor. Cheap Accessibility text from the frontmost app's focused window is added: up to 160 labelled elements with their centers in screenshot pixels, within a 1.5 s deadline.
-3. **Decide** (`Pilot`). The model gets the goal, the expected changes, the previous actions with their reasons and any refusals, the Accessibility text, and the image. It returns **one** action as strict structured output: `{"action": {"kind": "click", "x", "y"} | {"kind": "type", "text"} | {"kind": "key", "name"} | {"kind": "done"}, "reason"}`. Keys are `return`, `tab`, `delete` and the arrows. Escape is deliberately absent because Esc is the user's stop key.
-4. **Guard.** Abort and the wall-clock budget are checked again after the model answers, so Esc during a model call stops **before** the next action. A click outside the screenshot is refused, not performed, and the refusal goes back to the model in the history.
-5. **Act** (`Hands`). `carry_desktop::actuate::Actuators` picks the actuator (see [Hands off](#hands-off)) and animates the agent cursor. Screenshot pixels map to points by the display's width ratio. A short settle follows each action: 0.1 s after a click plus the 0.24 s ripple, 0.3 s after keys, and 0.2 s after an Accessibility action.
-6. **Read back.** After each performed action, every expected change is read through its adapter's `holds`. When all of them hold, the loop ends without asking the model for `done`. This saves one screenshot and one model call (about 2.3 s), and success still rests only on a fresh read.
-7. **Repeat** until all changes hold, the model says `done`, Esc, the step limit (default 20) or the budget (default 120 s).
+1. **Precheck.** If every expected change already holds, stop with `AlreadyDone` and claim nothing.
+2. **Observe.** See [Marks](#marks). The model sees only the front window, with numbered boxes on its interactive elements, and the same elements as text.
+3. **Plan.** One model call returns a **batch** of up to 4 actions (more are cut), each with an optional expected post-condition, and one reason.
+4. **Act and check, in order.** Before each action: Esc, step limit (20 actions) and budget (120 s). After each performed action:
+   - The action's `expect` is checked against a fresh read: the element's Accessibility value (`{"id": 7, "value": "Sam"}`) or the front window's title (`{"window": "Request R-502"}`). This is one or two Accessibility calls.
+   - Every expected change is read through its adapter's `holds` after the batch's last action, after an action with no `expect`, after an adapter write, and after a mismatch. If all hold, the run ends at once without asking the model for `done`. A met `expect` in the middle of a batch skips this read: adapter read-backs take 0.3–2 s (the text adapter walks the window), and the batch's own checks already say it's on track.
+   - A refusal (unknown id, secure field, click outside the window, no hands-off way, adapter precheck or read-back failed) counts as a mismatch, and so does an empty plan.
+   - A `write` that the executor verified isn't read again before the next action; the final verification still reads it.
+5. **Mismatch rules.** The first mismatch stops the batch. Carry re-observes and replans **once**, with the mismatch text in the prompt and the reasoning effort raised from `low` to `medium`. If the replanned batch also mismatches, the run stops with `Mismatch` and claims nothing. A batch that runs clean resets this, so two independent hiccups far apart don't end a long run. A run still gets at most `Limits::replans` replans in total (default 4, `CARRY_OPERATOR_REPLANS`). Asking for one more stops it with `Replans` ("Stopped after 4 replans. Nothing claimed.").
+6. **Repeat** until all changes hold, the model says `done`, Esc, the step limit or the budget.
 
-## Finish
+## Marks
 
-When the loop ends with all changes holding or with `done`, the expected changes run through the shared `execute()` wrapped as "already performed": precheck and apply are no-ops, and `holds` is the adapter's real read-back. Executor semantics stay identical: every change is read in order, and earlier changes are read again before joint success. The receipt is the shared `receipt()`, so it only says verified if every change holds. `done` without the changes holding reports "Check Numbers". A stop for any other reason (Esc, step limit, budget, error) reads nothing back and claims nothing.
+`Actuators::survey` (platform-independent, `src/actuate.rs` and `src/marks.rs`, tested in `tests/marks.rs`) asks the desk for the front window and turns it into marks.
+
+- **Walk.** `MacDesk::window` walks the focused window of the frontmost app through Accessibility: at most 1500 nodes, depth 30, 1.5 s. Subtrees whose frame lies outside the window are skipped. `AXSecureTextField` nodes are skipped before any value is read, so a secure value never enters Carry. A row is one mark: its label is its first text, and its cells are not walked. The app's other windows are added as `AXWindow` marks so the model can raise them.
+- **Pick.** Enabled elements with an interactive role (buttons, checkboxes, radios, pop-ups, menu items, links, text fields and areas, combo and search fields, sliders, tabs, rows, cells, other windows) or an `AXPress` action, and a frame inside the window. Scroll areas, splitters and groups without `AXPress` are left out. Ids run 1, 2, 3 … in tree order, up to 120.
+- **Label and value.** The label is the first non-blank of title, description, placeholder and the linked title element. The value is shown for text and value roles only, clipped to 80 characters. `Mark::new` drops the value of any secure role, as a second guard.
+- **Crop.** The capture is cropped to the window (clamped to the main display) with ScreenCaptureKit's `sourceRect` and scaled down to at most 1280 × 960 px, never up.
+- **Boxes.** Each mark gets a 2 px magenta box and a numbered tag, drawn by `marks::Canvas` into the model's copy of the frame only. Nothing is drawn on screen. The capture already excludes Carry's own windows.
+- The model gets the elements as one line each: `[7] AXTextField "Owner" = ""`, `[3] AXButton "Save"`, `[9] AXWindow "Request R-501"`.
+
+## Actions
+
+The model answers with strict structured output: `{"steps": [{"act": …, "expect": … | null}], "reason": "…"}`.
+
+| `act` | Meaning |
+| --- | --- |
+| `{"press": 7}` | Press a button, checkbox, pop-up, link or tab. On an `AXWindow` mark it raises that window. |
+| `{"set": 7, "text": "Sam"}` | Replace the whole value of a text field or area |
+| `{"focus": 7}` | Focus the element |
+| `{"select_row": 3}` | Select a row or cell |
+| `{"type": "…"}` | Type into the focused element |
+| `{"key": "return"}` | `return`, `tab`, `delete`, `space` or an arrow. Escape is absent because Esc is the user's stop key. |
+| `{"write": 0}` | Apply expected change 0 through its adapter (only when the prompt lists it with `write: true`) |
+| `{"click": {"x": 600, "y": 240}}` | Pixel fallback, in window pixels |
+| `{"done": true}` | Finished |
+
+**Adapter writes.** `write` runs the change through the shared `execute()`: precheck, apply, read-back. A `set` whose element label matches a field of a writable text change, with the same value, is also routed there as a one-field `Change`, so it's verified the same way. A `set` with a different value goes to the GUI. The turn's actuator is then `adapter`.
+
+**Pixel fallback.** A click inside a marked element acts on that element, like `press` (or `focus` for a text field). Only a click on unmarked pixels (a spreadsheet canvas, an app without Accessibility) takes the hit-test ladder below.
 
 ## Hands off
 
-Each action climbs one ladder and stops at the first rung that works. The choice lives in `carry_desktop::actuate` and is covered offline by `crates/desktop/tests/actuators.rs`, which uses a fake desk and a fake pointer.
+Each action climbs one ladder and stops at the first rung that works. The choice lives in `carry_desktop::actuate` and is covered offline by `tests/actuators.rs` and `tests/marks.rs`, which use a fake desk and a fake pointer.
+
+| Action on a mark | 1. Accessibility (`ax`) | 2. The app's process (`pid`) | 3. Real input (`hid`) |
+| --- | --- | --- | --- |
+| press | `AXPress` if offered; a text field gets `AXFocused`; a window gets `AXRaise` and `AXMain` | Click at the element's centre | Only with `--real-mouse` |
+| set | `AXValue`, counted only if the value reads back equal | `AXFocused`, then Unicode key events | Only with `--real-mouse` |
+| focus | `AXFocused` | Click at the centre | Only with `--real-mouse` |
+| select_row | `AXSelected`, counted only if it reads back true; then `AXPress` | Click at the centre | Only with `--real-mouse` |
+
+Pixel clicks, `type` and `key` keep the v1 ladder:
 
 | Action | 1. Accessibility (`ax`) | 2. The app's process (`pid`) | 3. Real input (`hid`) |
 | --- | --- | --- | --- |
@@ -67,15 +114,25 @@ Each action climbs one ladder and stops at the first rung that works. The choice
   - `AXPress` on a system dialog button (the Contacts prompt) works without moving the cursor.
 - An `AXPress` that returns `kAXErrorCannotComplete` counts as performed. Apps that open a modal from the press return it after the press has already happened, and retrying through pid would press twice.
 
+
 ## Safety gate
 
-The gate sits at the **action boundary**, in `Hands::perform` of `carry_desktop::actuate::Actuators`, after the hit test and before the first rung. `Actuators::guarded(Guard { allowed, asker, halted })` turns it on.
+Every action passes `Hands::admit(act, frame, change)` in `Operator::act`, before any refusal check, the adapter write or the hands. This covers element-id actions, `write`, `open` and the click fallback. The default allows everything. `carry_desktop::actuate::Actuators` implements it when it is built with `.guarded(Guard { allowed, asker, halted })`.
 
-1. The target is read: the app name of the element's process (`Desk::app`), its role, its label (`Desk::label`: AXTitle, else AXDescription, else AXHelp) and whether it is secure (`Desk::secure`: role or subrole `AXSecureTextField`).
-2. `carry_agent::gate::check` gets `Press` for a click, `Type` for typing and `Keys` for a key.
-3. Allow performs the step. Refuse returns `Handled::Refused(reason)`, so the model sees why and can try another way. Ask calls `asker.ask(question)`. Continue performs the step. Stop performs nothing, sets `halted` and refuses every later step, and the run's abort check ends it as "Stopped. Nothing claimed."
+| Action | What `carry_agent::gate::check` gets | App |
+| --- | --- | --- |
+| `press`, `click` | `Press { role, label }` of the mark, or of the element under the pixel (an empty role and label when nothing is there) | the frame's app |
+| `set`, `type` | `Type { role, label, secure }` of the mark or of the focused element | the frame's app |
+| `key` | `Keys { combo }`, for example `return` | the frame's app |
+| `open` | `Keys { "" }`, so only the allowlist applies | the app being opened |
+| `write` | `Keys { "" }` | the expected change's app |
+| `focus`, `select_row`, `scroll` | allowlist only | the frame's app |
 
-`allowed: None` is a VM run. `Some(apps)` is a foreground run and refuses other apps. Operator v2's element-id actions call the same `gate::check` with the mark's role and label in their `perform`. See the [gate table](../../agent/README.md#safety-gate) and the [VM ask channel](background.md#operator-goals).
+- **Allow** acts.
+- **Refuse** returns `Handled::Refused(reason)`, which counts as a mismatch, so the model replans.
+- **Ask** calls `asker.ask(question)`. Continue acts. Stop acts on nothing, sets `halted`, refuses every later action, and the run's abort check ends the run as "Stopped. Nothing claimed."
+
+`allowed: None` is a VM run, and `Some(apps)` is a foreground run. In VM jobs the asker is the [job folder channel](background.md#operator-goals). See the [gate table](../../agent/README.md#safety-gate).
 
 ## Agent cursor
 
@@ -88,11 +145,21 @@ Operator mode uses the same cursor as an offer, without the key, moving. `ui/poi
 
 **Keeping it out of the model's screenshots.** We first tried `NSWindow.sharingType = .none`. In the VM it hid the panel from `screencapture`, but also from a ScreenCaptureKit recording, so demos and screen shares wouldn't show the pointer either. The capture now runs in process with `SCContentFilter(display:excludingWindows:)` and lists Carry's own windows. The model never sees the cursor, while recordings and screen shares still show it.
 
+
 ## Progress and receipt
 
-There is no card: main's #89 UI replaced cards with the marker. Progress goes to stdout as one `step n: … · ax|pid|hid (reason) think …, act …` line per turn. The shared receipt (`carry_agent::receipt`) is printed after the run, and the cursor shows it as ✓ or ×.
+Progress goes to stdout as one line per action: `step n (call c): Set [1] to “Sam” · ax, expect [1] = “Sam” (reason) think … ms, act … ms`, with ` MISMATCH …` when a check fails. The island is unchanged (`feat/chat` is reworking it). The shared receipt (`carry_agent::receipt`) is printed after the run, and the cursor shows it as ✓ or ×.
+
+The last stdout line is `OPERATOR {json}`: stop, verified, steps, model `calls`, total time, per-step think, act and observe times, `via` per action (`mark`, `adapter`, `pixel`, `keys`, `refused`, `done`), `means`, `mix` and `cursor_moved`.
 
 ## Model
+
+The only model call is `ModelPilot::plan` in Agent, through `carry_model::respond_seeing`. The prompt holds the goal, the expected changes with their index and whether they're writable, the front window's app, title and pixel size, the element list, the previous actions with their expectations, refusals and mismatches, the current mismatch on a replan, and the optional demonstration's steps. The images are the demonstration keyframes (`detail: low`), labelled, then the marked window (`detail: high`). No secure value, no other window's contents and no full-screen image is sent.
+
+Settings (environment): `CARRY_OPERATOR_MODEL` (falls back to `CARRY_MODEL`, then `gpt-6-luna`), `CARRY_OPERATOR_EFFORT` (`low`; empty omits it), `CARRY_OPERATOR_REPLAN_EFFORT` (`medium`), `CARRY_OPERATOR_WRITES` (`1`), `CARRY_OPERATOR_STEPS` (20 actions), `CARRY_OPERATOR_SECONDS` (120), `CARRY_OPERATOR_SETTLE` (2 s for setup before the first screenshot), and `CARRY_OPERATOR_SHOTS=<dir>` to save every marked model image as `step-NN.jpg`.
+
+#44 probed models on full 1280×720 screenshots with strict JSON-schema output, for two click targets:
+
 
 Probed on 1280×720 VM screenshots with strict JSON-schema output through the Responses API, for two click targets (a Dock icon and a template thumbnail):
 
@@ -108,13 +175,25 @@ Probed on 1280×720 VM screenshots with strict JSON-schema output through the Re
 
 In the live loop, gpt-6-luna with effort `none` broke the structured output (see below), so stay at `low`.
 
-The key has no `computer-use-preview` model. **gpt-6-luna with low reasoning** is the default. It's already the project's model, it was accurate to within 2 px, and it was the fastest. The call goes through `carry_model::respond_seeing`, next to the `respond` that decisions use: the brief as text plus the screenshot as a base64 JPEG with `detail: high`, `output_schema` for the action, and `reasoning.effort`. It applies the same completed-answer check as `respond`, so a reply that isn't a completed final answer counts as no action. No new provider was added.
-
-Settings (environment): `CARRY_OPERATOR_MODEL` (falls back to `CARRY_MODEL`, then `gpt-6-luna`), `CARRY_OPERATOR_EFFORT` (`low`; empty omits it), `CARRY_OPERATOR_STEPS` (20), `CARRY_OPERATOR_SECONDS` (120), `CARRY_OPERATOR_SETTLE` (2 s for setup before the first screenshot), and `CARRY_OPERATOR_SHOTS=<dir>` to save every model screenshot as `step-NN.jpg`.
-
-The last stdout line is `OPERATOR {json}` with stop, verified, steps, total time and per-step think, act and observe times.
-
 ## Live results
+
+### v2: marks, batches, adapter writes
+
+All runs were in the `carry-play-2` VM (macOS 26.6, 2560×1440 points), with fictional data, `gpt-6-luna` at low effort and no `--real-mouse`. Time runs from the first observation to the verified receipt; setup and the 2 s settle aren't included. Media and logs are in `target/e2e/operator-v2/` on the host.
+
+| Task | Verified | Actions | Model calls | Median total | Range | via | #44 baseline |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| P-104 Queue in Numbers | **5/5** | 1 | 1 | **3.2 s** | 2.3–5.4 s | 5 adapter | 6/6, 3–4 calls, 9.3 s |
+| Reminder in TextEdit | **5/5** | 1 (1–2) | 1 | **4.7 s** | 3.2–15.0 s | 5 mark (`ax set value`) | 5/5, 1–2 calls, 6.2 s |
+| R-502 Owner and Queue in *Carry Requests* (new) | **5/5** | 2 | 1 (1–2) | **6.0 s** | 4.2–7.5 s | 5 mark (raise window), 5 adapter | — |
+| P-104, writes off | 2/3 | 3 | 1 | 4.4 s | 4.3–56.7 s | pixel click, keys | — |
+| R-502, writes off | **3/3** | 3 | 2 | 8.2 s | 7.1–9.6 s | 9 mark (raise, 2 × `ax set value`) | — |
+
+- Medians per call: observe 0.06–0.45 s (window walk plus cropped capture), model 1.6–2.2 s. The 15.0 s TextEdit run was a single 13.5 s model call.
+- The real cursor never moved (`cursor_moved` false on every action), and no action used `hid`.
+- **Writes off, P-104 2/3:** in the failed run the runner left *Carry Requests* in front of Numbers. The model only had the form's marks, so it raised form windows, planned nothing twice, and stopped with `Mismatch`, claiming nothing. That run led to `{"open": "App"}`. With the same setup, writes off, the build with `open` verified 2/2 in 5.9 s and 7.6 s: `open Numbers`, then click, type and Return.
+- **Esc** during the first model call of the form task: 0 actions, "Stopped. Nothing claimed.", and both R-502 fields stayed empty.
+- In P-104 with writes on, the first build's prompt let the model click D6 before `write` (2 calls), or type through the GUI. Saying that a writable change needs no selection made it 5/5 single `write` batches.
 
 ### Merged build, #89 cursor
 
@@ -173,6 +252,8 @@ Screenshots of one successful run, exactly as the model saw them: [step 0](opera
 - Hands off isn't covered for every app. A background or non-frontmost window may ignore per-pid clicks, and apps that need the mouse to hover or drag will get a refusal unless `--real-mouse` is set. The refusal and `--real-mouse` paths were checked offline only, not live.
 - Typing via pid goes to the frontmost app, which is usually the app the model just clicked. A pid click may not activate a background app (not measured), so a model that clicks into a non-frontmost window and then types could type into the frontmost one. The read-back catches this.
 - The cursor animation adds about 0.2 s a step. It could overlap the settle.
-- No modifier keys, drag or scroll yet. Add them as new `Act` variants with tests first.
+- No modifier keys or drag yet. Scroll posts a per-pid wheel event at the element's centre and wasn't exercised live. Add new `Act` variants with tests first.
+- Marks cover the front window only. Other apps are reachable through `open`, other windows of the front app through their `AXWindow` marks.
+- Long runs could move to #97's background jobs: `Operator` only needs a `Screen + Hands` desk and a `Pilot`, so a warm-VM desk can drive the same loop.
 - Esc is polled every 10 ms through `CGEventSourceKeyState`. An in-flight model call isn't cancelled; the action it returns is dropped.
 - No Langfuse trace yet. `Trace` has no constructor without a decision, and adding one belongs to W0.

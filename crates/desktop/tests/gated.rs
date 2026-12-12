@@ -1,4 +1,7 @@
-use carry_agent::operator::{Act, Failure, Handled, Hands, Key, Observation};
+use carry_agent::{
+    Change,
+    operator::{Act, Failure, Hands, Key, Observation, Pixel},
+};
 use carry_desktop::actuate::{Actuators, Asker, Desk, Element, Frame, Guard, Point, Pointer, Spot};
 use std::{
     cell::RefCell,
@@ -9,14 +12,9 @@ use std::{
     },
 };
 
-type Done = Rc<RefCell<Vec<String>>>;
-
 struct Office {
-    app: &'static str,
     role: &'static str,
     label: &'static str,
-    secure: bool,
-    done: Done,
 }
 
 impl Office {
@@ -35,13 +33,11 @@ impl Office {
                 actions: vec!["AXPress".into()],
                 focusable: true,
                 insertable: true,
+                label: self.label.into(),
+                value: None,
+                enabled: true,
             }),
         })
-    }
-
-    fn did(&self, what: String) -> Result<bool, Failure> {
-        self.done.borrow_mut().push(what);
-        Ok(true)
     }
 }
 
@@ -56,44 +52,32 @@ impl Desk for Office {
         self.spot()
     }
 
-    fn press(&mut self, element: &&'static str) -> Result<bool, Failure> {
-        self.did(format!("press {element}"))
+    fn press(&mut self, _: &&'static str) -> Result<bool, Failure> {
+        Ok(true)
     }
 
-    fn focus(&mut self, element: &&'static str) -> Result<bool, Failure> {
-        self.did(format!("focus {element}"))
+    fn focus(&mut self, _: &&'static str) -> Result<bool, Failure> {
+        Ok(true)
     }
 
-    fn insert(&mut self, element: &&'static str, text: &str) -> Result<bool, Failure> {
-        self.did(format!("insert {text} into {element}"))
+    fn insert(&mut self, _: &&'static str, _: &str) -> Result<bool, Failure> {
+        Ok(true)
     }
 
-    fn click(&mut self, pid: i32, _: Point) -> Result<bool, Failure> {
-        self.did(format!("click {pid}"))
+    fn click(&mut self, _: i32, _: Point) -> Result<bool, Failure> {
+        Ok(true)
     }
 
-    fn type_text(&mut self, pid: i32, text: &str) -> Result<bool, Failure> {
-        self.did(format!("type {text} to {pid}"))
+    fn type_text(&mut self, _: i32, _: &str) -> Result<bool, Failure> {
+        Ok(true)
     }
 
-    fn key(&mut self, pid: i32, key: Key) -> Result<bool, Failure> {
-        self.did(format!("key {key:?} to {pid}"))
+    fn key(&mut self, _: i32, _: Key) -> Result<bool, Failure> {
+        Ok(true)
     }
 
-    fn hid(&mut self, act: &Act, _: Option<Point>) -> Result<bool, Failure> {
-        self.did(format!("hid {act}"))
-    }
-
-    fn label(&mut self, element: &&'static str) -> String {
-        (*element).to_owned()
-    }
-
-    fn secure(&mut self, _: &&'static str) -> bool {
-        self.secure
-    }
-
-    fn app(&mut self, _: i32) -> String {
-        self.app.to_owned()
+    fn hid(&mut self, _: &Act, _: Option<Point>) -> Result<bool, Failure> {
+        Ok(true)
     }
 }
 
@@ -113,126 +97,104 @@ struct Answers {
 impl Asker for Answers {
     fn ask(&mut self, question: &str) -> bool {
         self.asked.borrow_mut().push(question.to_owned());
-        if self.replies.is_empty() {
-            false
-        } else {
-            self.replies.remove(0)
-        }
+        !self.replies.is_empty() && self.replies.remove(0)
     }
 }
 
 struct Run {
     hands: Actuators<Office, Still>,
-    done: Done,
     asked: Rc<RefCell<Vec<String>>>,
     halted: Arc<AtomicBool>,
 }
 
 fn run(
-    app: &'static str,
-    (role, label, secure): (&'static str, &'static str, bool),
+    (role, label): (&'static str, &'static str),
     replies: Vec<bool>,
     allowed: Option<Vec<String>>,
 ) -> Run {
-    let done = Done::default();
     let asked = Rc::new(RefCell::new(Vec::new()));
     let halted = Arc::new(AtomicBool::new(false));
-    let office = Office {
-        app,
-        role,
-        label,
-        secure,
-        done: done.clone(),
-    };
-    let hands = Actuators::new(office, Still, (1280., 720.), false).guarded(Guard {
-        allowed,
-        asker: Box::new(Answers {
-            replies,
-            asked: asked.clone(),
-        }),
-        halted: halted.clone(),
-    });
+    let hands =
+        Actuators::new(Office { role, label }, Still, (1280., 720.), false).guarded(Guard {
+            allowed,
+            asker: Box::new(Answers {
+                replies,
+                asked: asked.clone(),
+            }),
+            halted: halted.clone(),
+        });
     Run {
         hands,
-        done,
         asked,
         halted,
     }
 }
 
-fn frame() -> Observation {
+fn frame(app: &str) -> Observation {
     Observation {
         width: 1280,
         height: 720,
+        app: app.into(),
         ..Observation::default()
     }
 }
 
-const CLICK: Act = Act::Click { x: 100, y: 100 };
+const CLICK: Act = Act::Click {
+    click: Pixel { x: 100, y: 100 },
+};
 
 #[test]
-fn a_send_button_waits_for_the_answer_and_tab_continues() {
-    let mut run = run("Mail", ("AXButton", "Send", false), vec![true], None);
-    let handled = run.hands.perform(&CLICK, &frame()).unwrap();
-    assert!(matches!(handled, Handled::By(_)), "{handled:?}");
+fn a_send_button_under_the_click_fallback_waits_and_tab_continues() {
+    let mut run = run(("AXButton", "Send"), vec![true], None);
+    assert_eq!(run.hands.admit(&CLICK, &frame("Mail"), None), Ok(()));
     assert_eq!(*run.asked.borrow(), ["Send this email?"]);
-    assert_eq!(*run.done.borrow(), ["press Send"]);
     assert!(!run.halted.load(Ordering::SeqCst));
 }
 
 #[test]
-fn esc_at_the_gate_performs_nothing_and_halts_the_run() {
-    let mut run = run(
-        "Requests",
-        ("AXButton", "Submit order", false),
-        vec![false],
-        None,
-    );
-    let handled = run.hands.perform(&CLICK, &frame()).unwrap();
-    assert!(matches!(handled, Handled::Refused(_)), "{handled:?}");
-    assert!(run.done.borrow().is_empty());
+fn esc_at_the_gate_refuses_and_halts_every_later_step() {
+    let mut run = run(("AXButton", "Submit order"), vec![false], None);
+    assert!(run.hands.admit(&CLICK, &frame("Requests"), None).is_err());
     assert!(run.halted.load(Ordering::SeqCst), "the operator stops");
-    let again = run.hands.perform(&CLICK, &frame()).unwrap();
-    assert!(matches!(again, Handled::Refused(_)));
+    let later = Act::Key { key: Key::Tab };
+    assert!(run.hands.admit(&later, &frame("Requests"), None).is_err());
     assert_eq!(
         run.asked.borrow().len(),
         1,
         "a halted run asks nothing more"
     );
-    assert!(run.done.borrow().is_empty());
 }
 
 #[test]
 fn ordinary_steps_pass_without_a_question() {
-    let mut run = run("Requests", ("AXButton", "Save", false), Vec::new(), None);
-    run.hands.perform(&CLICK, &frame()).unwrap();
-    run.hands
-        .perform(
-            &Act::Type {
-                text: "Heron Paper".into(),
-            },
-            &frame(),
-        )
-        .unwrap();
+    let mut run = run(("AXTextField", "Supplier"), Vec::new(), None);
+    for act in [
+        CLICK,
+        Act::Type {
+            r#type: "Heron Paper".into(),
+        },
+        Act::Key { key: Key::Tab },
+        Act::Open {
+            open: "Requests Form".into(),
+        },
+    ] {
+        assert_eq!(
+            run.hands.admit(&act, &frame("Requests"), None),
+            Ok(()),
+            "{act}"
+        );
+    }
     assert!(run.asked.borrow().is_empty());
-    assert_eq!(*run.done.borrow(), ["press Save", "type Heron Paper to 77"]);
 }
 
 #[test]
-fn a_secure_field_is_refused_without_asking() {
-    let mut run = run("Bank", ("AXTextField", "PIN", true), vec![true], None);
-    let handled = run
-        .hands
-        .perform(
-            &Act::Type {
-                text: "0000".into(),
-            },
-            &frame(),
-        )
-        .unwrap();
-    assert!(matches!(handled, Handled::Refused(_)));
+fn typing_into_a_secure_field_is_refused_without_asking() {
+    let mut run = run(("AXSecureTextField", "PIN"), vec![true], None);
+    let typed = Act::Type {
+        r#type: "0000".into(),
+    };
+    assert!(run.hands.admit(&typed, &frame("Bank"), None).is_err());
     assert!(run.asked.borrow().is_empty());
-    assert!(run.done.borrow().is_empty());
     assert!(
         !run.halted.load(Ordering::SeqCst),
         "the model may try another way"
@@ -241,33 +203,37 @@ fn a_secure_field_is_refused_without_asking() {
 
 #[test]
 fn return_in_a_chat_app_and_an_unlabelled_button_ask() {
-    let mut run = run(
-        "Messages",
-        ("AXTextArea", "Message", false),
-        vec![true],
-        None,
-    );
-    run.hands
-        .perform(&Act::Key { name: Key::Return }, &frame())
-        .unwrap();
+    let mut run = run(("AXTextArea", "Message"), vec![true], None);
+    let send = Act::Key { key: Key::Return };
+    assert_eq!(run.hands.admit(&send, &frame("Messages"), None), Ok(()));
     assert_eq!(*run.asked.borrow(), ["Send this message?"]);
-    let mut run = self::run("Requests", ("AXButton", "", false), vec![true], None);
-    run.hands.perform(&CLICK, &frame()).unwrap();
+    let mut run = self::run(("AXButton", ""), vec![true], None);
+    assert_eq!(run.hands.admit(&CLICK, &frame("Requests"), None), Ok(()));
     assert_eq!(*run.asked.borrow(), ["Press this unlabelled control?"]);
 }
 
 #[test]
-fn a_foreground_run_refuses_apps_outside_the_allowlist() {
-    let mut run = run(
-        "Terminal",
-        ("AXButton", "OK", false),
-        Vec::new(),
-        Some(vec!["Numbers".into()]),
-    );
-    let handled = run.hands.perform(&CLICK, &frame()).unwrap();
-    let Handled::Refused(reason) = handled else {
-        panic!("Terminal is not allowed");
-    };
+fn a_foreground_run_refuses_apps_outside_the_allowlist_for_open_and_write() {
+    let mut run = run(("AXButton", "OK"), Vec::new(), Some(vec!["Numbers".into()]));
+    let reason = run
+        .hands
+        .admit(&CLICK, &frame("Terminal"), None)
+        .unwrap_err();
     assert!(reason.contains("Terminal"), "{reason}");
-    assert!(run.done.borrow().is_empty());
+    let open = Act::Open {
+        open: "Terminal".into(),
+    };
+    assert!(run.hands.admit(&open, &frame("Numbers"), None).is_err());
+    let change: Change = serde_json::from_value(serde_json::json!({
+        "app": "Mail", "summary": "Fill To",
+        "target": {"kind": "text", "fields": [{"label": "To", "value": "x", "before": ""}]}
+    }))
+    .unwrap();
+    let write = Act::Write { write: 0 };
+    assert!(
+        run.hands
+            .admit(&write, &frame("Numbers"), Some(&change))
+            .is_err()
+    );
+    assert_eq!(run.hands.admit(&CLICK, &frame("Numbers"), None), Ok(()));
 }
