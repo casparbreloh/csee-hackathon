@@ -39,9 +39,29 @@ impl Keyframes for WindowShots {
             config.setHeight((height * scale).round() as usize);
             config.setShowsCursor(false);
         }
-        let image = shot(&filter, &config)?;
-        jpeg(&image)
+        match shot(&filter, &config).and_then(|image| jpeg(&image)) {
+            Some(bytes) => Some(bytes),
+            None => fallback(unsafe { target.windowID() }),
+        }
     }
+}
+
+fn fallback(id: u32) -> Option<Vec<u8>> {
+    let path = std::env::temp_dir().join(format!("carry-glance-{}-{id}.jpg", std::process::id()));
+    let status = std::process::Command::new("/usr/sbin/screencapture")
+        .args(["-x", "-o", "-t", "jpg", "-l", &id.to_string()])
+        .arg(&path)
+        .status()
+        .ok()?;
+    let bytes = status
+        .success()
+        .then(|| std::fs::read(&path).ok())
+        .flatten();
+    let _ = std::fs::remove_file(&path);
+    if bytes.is_none() {
+        eprintln!("Glance: window capture failed");
+    }
+    bytes.filter(|bytes| !bytes.is_empty())
 }
 
 fn pick(
@@ -76,9 +96,17 @@ fn pick(
 
 pub(super) fn shareable(without_desktop: bool) -> Option<Retained<SCShareableContent>> {
     let (sender, receiver) = mpsc::channel();
-    let block = RcBlock::new(move |content: *mut SCShareableContent, _: *mut NSError| {
-        let _ = sender.send(Sendable(unsafe { Retained::retain(content) }));
-    });
+    let block = RcBlock::new(
+        move |content: *mut SCShareableContent, error: *mut NSError| {
+            if let Some(error) = unsafe { error.as_ref() } {
+                eprintln!(
+                    "Glance: shareable content: {}",
+                    error.localizedDescription()
+                );
+            }
+            let _ = sender.send(Sendable(unsafe { Retained::retain(content) }));
+        },
+    );
     unsafe {
         SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
             without_desktop, true, &block,
@@ -92,7 +120,10 @@ pub(super) fn shot(
     config: &SCStreamConfiguration,
 ) -> Option<Retained<CGImage>> {
     let (sender, receiver) = mpsc::channel();
-    let block = RcBlock::new(move |image: *mut CGImage, _: *mut NSError| {
+    let block = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
+        if let Some(error) = unsafe { error.as_ref() } {
+            eprintln!("Glance: screenshot: {}", error.localizedDescription());
+        }
         let _ = sender.send(Sendable(unsafe { Retained::retain(image) }));
     });
     unsafe {
