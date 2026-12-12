@@ -28,12 +28,15 @@ Carry fills cells in a table row in place. Before the user accepts, it shows a g
 
 - `grid` returns `grid:<document id>`, the column count and every cell's value as text, row-major. Fields are separated by U+001F, and a missing value is empty. The first read binds a `Numbers::front()` adapter to that document.
 - `focus` returns `focus:<selection range>` with the same grid, but only while Numbers is frontmost and the table is on the active sheet of the bound document. Otherwise it returns an empty string.
+- `snapshot` returns `snapshot:<document id>`, then an empty field, then the column widths and row heights (in hundredths of a point, comma separated), then `front` if the front window shows that document (always for the front document), then the same column count and cells as `grid`. It does not touch the selection. Rust takes the window's bounds from `CGWindowListCopyWindowInfo`: the frontmost on-screen Numbers window, with no Apple Event.
+- `survey` returns the same with the table's position in the second field. Reading the position selects the whole table in Numbers, so the script reads it only when a selection range exists, and puts that selection back. Otherwise the field stays empty.
+- Every Apple Event to Numbers costs about one frame (16 ms idle, 50–70 ms right after activation), so the reads use as few as they can: one for the document id, one `whose` query for the table, one each for widths, heights and values.
 - `write` returns `filled`, `changed` (refused before any write), or `error:<message>` (no such table, or more than one).
 - `create` builds a table from rows that Rust passes in. The script holds no sample data.
 
 ## Previews and keys
 
-`Numbers::cells_at` finds the row by the leftmost cell whose text is the key, and each column by its topmost cell whose text is the header. It returns one `Option<Area>` per cell. `--offer` shows a ghost for every placed cell in every suggested row. A guessed value is slate grey with an amber `?`. With more than one row, the chip reads `Tab first row · ⌘↵ all N rows · Esc dismiss`.
+`Numbers::cells_at` places each cell through `carry_desktop::locate`. It finds the row and the columns in a survey's grid as `Table` does, and adds up the column widths and row heights from the table's position at 125% zoom inside the window. It returns one `Option<Area>` per cell. The live shell reuses the snapshot from its fresh read; see [live-loop.md](live-loop.md#shell). `--offer` shows a ghost for every placed cell in every suggested row. A guessed value is slate grey with an amber `?`. With more than one row, the chip reads `Tab first row · ⌘↵ all N rows · Esc dismiss`.
 
 - **Tab** accepts the first row plus every change in another kind or app, such as a file move.
 - **⌘↵** (Return or keypad Enter with ⌘) accepts every change.

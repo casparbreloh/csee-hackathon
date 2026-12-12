@@ -10,6 +10,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) fn front_bundle(app: &str) -> Option<String> {
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let id = front.bundleIdentifier()?.to_string();
+    (id == app
+        || front
+            .localizedName()
+            .is_some_and(|name| name.to_string() == app))
+    .then_some(id)
+}
+
+pub(crate) fn in_front(app: &str) -> bool {
+    front_bundle(app).is_some()
+}
+
 pub(crate) fn frontmost(app_id: &str) -> bool {
     NSWorkspace::sharedWorkspace()
         .frontmostApplication()

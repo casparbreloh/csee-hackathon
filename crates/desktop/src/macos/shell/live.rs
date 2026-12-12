@@ -4,17 +4,18 @@ use super::{
         numbers::Numbers,
         offer::{adapter, bundle, locate, staged},
         text::Accessibility,
-        ui::{self, Pick},
+        ui::{self, Area, Pick},
     },
     Watch, wake,
 };
 use carry_agent::{
-    Adapter, Change, OfferExit, Receipt,
+    Adapter, Change, OfferExit, Receipt, Target,
     live::{Coordinator, Declined, Desk, LiveConfig, Offered},
     table::Sheet,
     text::{Form, Slot},
 };
 use carry_desktop::{
+    locate::Locator,
     preview::{CHANGED, UNREAD, items},
     shell::{Wake, progress},
 };
@@ -33,12 +34,28 @@ const SAFETY: Duration = Duration::from_secs(3);
 struct Native {
     root: PathBuf,
     stage: &'static str,
+    locator: Locator,
+    board: Numbers,
+}
+
+fn read<T>(stage: &str, kind: &str, app: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    wake::timed(format_args!("{stage} read {kind} · {app}"), work)
 }
 
 impl Native {
-    fn read<T>(&self, kind: &str, app: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
-        let stage = self.stage;
-        wake::timed(format_args!("{stage} read {kind} · {app}"), work)
+    fn locate(&mut self, change: &Change) -> Option<Vec<Option<Area>>> {
+        match &change.target {
+            Target::Cells { .. } if change.app.eq_ignore_ascii_case("Numbers") => {
+                let placed = self.locator.locate(&mut self.board, change).ok()?;
+                Some(
+                    placed
+                        .into_iter()
+                        .map(|rect| rect.map(Area::from))
+                        .collect(),
+                )
+            }
+            _ => locate(change),
+        }
     }
 }
 
@@ -46,23 +63,36 @@ impl Desk for Native {
     type Error = Box<dyn Error>;
 
     fn frontmost(&mut self, app: &str) -> bool {
-        bundle(app).is_some_and(|id| ui::frontmost(&id))
+        ui::in_front(app)
     }
 
     fn table(&mut self, app: &str, table: &str) -> Result<Vec<Vec<String>>> {
         if !app.eq_ignore_ascii_case("Numbers") {
             return Err(format!("Carry reads tables only in Numbers, not {app}").into());
         }
-        self.read("table", app, || Numbers::front().grid(table))
+        let stage = self.stage;
+        if stage == "tab" {
+            return read(stage, "table", app, || Numbers::front().grid(table));
+        }
+        self.board = Numbers::front();
+        let (locator, board) = (&mut self.locator, &mut self.board);
+        if stage == "fresh" {
+            return read(stage, "table", app, || locator.read(board, table));
+        }
+        let grid = read(stage, "table", app, || locator.prepare(board, table));
+        Numbers::front().warm(table);
+        grid
     }
 
     fn fields(&mut self, app: &str) -> Result<Vec<Slot>> {
-        self.read("fields", app, || Accessibility::of(Some(app))?.slots())
+        read(self.stage, "fields", app, || {
+            Accessibility::of(Some(app))?.slots()
+        })
     }
 
     fn folder(&mut self, app: &str, folder: &str) -> Result<Vec<String>> {
         let root = self.root.clone();
-        self.read("folder", app, || listed(root, app, folder))
+        read(self.stage, "folder", app, || listed(root, app, folder))
     }
 }
 
@@ -121,7 +151,12 @@ pub(super) fn open(config: &str) -> Result<Live> {
     Ok(Live {
         source: LiveSource::capture(watch, false)?,
         coordinator,
-        desk: Native { root, stage: "" },
+        desk: Native {
+            root,
+            stage: "",
+            locator: Locator::default(),
+            board: Numbers::front(),
+        },
         prepared: false,
     })
 }
@@ -205,11 +240,11 @@ impl Watch for Live {
     async fn offer(&mut self, offered: Offered, mtm: MainThreadMarker) -> Result<Option<Settled>> {
         let Some(app) = bundle(offered.app()) else {
             println!("Carry stays quiet");
-            offered.end(OfferExit::ContextChanged);
+            self.coordinator.end(offered, OfferExit::ContextChanged);
             return Ok(None);
         };
         let first = offered.changes()[0].clone();
-        let areas = wake::timed("locate", || locate(&first)).unwrap_or_default();
+        let areas = wake::timed("locate", || self.desk.locate(&first)).unwrap_or_default();
         let mut shown = staged(&first, &areas, mtm);
         for row in items(offered.changes(), |_| true).unwrap_or_default() {
             println!("Offer · {row}");
@@ -251,17 +286,20 @@ impl Watch for Live {
             Pick::Dismissed => {
                 println!("Dismissed");
                 shown.close();
-                (None, offered.end(OfferExit::Dismissed))
+                (None, self.coordinator.end(offered, OfferExit::Dismissed))
             }
             Pick::TimedOut => {
                 println!("Timed out");
                 shown.close();
-                (None, offered.end(OfferExit::TimedOut))
+                (None, self.coordinator.end(offered, OfferExit::TimedOut))
             }
             Pick::Interrupted | Pick::All => {
                 println!("Interrupted");
                 shown.close();
-                (None, offered.end(OfferExit::ContextChanged))
+                (
+                    None,
+                    self.coordinator.end(offered, OfferExit::ContextChanged),
+                )
             }
         };
         if let Err(error) = trace.export_if_configured().await {

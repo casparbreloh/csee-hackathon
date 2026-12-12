@@ -5,12 +5,30 @@ use agent_desktop_core::{
 use agent_desktop_macos::MacOSAdapter;
 use carry_agent::{
     Adapter, Cell, Change, Decision, Request, Target, Trace,
-    table::{Edit, Sheet, Table, place},
+    table::{Edit, Sheet, Table},
 };
-use carry_desktop::sample::{self, Sample};
+use carry_desktop::{
+    locate::{Board, Locator, Snapshot},
+    marker::Rect as Bounds,
+    sample::{self, Sample},
+};
+use core_foundation::{
+    base::{CFType, TCFType},
+    dictionary::{CFDictionary, CFDictionaryRef},
+    number::CFNumber,
+    string::CFString,
+};
+use core_graphics::{
+    geometry::CGRect,
+    window::{
+        copy_window_info, kCGNullWindowID, kCGWindowListExcludeDesktopElements,
+        kCGWindowListOptionOnScreenOnly,
+    },
+};
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleScript, NSDictionary, NSPoint, NSString};
-use std::error::Error;
+use std::{cell::RefCell, collections::HashMap, error::Error};
 
 const SEPARATOR: char = '\u{1f}';
 
@@ -35,38 +53,90 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
     format!("{{{}}}", items.into_iter().collect::<Vec<_>>().join(", "))
 }
 
-fn run(operation: &str, id: &str, table: &str, settings: &[(&str, String)]) -> Result<String> {
-    let settings = settings
+fn source(operation: &str, id: &str, table: &str, settings: &[(&str, String)]) -> String {
+    let assigned = settings
         .iter()
         .map(|(name, value)| format!("set {name} to {value}\n"))
         .collect::<String>();
-    let source = format!(
-        "set operation to {}\nset bookID to {}\nset tableName to {}\nset edits to {{}}\nset tableShape to {{0, 0}}\n{settings}{}",
+    format!(
+        "set operation to {}\nset bookID to {}\nset tableName to {}\nset edits to {{}}\nset tableShape to {{0, 0}}\n{assigned}{}",
         quoted(operation),
         quoted(id),
         quoted(table),
         include_str!("numbers.applescript")
-    );
-    apple_script(&source).map_err(|message| format!("Numbers {operation} failed: {message}").into())
+    )
 }
 
-pub(super) fn apple_script(source: &str) -> std::result::Result<String, String> {
+fn run(operation: &str, id: &str, table: &str, settings: &[(&str, String)]) -> Result<String> {
+    let source = source(operation, id, table, settings);
+    let reply = if settings.is_empty() {
+        apple_script(&source)
+    } else {
+        compile(&source).and_then(|script| execute(&script))
+    };
+    reply.map_err(|message| format!("Numbers {operation} failed: {message}").into())
+}
+
+thread_local! {
+    static COMPILED: RefCell<HashMap<String, Retained<NSAppleScript>>> = RefCell::new(HashMap::new());
+}
+
+const KEPT_SCRIPTS: usize = 32;
+
+fn compile(source: &str) -> std::result::Result<Retained<NSAppleScript>, String> {
     let script = NSAppleScript::initWithSource(NSAppleScript::alloc(), &NSString::from_str(source))
         .ok_or("Could not load the script")?;
     let mut error: Option<Retained<NSDictionary<NSString, AnyObject>>> = None;
+    let compiled: bool = unsafe { msg_send![&*script, compileAndReturnError: &mut error] };
+    if compiled {
+        Ok(script)
+    } else {
+        Err(message(error))
+    }
+}
+
+fn message(error: Option<Retained<NSDictionary<NSString, AnyObject>>>) -> String {
+    error
+        .and_then(|error| error.objectForKey(&NSString::from_str("NSAppleScriptErrorMessage")))
+        .and_then(|message| message.downcast::<NSString>().ok())
+        .map_or_else(|| "unknown error".to_owned(), |message| message.to_string())
+}
+
+fn execute(script: &NSAppleScript) -> std::result::Result<String, String> {
+    let mut error: Option<Retained<NSDictionary<NSString, AnyObject>>> = None;
     let reply: Option<Retained<NSAppleEventDescriptor>> =
-        unsafe { msg_send![&*script, executeAndReturnError: &mut error] };
+        unsafe { msg_send![script, executeAndReturnError: &mut error] };
     reply
         .and_then(|r| r.stringValue())
         .map(|s| s.to_string())
-        .ok_or_else(|| {
-            error
-                .and_then(|error| {
-                    error.objectForKey(&NSString::from_str("NSAppleScriptErrorMessage"))
-                })
-                .and_then(|message| message.downcast::<NSString>().ok())
-                .map_or_else(|| "unknown error".to_owned(), |message| message.to_string())
-        })
+        .ok_or_else(|| message(error))
+}
+
+fn kept(source: &str) -> std::result::Result<Retained<NSAppleScript>, String> {
+    if let Some(script) = COMPILED.with_borrow(|compiled| compiled.get(source).cloned()) {
+        return Ok(script);
+    }
+    let script = compile(source)?;
+    COMPILED.with_borrow_mut(|compiled| {
+        if compiled.len() >= KEPT_SCRIPTS {
+            compiled.clear();
+        }
+        compiled.insert(source.to_owned(), script.clone());
+    });
+    Ok(script)
+}
+
+pub(super) fn apple_script(source: &str) -> std::result::Result<String, String> {
+    kept(source).and_then(|script| execute(&script))
+}
+
+fn cells(across: &str, cells: std::str::Split<'_, char>) -> Result<Grid> {
+    let across: usize = across.parse()?;
+    let cells = cells.map(str::to_owned).collect::<Vec<_>>();
+    if across == 0 {
+        return Ok(Vec::new());
+    }
+    Ok(cells.chunks(across).map(<[String]>::to_vec).collect())
 }
 
 fn parsed(reply: &str, prefix: &str) -> Result<(String, Grid)> {
@@ -75,15 +145,80 @@ fn parsed(reply: &str, prefix: &str) -> Result<(String, Grid)> {
     };
     let mut parts = data.split(SEPARATOR);
     let marker = parts.next().unwrap_or_default().to_owned();
-    let across: usize = parts.next().unwrap_or_default().parse()?;
-    let cells = parts.map(str::to_owned).collect::<Vec<_>>();
-    if across == 0 {
-        return Ok((marker, Vec::new()));
+    let across = parts.next().unwrap_or_default();
+    Ok((marker, cells(across, parts)?))
+}
+
+fn sizes(text: &str, scale: f64) -> Result<Vec<f64>> {
+    if text.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok((
-        marker,
-        cells.chunks(across).map(<[String]>::to_vec).collect(),
-    ))
+    text.split(',')
+        .map(|size| Ok(size.trim().parse::<f64>()? / scale))
+        .collect()
+}
+
+fn number(entry: &CFDictionary<CFString, CFType>, key: &'static str) -> Option<i64> {
+    entry
+        .find(CFString::from_static_string(key))?
+        .downcast::<CFNumber>()?
+        .to_i64()
+}
+
+fn front_window() -> Option<Bounds> {
+    let numbers = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+        &NSString::from_str(Numbers::APP),
+    );
+    let app = numbers.firstObject()?;
+    let pid: i32 = unsafe { msg_send![&*app, processIdentifier] };
+    let pid = i64::from(pid);
+    let windows = copy_window_info(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID,
+    )?;
+    windows.iter().find_map(|item| {
+        let entry: CFDictionary<CFString, CFType> =
+            unsafe { CFDictionary::wrap_under_get_rule(*item as CFDictionaryRef) };
+        if number(&entry, "kCGWindowOwnerPID")? != pid || number(&entry, "kCGWindowLayer")? != 0 {
+            return None;
+        }
+        let bounds = entry
+            .find(CFString::from_static_string("kCGWindowBounds"))?
+            .downcast::<CFDictionary>()?;
+        let rect = CGRect::from_dict_representation(&bounds)?;
+        Some(Bounds {
+            x: rect.origin.x,
+            y: rect.origin.y,
+            width: rect.size.width,
+            height: rect.size.height,
+        })
+    })
+}
+
+fn measured(reply: &str, operation: &str) -> Result<Snapshot> {
+    let Some(data) = reply
+        .strip_prefix(operation)
+        .and_then(|data| data.strip_prefix(':'))
+    else {
+        return Err(reply.trim_start_matches("error:").into());
+    };
+    let mut parts = data.split(SEPARATOR);
+    let mut next = || parts.next().unwrap_or_default();
+    let (document, origin, widths, heights, window, across) =
+        (next(), next(), next(), next(), next(), next());
+    let origin = match sizes(origin, 100.)?[..] {
+        [] => None,
+        [left, top] => Some((left, top)),
+        _ => return Err("Unexpected Numbers table position".into()),
+    };
+    Ok(Snapshot {
+        document: document.to_owned(),
+        origin,
+        widths: sizes(widths, 100.)?,
+        heights: sizes(heights, 100.)?,
+        window: (window == "front").then(front_window).flatten(),
+        grid: cells(across, parts)?,
+    })
 }
 
 impl Numbers {
@@ -252,71 +387,47 @@ fn cell_with(node: &AccessibilityNode, text: &str) -> Option<Rect> {
         .find_map(|child| cell_with(child, text))
 }
 
-const ZOOM: f64 = 1.25;
-const MARGIN: f64 = 40.;
-const CANVAS_TOP: f64 = 94.;
+impl Numbers {
+    fn measure(&mut self, operation: &str, table: &str) -> Result<Snapshot> {
+        let snapshot = measured(&run(operation, &self.id, table, &[])?, operation)?;
+        if self.id.is_empty() {
+            self.id.clone_from(&snapshot.document);
+        }
+        self.read = Some((table.to_owned(), snapshot.grid.clone()));
+        Ok(snapshot)
+    }
+}
 
-fn sizes(text: &str) -> Result<Vec<f64>> {
-    text.split(',')
-        .map(|size| Ok(size.trim().parse::<f64>()? / 100.))
-        .collect()
+impl Board for Numbers {
+    type Error = Box<dyn Error>;
+
+    fn snapshot(&mut self, table: &str) -> Result<Snapshot> {
+        self.measure("snapshot", table)
+    }
+
+    fn survey(&mut self, table: &str) -> Result<Snapshot> {
+        self.measure("survey", table)
+    }
+
+    fn window(&mut self) -> Result<Option<Bounds>> {
+        Ok(front_window())
+    }
 }
 
 impl Numbers {
-    fn layout(&self, table: &str) -> Result<(f64, f64, Vec<f64>, Vec<f64>)> {
-        let reply = run("layout", &self.id, table, &[])?;
-        let Some(data) = reply.strip_prefix("layout:") else {
-            return Err(reply.trim_start_matches("error:").into());
-        };
-        let parts = data.split(SEPARATOR).collect::<Vec<_>>();
-        let [x, y, widths, heights] = parts.as_slice() else {
-            return Err("Unexpected Numbers layout".into());
-        };
-        Ok((
-            x.parse::<f64>()? / 100.,
-            y.parse::<f64>()? / 100.,
-            sizes(widths)?,
-            sizes(heights)?,
-        ))
-    }
-
-    fn areas(&self, change: &Change, grid: &[Vec<String>]) -> Result<Vec<Option<Area>>> {
-        let Target::Cells { table, values, .. } = &change.target else {
-            return Ok(Vec::new());
-        };
-        let filter = WindowFilter {
-            app: Some(Self::APP.into()),
-            focused_only: true,
-        };
-        let windows = MacOSAdapter::new().list_windows(&filter, Deadline::standard()?)?;
-        let Some(window) = windows.first().and_then(|window| window.bounds) else {
-            return Ok(vec![None; values.len()]);
-        };
-        let Ok(places) = place::<()>(grid, change) else {
-            return Ok(vec![None; values.len()]);
-        };
-        let (x, y, widths, heights) = self.layout(table)?;
-        Ok(places
-            .iter()
-            .map(|place| {
-                let left: f64 = widths.get(..place.column)?.iter().sum();
-                let top: f64 = heights.get(..place.row)?.iter().sum();
-                Some(Area {
-                    x: window.x + MARGIN + ZOOM * (x + left),
-                    y: window.y + CANVAS_TOP + MARGIN + ZOOM * (y + top),
-                    width: ZOOM * widths.get(place.column)?,
-                    height: ZOOM * heights.get(place.row)?,
-                })
-            })
-            .collect())
+    pub(super) fn warm(&self, table: &str) {
+        front_window();
+        if let Err(message) = kept(&source("snapshot", &self.id, table, &[])) {
+            eprintln!("Numbers snapshot failed to compile: {message}");
+        }
     }
 
     pub(super) fn cells_at(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
-        let Target::Cells { table, .. } = &change.target else {
-            return Ok(Vec::new());
-        };
-        let grid = self.grid(table)?;
-        self.areas(change, &grid)
+        let placed = Locator::default().locate(self, change)?;
+        Ok(placed
+            .into_iter()
+            .map(|rect| rect.map(Area::from))
+            .collect())
     }
 
     pub(super) fn probe(&self) -> Result<Option<(Area, &'static str)>> {
@@ -368,9 +479,12 @@ impl Numbers {
         }
         let value = sample.destinations.first().map_or("", String::as_str);
         let change = self.proposed(sample, value);
-        let (_, grid) = self.fetch(&sample.table)?;
-        Ok(self
-            .areas(&change, &grid)?
+        let mut board = Self {
+            id: self.id.clone(),
+            read: None,
+        };
+        Ok(board
+            .cells_at(&change)?
             .into_iter()
             .next()
             .flatten()

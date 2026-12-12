@@ -588,6 +588,42 @@ async fn a_second_workflow_for_the_same_item_keeps_the_first_candidate() {
 }
 
 #[tokio::test]
+async fn a_second_workflow_for_the_shown_item_keeps_tab_working() {
+    let triggers = numbers_then_finder("P-302")
+        .select(1_900, "Numbers", "P-302")
+        .triggers(&ALL);
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    assert!(coordinator.observe(triggers[0].clone()));
+    let offer = offered(&mut coordinator, &mut office, 2_000).await.unwrap();
+    assert!(coordinator.observe(triggers[1].clone()));
+    assert!(coordinator.due(&mut office, 2_000).is_none());
+    let (done, _) = tab(&mut coordinator, offer, &mut office);
+    assert!(verified(&done.unwrap().applied));
+    assert_eq!(office.cell("P-302", "Queue"), "Purchasing");
+}
+
+#[tokio::test]
+async fn a_dismissed_offer_lets_a_later_trigger_for_its_item_be_decided_again() {
+    let triggers = numbers_then_finder("P-302")
+        .select(1_900, "Numbers", "P-302")
+        .triggers(&ALL);
+    let mut office = office();
+    office.front("Numbers");
+    let mut coordinator = Coordinator::new(templates());
+    coordinator.observe(triggers[0].clone());
+    let offer = offered(&mut coordinator, &mut office, 2_000).await.unwrap();
+    coordinator.end(offer, OfferExit::Dismissed);
+    office.set("P-302", "Category", "New vendor");
+    coordinator.observe(triggers[1].clone());
+    let again = offered(&mut coordinator, &mut office, 2_100).await.unwrap();
+    let shown = serde_json::to_string(again.changes()).unwrap();
+    assert!(shown.contains("Vendor review"), "{shown}");
+    assert!(office.log().is_empty());
+}
+
+#[tokio::test]
 async fn switching_items_during_a_delayed_decision_offers_nothing_stale() {
     let mut office = office();
     office.front("Numbers");

@@ -227,6 +227,7 @@ dependencies = [
  "agent-desktop-macos",
  "carry-agent",
  "carry-observation",
+ "core-foundation",
  "core-graphics",
  "objc2",
  "objc2-app-kit",
