@@ -24,13 +24,12 @@ pub(crate) fn anchored_at(x: f64, y: f64, mtm: MainThreadMarker) -> Offer {
 }
 
 pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::Result<()> {
-    let read = || std::fs::read(path);
     let Some(Suggestion {
         items,
         offer,
         trace,
         ..
-    }) = preview::suggest(read, |_| true).await?
+    }) = preview::suggest_file(path, |_| true).await?
     else {
         println!("Carry stays quiet");
         return Ok(());
@@ -47,7 +46,7 @@ pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::
             let built = |change: &_| {
                 adapter(change).map(|kind| kind as Box<dyn Adapter<Error = Box<dyn Error>>>)
             };
-            let verified = match preview::accept(offer, read, built) {
+            let verified = match preview::accept_file(offer, path, built).await {
                 Ok(done) => {
                     for (change, result) in done.changes.iter().zip(&done.applied) {
                         println!("{}: {} · {result:?}", change.app, change.summary);
@@ -73,7 +72,7 @@ pub(crate) async fn suggest(path: &str, mtm: MainThreadMarker) -> super::super::
             shown.close();
             offer.end(OfferExit::TimedOut);
         }
-        Pick::Interrupted | Pick::All => {
+        Pick::Interrupted | Pick::All | Pick::Talk => {
             println!("Interrupted");
             shown.close();
         }

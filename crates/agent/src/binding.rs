@@ -1,19 +1,20 @@
 use crate::{
     Cell, Change, DecisionError, ExampleFacts, Facts, Field, MatchContext, Matcher, Target, Usage,
     decision::{NFC, canonical_keys, safe_text, unique, visible, visible_key},
-    matching::{comparable, current_key, read_facts},
-    plan::{edits, object, objects},
+    matching::{comparable, current_key},
+    plan::edits,
 };
-use serde::Deserialize;
+use carry_model::json::{object, objects, unique_fields};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     path::Path,
 };
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 pub struct Routine(#[serde(deserialize_with = "object")] Evidence);
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Evidence {
     #[serde(deserialize_with = "objects")]
@@ -22,34 +23,34 @@ struct Evidence {
     current: Snapshot,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Example {
     item: String,
-    #[serde(deserialize_with = "read_facts")]
+    #[serde(deserialize_with = "unique_fields")]
     facts: Facts,
-    #[serde(default, deserialize_with = "read_facts")]
+    #[serde(default, deserialize_with = "unique_fields")]
     values: Facts,
     #[serde(deserialize_with = "edits")]
     changes: Vec<Change>,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     item: String,
     session: String,
     focused: String,
     complete: bool,
-    #[serde(deserialize_with = "read_facts")]
+    #[serde(deserialize_with = "unique_fields")]
     facts: Facts,
-    #[serde(default, deserialize_with = "read_facts")]
+    #[serde(default, deserialize_with = "unique_fields")]
     values: Facts,
     #[serde(deserialize_with = "objects")]
     slots: Vec<Slot>,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Slot {
     item: String,
@@ -59,7 +60,7 @@ struct Slot {
     target: Supported,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Supported {
     Cells {
@@ -80,7 +81,7 @@ enum Supported {
     },
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Input {
     label: String,
@@ -90,7 +91,7 @@ struct Input {
     rule: Rule,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Rule {
     Current(String),
@@ -98,7 +99,7 @@ enum Rule {
     Fallback(#[serde(deserialize_with = "object")] Fallback),
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Fallback {
     fact: String,

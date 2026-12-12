@@ -66,6 +66,9 @@ async fn offline(command: &mut Command, base: &str, live: bool) -> std::process:
     let calls = root.join("git.calls");
     fs::write(&calls, []).unwrap();
     command.env_clear().env("PATH", root);
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
     if command.as_std().get_current_dir().is_none() {
         command.current_dir(root);
     }
@@ -311,7 +314,7 @@ fn compares_paired_decisions_without_equating_errors_with_silence() {
     let candidate = dir.path().join("candidate.ndjson");
     let lines = |actual: [Value; 3], expected_wait: &str| {
         let summary = json!({"model": "identity", "total": 3});
-        let rows = ["preview", expected_wait, "wait"]
+        let rows = ["offer", expected_wait, "wait"]
             .into_iter()
             .zip(actual)
             .enumerate()
@@ -325,7 +328,7 @@ fn compares_paired_decisions_without_equating_errors_with_silence() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let preview = json!({"action": "preview", "decision_correct": true});
+    let preview = json!({"action": "offer", "decision_correct": true});
     let wait = json!({"action": "wait", "decision_correct": true});
     let error = Value::Null;
     let outputs = || {
@@ -342,7 +345,7 @@ fn compares_paired_decisions_without_equating_errors_with_silence() {
     .unwrap();
     let results = [
         json!({"action": "wait", "decision_correct": false}),
-        json!({"action": "preview", "decision_correct": false}),
+        json!({"action": "offer", "decision_correct": false}),
         wait,
     ];
     std::fs::write(&candidate, lines(results.clone(), "wait")).unwrap();
@@ -360,7 +363,7 @@ fn compares_paired_decisions_without_equating_errors_with_silence() {
     assert_eq!(report["candidate"]["missed_offers"], 1);
     assert_eq!(report["candidate"]["unwanted_interruptions"], 1);
 
-    std::fs::write(&candidate, lines(results, "preview")).unwrap();
+    std::fs::write(&candidate, lines(results, "offer")).unwrap();
     assert!(!outputs().status.success());
 }
 
@@ -400,6 +403,29 @@ async fn identity_scores_each_kind_and_its_quiet_twin_without_model_calls() {
     assert_eq!(run.summary["quiet_cases"], 4);
     assert_eq!(run.summary["accepted"], 0);
     assert_eq!(run.summary["latency_samples"], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("run.ndjson");
+    let rows = run
+        .rows
+        .iter()
+        .chain([&run.summary])
+        .map(Value::to_string)
+        .collect::<Vec<_>>();
+    std::fs::write(&report, rows.join("\n")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"))
+        .arg("--compare")
+        .args([&report, &report])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let comparison: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(comparison["candidate"]["correct"], 8);
+    assert_eq!(comparison["regressions"], json!([]));
     for (i, batch) in run.scores.iter().enumerate() {
         let (kind, _) = pairs[i / 2];
         assert_eq!(run.rows[i]["ordinal"], i + 1);
@@ -620,6 +646,19 @@ async fn invalid_live_identity_rejects_the_whole_batch_before_scoring_silence() 
         "invalid identity for routine fixture 1",
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_missing_routine_fixture_rejects_the_whole_batch_without_leaking_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("Private-first.json");
+    let missing = dir.path().join("Private-missing.json");
+    std::fs::write(&first, routine().to_string()).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_carry-evaluate"));
+    command.arg("--routine").arg(first).arg(missing);
+
+    assert_rejected(&mut command, "cannot read routine fixture 2").await;
 }
 
 #[tokio::test]

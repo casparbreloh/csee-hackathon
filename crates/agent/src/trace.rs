@@ -31,6 +31,7 @@ pub(crate) enum Details {
         destination_index: Option<usize>,
     },
     Routine(Vec<&'static str>),
+    Request(Vec<&'static str>),
 }
 
 #[derive(Debug, Default)]
@@ -52,6 +53,7 @@ impl Resolution {
 pub enum OfferExit {
     Dismissed,
     TimedOut,
+    Superseded,
     ContextChanged,
     RefreshError,
 }
@@ -69,15 +71,15 @@ pub(crate) struct Execution {
     pub effects: Vec<Effect>,
 }
 
-struct Measurement {
+pub(crate) struct Measurement {
     start: SystemTime,
     timer: Instant,
     demonstrations: usize,
-    usage: Option<Usage>,
+    pub(crate) usage: Option<Usage>,
 }
 
 impl Measurement {
-    fn start(demonstrations: usize) -> Self {
+    pub(crate) fn start(demonstrations: usize) -> Self {
         Self {
             start: SystemTime::now(),
             timer: Instant::now(),
@@ -86,7 +88,7 @@ impl Measurement {
         }
     }
 
-    fn finish(self, decision: &'static str, details: Details) -> Trace {
+    pub(crate) fn finish(self, decision: &'static str, details: Details) -> Trace {
         Trace {
             decision_time: self.timer.elapsed(),
             id: Uuid::new_v4().simple().to_string(),
@@ -131,7 +133,7 @@ impl Measurement {
 }
 
 impl Trace {
-    fn resolution(&mut self) -> Resolution {
+    pub(crate) fn resolution(&mut self) -> Resolution {
         Resolution(Arc::downgrade(self.feedback.get_or_insert_default()))
     }
 
@@ -156,8 +158,21 @@ impl Trace {
         matcher: Matcher<'_>,
         routine: &'a Routine,
     ) -> (Result<Option<Preview<'a>>, DecisionError>, Self) {
+        Self::choose(matcher, None, routine).await
+    }
+
+    async fn choose<'a>(
+        matcher: Matcher<'_>,
+        fallback: Option<Matcher<'_>>,
+        routine: &'a Routine,
+    ) -> (Result<Option<Preview<'a>>, DecisionError>, Self) {
         let mut measurement = Measurement::start(routine.example_count());
-        let result = routine.decide(matcher, &mut measurement.usage).await;
+        let mut result = routine.decide(matcher, &mut measurement.usage).await;
+        if matches!(result, Ok(None))
+            && let Some(other) = fallback
+        {
+            result = routine.decide(other, &mut measurement.usage).await;
+        }
         let (kind, kinds) = match &result {
             Ok(Some(preview)) => ("offer", preview.kinds()),
             Ok(None) => ("wait", Vec::new()),
@@ -170,7 +185,15 @@ impl Trace {
         matcher: Matcher<'_>,
         routine: Routine,
     ) -> (Result<Option<Prepared>, DecisionError>, Self) {
-        let (result, trace) = Self::decide_routine(matcher, &routine).await;
+        Self::prepare_with_fallback(matcher, None, routine).await
+    }
+
+    pub(crate) async fn prepare_with_fallback(
+        matcher: Matcher<'_>,
+        fallback: Option<Matcher<'_>>,
+        routine: Routine,
+    ) -> (Result<Option<Prepared>, DecisionError>, Self) {
+        let (result, trace) = Self::choose(matcher, fallback, &routine).await;
         let parts = match result {
             Ok(Some(preview)) => Some((
                 preview.runs(),
@@ -189,10 +212,15 @@ impl Trace {
         (Ok(prepared), trace)
     }
 
-    pub fn confirm(&mut self, prepared: Prepared, current: Routine) -> Option<RoutineOffer> {
-        (prepared.routine == current).then(|| RoutineOffer {
-            feedback: self.resolution(),
-            routine: current,
+    pub fn confirm(
+        &mut self,
+        prepared: Prepared,
+        current: impl Into<Option<Routine>>,
+    ) -> Option<RoutineOffer> {
+        let feedback = self.present(current.into().as_ref() == Some(&prepared.routine))?;
+        Some(RoutineOffer {
+            feedback,
+            routine: prepared.routine,
             changes: prepared.changes,
             runs: prepared.runs,
             source_id: prepared.source_id,
@@ -205,12 +233,23 @@ impl Trace {
         fresh: impl FnOnce() -> Option<Routine>,
     ) -> (Result<Option<RoutineOffer>, DecisionError>, Self) {
         let (result, mut trace) = Self::prepare_routine(matcher, routine).await;
-        let offer = match result {
-            Ok(prepared) => prepared
-                .and_then(|prepared| fresh().and_then(|current| trace.confirm(prepared, current))),
-            Err(error) => return (Err(error), trace),
-        };
-        (Ok(offer), trace)
+        let offer =
+            result.map(|candidate| candidate.and_then(|prepared| trace.confirm(prepared, fresh())));
+        (offer, trace)
+    }
+
+    fn present(&mut self, current: bool) -> Option<Resolution> {
+        if current {
+            Some(self.resolution())
+        } else {
+            self.decision = "superseded";
+            None
+        }
+    }
+
+    pub fn superseded(&self) -> bool {
+        self.decision == "superseded"
+            || matches!(self.feedback(), Feedback::Closed(OfferExit::Superseded))
     }
 
     pub async fn decide(

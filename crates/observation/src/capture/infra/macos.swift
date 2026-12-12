@@ -118,6 +118,21 @@ tell application id "BUNDLE"
 end tell
 """
 
+// Reads the single selected Finder item as a POSIX path, or "" when there is none.
+let finderPicked = """
+tell application "Finder"
+    try
+        if (count of Finder windows) is 0 then return ""
+        set picked to selection
+        if (count of picked) is not 1 then return ""
+        return POSIX path of (item 1 of picked as alias)
+    end try
+    return ""
+end tell
+"""
+
+let finderBundleId = "com.apple.finder"
+
 let numbersRead = """
 tell application id "BUNDLE"
     try
@@ -184,6 +199,7 @@ final class Collector {
     var reportedScriptErrors: Set<Int> = []
     var fileStream: FSEventStreamRef?
     var pendingRenames: [UInt64: (path: String, at: Date)] = [:]
+    var finderPath: String?
 
     init(profiles: RequestProfiles?, changes: ChangeOptions?) {
         self.profiles = profiles
@@ -264,6 +280,11 @@ final class Collector {
             if let current = field, CFEqual(current, element) { fieldValueChanged() }
             return
         }
+        if changes != nil, name == kAXSelectedRowsChangedNotification as String
+            || name == kAXSelectedChildrenChangedNotification as String {
+            refreshFinder()
+            return
+        }
         refresh()
     }
 
@@ -274,6 +295,7 @@ final class Collector {
         }
         detach()
         currentApp = app
+        finderPath = nil
         selectionSampled = false
         emit("app_activated", ["app": identity(app)])
         if scopedCapture {
@@ -302,6 +324,11 @@ final class Collector {
                 unavailable("AXObserverAddNotification \(name): \(result.rawValue)")
                 detach()
                 return
+            }
+        }
+        if changes != nil, app.bundleIdentifier == finderBundleId {
+            for name in [kAXSelectedRowsChangedNotification, kAXSelectedChildrenChangedNotification] {
+                _ = AXObserverAddNotification(created, element, name as CFString, context)
             }
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
@@ -347,6 +374,7 @@ final class Collector {
         }
         if changes != nil {
             refreshField(application, app)
+            refreshFinder()
             return
         }
         let (windowStatus, window) = elementAttribute(application, kAXFocusedWindowAttribute)
@@ -451,7 +479,19 @@ final class Collector {
     }
 
     func runNumbers(_ template: String, _ bundleId: String) -> String? {
-        let source = template.replacingOccurrences(of: "BUNDLE", with: bundleId)
+        runScript(template.replacingOccurrences(of: "BUNDLE", with: bundleId))
+    }
+
+    func refreshFinder() {
+        guard changes != nil, trusted, let app = currentApp, app.bundleIdentifier == finderBundleId,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              let path = runScript(finderPicked), path != finderPath else { return }
+        finderPath = path
+        guard !path.isEmpty else { return }
+        emit("file_selected", ["app": identity(app), "path": path])
+    }
+
+    func runScript(_ source: String) -> String? {
         let script: NSAppleScript
         if let cached = scripts[source] {
             script = cached
@@ -467,7 +507,7 @@ final class Collector {
         if let error = error {
             let code = (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue ?? 0
             if reportedScriptErrors.insert(code).inserted {
-                FileHandle.standardError.write(Data("Numbers read failed: AppleScript error \(code)\n".utf8))
+                FileHandle.standardError.write(Data("Script read failed: AppleScript error \(code)\n".utf8))
             }
             return nil
         }

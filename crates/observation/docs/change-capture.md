@@ -16,6 +16,23 @@ change = Cell     { document, table, row_key, column, before, after }
 - `window` is the window title where the change was made. File moves have none.
 - `FileMove` folders are relative to the file root and joined with `/`. The root itself is `""`. This is the shape that Desktop's `filing::Root::bind` accepts as `Target::File { name, from, to }`.
 
+Next to the changes, capture reports where the user **is**, so a host can tell when they land on a new item:
+
+```text
+Presence { session_id, at_ms, app: { bundle_id, name }, window, at }
+at = Row   { document, table, row_key }
+   | Field { label }
+   | File  { folder, name }
+```
+
+| Spot | Reported when | From |
+| --- | --- | --- |
+| **Row** | A Numbers selection inside one body row. `row_key` uses the same key-column rule as `Cell`. A header or a selection across rows is nowhere. | The existing `table_read` |
+| **Field** | A labelled, non-secure text field gets focus, outside Numbers. | The existing `field_focused` |
+| **File** | One regular file is selected in Finder, under the file root, with the same path rules as file moves. | `file_selected`: the helper asks Finder for its selection once when Finder is activated, on Finder's AX selection notifications and on focus changes. There's no timer. |
+
+The same spot twice in a row is one presence until the app, permission or session changes. Presences use the same denylist, permission and pause rules as changes. `Presences::new(config).observe(&observation)` is the synchronous core.
+
 ## What counts as a change
 
 | Kind | Captured when | Before / after |
@@ -52,8 +69,9 @@ change = Cell     { document, table, row_key, column, before, after }
 | `WatchConfig::with_changes(ChangeConfig::new())` | Turns change capture on. `LiveSource::capture` accepts it without any workflow. |
 | `ChangeConfig::new().with_file_root(path)`, `without_file_root()`, `deny(bundle_id)` | File root (default `$HOME`) and extra denied apps. |
 | `LiveSource::try_recv_change()`, `recv_change_timeout(d)` | The next `ChangeEvent`, from a second receiver next to triggers. |
-| `WatchConfig::on_trigger(wake)` | Also called right after each queued change, so a host can drain both receivers when it wakes. |
-| `LiveSource::replay_changes(config, reader, interval)` | Replays `ChangeEvent` NDJSON through the same receiver and wake. |
+| `LiveSource::try_recv_presence()` | The next `Presence`, from a third receiver. |
+| `WatchConfig::on_trigger(wake)` | Also called right after each queued change or presence, so a host can drain every receiver when it wakes. |
+| `LiveSource::replay_changes(config, reader, interval)` | Replays `ChangeEvent` and `Presence` NDJSON, one per line, through the same receivers and wake. |
 | `LiveSource::replay_observations(config, …)` | With changes enabled, emits changes from recorded capture too. |
 | `Changes::new(config).observe(&observation)` | The synchronous core, for callers that own their event loop. `interrupt()` discards open state. |
 
@@ -81,6 +99,8 @@ The example prints one `ChangeEvent` per line, **values included**, so run it on
 
 ## Verify
 
+[Presence scenarios](../tests/presence_scenarios.rs) cover rows by key column, headers and multi-row selections, repeats, labelled versus secure, unlabelled, denied and Numbers fields, files inside and outside the root, permission, the recorded `cells` capture landing on its third row, and mixed replay with one wake each.
+
 [Change scenarios](../tests/change_scenarios.rs) cover:
 
 - a field commit versus keystrokes, and leaving the app or window;
@@ -105,4 +125,5 @@ Expect exactly one event each for TextEdit, the other app's field, Numbers and F
 - Accessibility support varies by app. Fields that don't expose `AXValue` emit nothing.
 - Numbers tables over 20,000 cells are not read.
 - Numbers reads use Apple Events, so the host needs Automation access to Numbers.
-- Echoes of Carry's own accepted writes aren't marked yet. A host that applies a change should ignore the matching change event.
+- Echoes of Carry's own accepted writes are captured like any change. Agent's coordinator drops the one that matches a write it just made; see [from live capture](../../agent/README.md#from-live-capture).
+- The learned path finds rows by the table's first column. A table whose key column is not the first one is captured, but stays quiet.

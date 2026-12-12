@@ -23,6 +23,8 @@ pub enum TextError<E> {
     Ambiguous(String),
     #[error("{0} is a secure field and is never written")]
     Secure(String),
+    #[error("The offer changed after some fields were filled. Check the form.")]
+    Interrupted,
     #[error("{0}")]
     Form(E),
 }
@@ -111,11 +113,26 @@ impl<S: Form> Adapter for Text<S> {
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool, Self::Error> {
+        self.apply_if(change, &mut || true)
+    }
+
+    fn apply_if(
+        &mut self,
+        change: &Change,
+        current: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, Self::Error> {
         let matched = self.matched(change)?;
         if !unchanged(&matched) {
             return Ok(false);
         }
-        for (slot, field) in matched {
+        for (index, (slot, field)) in matched.into_iter().enumerate() {
+            if !current() {
+                return if index == 0 {
+                    Ok(false)
+                } else {
+                    Err(TextError::Interrupted)
+                };
+            }
             self.form
                 .write(&slot.label, &field.value)
                 .map_err(TextError::Form)?;

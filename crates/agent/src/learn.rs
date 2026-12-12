@@ -1,12 +1,12 @@
 use crate::{
-    Routine, Target,
-    live::{Desk, position},
+    Cell, Field, Routine, Target,
+    live::{Desk, position, revision},
     text::same_label,
 };
+use carry_observation::changes::{ChangeEvent, Edit};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque, hash_map::DefaultHasher},
-    hash::{Hash, Hasher},
+    collections::{BTreeMap, VecDeque},
     path::Path,
 };
 
@@ -45,6 +45,78 @@ pub struct ObservedEdit {
     pub app: String,
     pub item: ItemKey,
     pub target: Target,
+}
+
+impl ObservedEdit {
+    pub fn from_change(event: &ChangeEvent) -> Option<Self> {
+        let named = |text: &str| (!blank(text)).then(|| text.to_owned());
+        let (item, target) = match &event.change {
+            Edit::Cell {
+                table,
+                row_key,
+                column,
+                before,
+                after,
+                ..
+            } => (
+                named(row_key)?,
+                Target::Cells {
+                    table: table.clone(),
+                    row: row_key.clone(),
+                    values: vec![Cell {
+                        column: column.clone(),
+                        value: after.clone(),
+                        before: Some(before.clone()),
+                        guessed: false,
+                    }],
+                },
+            ),
+            Edit::Field {
+                label,
+                before,
+                after,
+                ..
+            } => (
+                named(event.window.as_deref()?)?,
+                Target::Text {
+                    fields: vec![Field {
+                        label: named(label.as_deref()?)?,
+                        value: after.clone(),
+                        before: Some(before.clone()),
+                        guessed: false,
+                    }],
+                },
+            ),
+            Edit::FileMove {
+                name,
+                from_folder,
+                to_folder,
+            } => (
+                stem(name)?,
+                Target::File {
+                    name: name.clone(),
+                    from: from_folder.clone(),
+                    to: to_folder.clone(),
+                },
+            ),
+        };
+        let edit = Self {
+            at_ms: event.at_ms,
+            app: event.app.name.clone(),
+            item: ItemKey::new(item),
+            target,
+        };
+        well_formed(&edit).then_some(edit)
+    }
+}
+
+pub(crate) fn stem(name: &str) -> Option<String> {
+    let path = Path::new(name);
+    (path.file_name() == Some(name.as_ref()))
+        .then(|| path.file_stem()?.to_str())
+        .flatten()
+        .filter(|stem| !blank(stem))
+        .map(str::to_owned)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,6 +368,21 @@ impl History {
         self.edits.clear();
     }
 
+    pub(crate) fn learns(&self, app: &str, kind: &str) -> bool {
+        let mut shapes: Vec<(Shape, usize)> = Vec::new();
+        for example in self.examples() {
+            if example.app != app || example.net.scope().0 != kind {
+                continue;
+            }
+            let shape = example.net.shape();
+            match shapes.iter_mut().find(|(seen, _)| *seen == shape) {
+                Some((_, count)) => *count += 1,
+                None => shapes.push((shape, 1)),
+            }
+        }
+        shapes.iter().any(|(_, count)| *count >= MIN_EXAMPLES)
+    }
+
     fn examples(&self) -> Vec<Example> {
         let mut examples: Vec<Example> = Vec::new();
         for edit in &self.edits {
@@ -363,12 +450,6 @@ impl History {
             examples,
         })
     }
-}
-
-fn revision(bytes: &[u8]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
 }
 
 fn shared_fact(kind: &str) -> Value {
@@ -447,7 +528,7 @@ impl Learned {
     }
 
     pub fn routine<D: Desk>(&self, item: &ItemKey, session: &str, desk: &mut D) -> Option<Routine> {
-        Routine::from_json(&self.build(item.as_str(), session, desk)?.0).ok()
+        Some(self.build(item.as_str(), session, desk)?.0)
     }
 
     pub(crate) fn build<D: Desk>(
@@ -455,7 +536,7 @@ impl Learned {
         item: &str,
         session: &str,
         desk: &mut D,
-    ) -> Option<(Vec<u8>, u64)> {
+    ) -> Option<(Routine, u64)> {
         let Built {
             examples,
             values,
@@ -474,10 +555,8 @@ impl Learned {
                 "slots": [{"item": item, "handle": "slot-0", "app": self.app, "target": target}],
             },
         });
-        let bytes = serde_json::to_vec(&routine).ok()?;
-        Routine::from_json(&bytes).ok()?;
-        let revision = revision(&bytes);
-        Some((bytes, revision))
+        let revision = revision(&routine);
+        Some((serde_json::from_value(routine).ok()?, revision))
     }
 
     fn change(&self, summary: &str, target: Value) -> Value {

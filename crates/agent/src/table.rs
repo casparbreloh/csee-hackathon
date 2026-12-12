@@ -140,6 +140,14 @@ impl<S: Sheet> Adapter for Table<S> {
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool, Self::Error> {
+        self.apply_if(change, &mut || true)
+    }
+
+    fn apply_if(
+        &mut self,
+        change: &Change,
+        current: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, Self::Error> {
         let Target::Cells { table, row, .. } = &change.target else {
             return Err(TableError::NotCells);
         };
@@ -160,6 +168,9 @@ impl<S: Sheet> Adapter for Table<S> {
                 value: place.cell.value.clone(),
             })
             .collect::<Vec<_>>();
+        if !current() {
+            return Ok(false);
+        }
         self.sheet.write(table, &edits).map_err(TableError::Sheet)
     }
 

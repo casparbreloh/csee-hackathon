@@ -3,11 +3,9 @@ use std::{
     collections::{BTreeMap, HashSet},
 };
 
+use carry_model::json::{objects, unique_fields};
 use schemars::JsonSchema;
-use serde::{
-    Deserialize, Deserializer, Serialize,
-    de::{Error, MapAccess, Visitor},
-};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     DecisionError, Offer, OpenAI, Request, Usage,
@@ -18,43 +16,19 @@ const POLICY: &str = "Select a single demonstrated situation, never the closest 
 
 pub type Facts = BTreeMap<String, String>;
 
-pub(crate) fn read_facts<'de, D: Deserializer<'de>>(input: D) -> Result<Facts, D::Error> {
-    struct Unique;
-
-    impl<'de> Visitor<'de> for Unique {
-        type Value = Facts;
-
-        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
-            out.write_str("a map of distinct fact names to values")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Facts, A::Error> {
-            let mut facts = Facts::new();
-            while let Some((key, value)) = entries.next_entry()? {
-                if facts.insert(key, value).is_some() {
-                    return Err(A::Error::custom("duplicate fact"));
-                }
-            }
-            Ok(facts)
-        }
-    }
-
-    input.deserialize_map(Unique)
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatchContext {
-    #[serde(deserialize_with = "read_facts")]
+    #[serde(deserialize_with = "unique_fields")]
     pub current: Facts,
-    #[serde(deserialize_with = "crate::plan::objects")]
+    #[serde(deserialize_with = "objects")]
     pub examples: Vec<ExampleFacts>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExampleFacts {
-    #[serde(deserialize_with = "read_facts")]
+    #[serde(deserialize_with = "unique_fields")]
     pub facts: Facts,
 }
 

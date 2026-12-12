@@ -105,6 +105,26 @@ fn each_scenario_moves_its_own_file_between_its_own_folders() -> Result<()> {
 }
 
 #[test]
+fn a_move_checks_the_live_offer_only_after_the_final_file_read() -> Result<()> {
+    let change = scenario(TAKE);
+    let desk = Desk::with(&change)?;
+    let mut adapter = desk.bind(&change)?;
+    let mut checks = 0;
+    let mut expired = || {
+        checks += 1;
+        false
+    };
+    assert!(!adapter.apply_if(&change, &mut expired)?);
+    let file = adapter.source().join(adapter.name());
+    assert_eq!(fs::read(&file)?, BYTES);
+    assert!(absent(&adapter.destination().join(adapter.name())));
+    fs::write(file, b"changed")?;
+    assert!(!adapter.apply_if(&change, &mut expired)?);
+    assert_eq!(checks, 1);
+    Ok(())
+}
+
+#[test]
 fn a_move_bound_to_one_change_refuses_any_other() -> Result<()> {
     let take = scenario(TAKE);
     let desk = Desk::with(&take)?;

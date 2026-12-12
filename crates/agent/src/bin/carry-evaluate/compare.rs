@@ -21,7 +21,7 @@ struct Row {
 #[serde(rename_all = "snake_case")]
 enum Action {
     Wait,
-    Preview,
+    Offer,
 }
 
 #[derive(Deserialize)]
@@ -83,10 +83,10 @@ fn read(path: &OsStr) -> Result<(Vec<Row>, Metrics), Box<dyn Error>> {
         cases: rows.len(),
         correct: count(Row::correct),
         missed_offers: count(|row| {
-            row.expected_action == Action::Preview && row.action() == Some(Action::Wait)
+            row.expected_action == Action::Offer && row.action() == Some(Action::Wait)
         }),
         unwanted_interruptions: count(|row| {
-            row.expected_action == Action::Wait && row.action() == Some(Action::Preview)
+            row.expected_action == Action::Wait && row.action() == Some(Action::Offer)
         }),
         errors: count(|row| row.actual.is_none()),
         mean_decision_ms: rows.iter().map(|row| row.decision_ms).sum::<f64>() / rows.len() as f64,

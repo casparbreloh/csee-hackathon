@@ -179,6 +179,26 @@ fn a_field_edited_between_the_check_and_the_write_is_refused() {
 }
 
 #[test]
+fn losing_the_offer_during_the_final_field_read_leaves_the_form_untouched() {
+    let compose = mail();
+    let mut text = Text::new(compose.clone());
+    let change = follow_up();
+    assert!(text.current(&change).unwrap());
+    let applied = text.apply_if(&change, &mut || compose.0.borrow().reads < 2);
+    assert_eq!(applied, Ok(false));
+    assert!(compose.writes().is_empty());
+}
+
+#[test]
+fn a_switch_between_field_writes_stops_and_reports_the_partial_change() {
+    let compose = mail();
+    let mut text = Text::new(compose.clone());
+    let applied = text.apply_if(&follow_up(), &mut || compose.writes().is_empty());
+    assert_eq!(compose.writes(), ["Subject:"]);
+    assert_eq!(applied, Err(TextError::Interrupted));
+}
+
+#[test]
 fn the_stated_before_value_is_replaced_whole() {
     let compose = Compose::with(&[("Note", "Waiting on Dana")]);
     let mut note = field("Note", "Paid on 5 December");

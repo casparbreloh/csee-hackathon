@@ -203,6 +203,7 @@ pub enum Wake {
     Activated,
     Settled,
     Tick,
+    Talk,
 }
 
 #[derive(Debug)]

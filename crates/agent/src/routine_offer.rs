@@ -38,7 +38,7 @@ impl<E: Display> Executed<E> {
     }
 }
 
-struct Unavailable<E>(Option<E>);
+pub(crate) struct Unavailable<E>(pub(crate) Option<E>);
 
 impl<E> Adapter for Unavailable<E> {
     type Error = E;
@@ -82,13 +82,14 @@ impl RoutineOffer {
         current: &Routine,
         adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
     ) -> Option<Executed<E>> {
-        self.accept_traced(current, adapter, None)
+        self.accept_if(current, adapter, &mut || true, None)
     }
 
-    pub(crate) fn accept_traced<'s, E: 's>(
+    pub(crate) fn accept_if<'s, E: 's>(
         self,
         current: &Routine,
         mut adapter: impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = E> + 's>, E>,
+        valid: &mut dyn FnMut() -> bool,
         trace: ExecutionTrace<'_>,
     ) -> Option<Executed<E>> {
         let Self {
@@ -125,7 +126,7 @@ impl RoutineOffer {
             .zip(&mut adapters)
             .map(|(change, adapter)| (change, &mut **adapter as &mut dyn Adapter<Error = E>))
             .collect();
-        let applied = approval.accept_traced(&mut steps, trace);
+        let applied = approval.accept_changes_if(&mut steps, valid, trace);
         drop(steps);
         Some(Executed { changes, applied })
     }

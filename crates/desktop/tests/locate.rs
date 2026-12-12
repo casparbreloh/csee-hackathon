@@ -1,6 +1,6 @@
 use carry_agent::{Cell, Change, Target};
 use carry_desktop::{
-    locate::{Board, Locator, Snapshot},
+    locate::{Board, LocateError, Locator, Snapshot},
     marker::Rect as Area,
 };
 use std::convert::Infallible;
@@ -128,6 +128,47 @@ fn a_locate_after_a_fresh_read_reuses_its_grid_and_sizes_with_the_prepared_origi
 }
 
 #[test]
+fn a_changed_fact_during_a_fallback_survey_cancels_the_marker_even_with_a_blank_target() {
+    let (mut board, mut locator) = prepared();
+    locator.read(&mut board, TABLE).unwrap();
+    board.window = Some(window(300., 120.));
+    board.grid[2][1] = "Juniper Co".into();
+    assert!(matches!(
+        locator.locate(&mut board, &status(TABLE)),
+        Err(LocateError::Changed)
+    ));
+    assert_eq!(
+        board.reads,
+        ["survey Orders", "snapshot Orders", "survey Orders"]
+    );
+}
+
+#[test]
+fn a_fallback_survey_never_draws_over_a_cell_that_was_filled() {
+    let (mut board, mut locator) = prepared();
+    locator.read(&mut board, TABLE).unwrap();
+    board.window = None;
+    board.grid[2][2] = "Manual review".into();
+    assert!(matches!(
+        locator.locate(&mut board, &status(TABLE)),
+        Err(LocateError::Changed)
+    ));
+    assert_eq!(board.grid[2][2], "Manual review");
+}
+
+#[test]
+fn a_fallback_survey_in_another_document_rejects_even_identical_rows() {
+    let mut board = board();
+    let mut locator = Locator::default();
+    locator.read(&mut board, TABLE).unwrap();
+    board.document = "doc-2".into();
+    assert!(matches!(
+        locator.locate(&mut board, &status(TABLE)),
+        Err(LocateError::Changed)
+    ));
+}
+
+#[test]
 fn a_window_moved_since_the_origin_was_read_surveys_again() {
     let (mut board, mut locator) = prepared();
     board.window = Some(window(300., 120.));
@@ -197,4 +238,34 @@ fn a_window_that_cannot_be_read_is_never_confirmed() {
     let areas = locator.locate(&mut board, &status(TABLE)).unwrap();
     assert_eq!(areas, vec![None]);
     assert_eq!(board.reads.len(), 3);
+}
+
+#[test]
+fn several_rows_share_one_fresh_read_and_one_window_check() {
+    let (mut board, mut locator) = prepared();
+    locator.read(&mut board, TABLE).unwrap();
+    board.reads.clear();
+    let mut first = status(TABLE);
+    if let Target::Cells { row, .. } = &mut first.target {
+        "O-1".clone_into(row);
+    }
+    let placed = locator.locate_all(&mut board, &[first, status(TABLE)]);
+    assert!(board.reads.is_empty(), "{:?}", board.reads);
+    assert_eq!(board.windows, 1);
+    let second = placed[1].as_ref().unwrap();
+    assert_eq!(second, &vec![Some(status_cell(100., 50.))]);
+    let above = placed[0].as_ref().unwrap()[0].unwrap();
+    assert_eq!(above.y + above.height, second[0].unwrap().y);
+
+    board.window = Some(window(300., 50.));
+    let placed = locator.locate_all(&mut board, &[status(TABLE), status(TABLE)]);
+    assert_eq!(
+        board.reads,
+        ["survey Orders"],
+        "a moved window surveys once"
+    );
+    assert_eq!(
+        placed[1].as_ref().unwrap(),
+        &vec![Some(status_cell(300., 50.))]
+    );
 }

@@ -99,6 +99,19 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | Pause, Resume | While paused, the same handoff for `P-106` gives no trigger and no offer. After Resume it triggers and offers again, and Esc writes nothing. Only the accepted offer wrote. |
 | Shared recording | With `jq` installed, check `carry.ndjson` for one ordered match → shown → Tab attempt with two verified read-backs, two Esc attempts with no effects, no gaps, and completion after Quit. Check the same run in `inputs.ndjson` for observations, Desk reads and the exact context and output for prepared offers. |
 
+## What `learn` proves
+
+`e2e/learn.sh` starts `carry-desktop --shell --live crates/desktop/live/learn.json`. That runs the two purchase workflows and learning from repeated edits in one shell, with no workflow or template for any case below. Edits are typed with real key events (`input type`, `return`, `tab`, `key 8 cmd`). Numbers cells and Finder files are selected with AppleScript, and form fields with real clicks. A Numbers selection is read back and retried up to three times, because AppleScript sometimes doesn't apply it. The data is fictional: a new `Workshop` table, a `Returns` table, the fictional form app [`requests.swift`](requests.swift) (built into `target/e2e/Carry Requests.app`, bundle `com.example.carry-requests`) with three request windows, and `Scan-01.pdf` to `Scan-05.pdf` in `Inbox` under a fresh `CARRY_FILE_ROOT`.
+
+| Step | Proves |
+| --- | --- |
+| Numbers | Status typed as `Triaged` on T-201, then T-202, each committed with Return. One example offers nothing. Return moves to T-203, and its Status is offered as a ghost. The user moves to the ghost's cell, and Tab writes it. The read-back shows T-203 `Triaged` and T-204 untouched. |
+| Own write | Selecting an example row commits the cell Carry wrote. The log reports it as Carry's own write, not an example. No offer follows, and the history stays at 2. |
+| Esc | Selecting T-205 offers it. Esc writes nothing. |
+| Disagreement | `Refund` on X-11 and `Exchange` on X-12, then X-13: Carry stays quiet and writes nothing. |
+| Form | Owner and Queue typed in R-501 and R-502. Clicking R-503's Owner offers both fields. Tab through both writes them, and System Events reads them back. Leaving R-503 reports Carry's own field write as not an example, with no new offer. |
+| Finder | Scan-01 and Scan-02 moved from Inbox to Filed with ⌘C and ⌥⌘V. Selecting Scan-03 offers the move. Tab moves it, and the read-back shows Scan-04 still in Inbox. Carry's own move is not an example, with no new offer. Only the three accepted offers wrote. |
+
 ## What `suggest` proves
 
 `e2e/suggest.sh <kind>-<mode>` runs `carry-desktop --suggest` on a fictional routine for each of two kinds: `cells` is an Orders sheet in Numbers ([routine-numbers.json](../crates/agent/tests/fixtures/routine-numbers.json)), and `text` is an empty TextEdit document ([routine-textedit.json](../crates/agent/tests/fixtures/routine-textedit.json)). The routine is copied into the run folder so the scenario can change it.
@@ -109,6 +122,19 @@ Screenshots are cropped to the status item, the menu, the Recent and Cursor colo
 | `cells-esc`, `text-esc` | Esc dismisses the marker. The app is unchanged and no step ran |
 | `cells-stale`, `text-stale` | The routine file changes after the marker appears. Tab reports `Something changed. Nothing was done.` The app is unchanged and no step ran |
 | `cells-edited` | O-311's Status changes in Numbers after the marker appears, while the routine stays the same. The adapter's precheck reports `ContextChanged`, and the user's value remains |
+
+## What `talk` proves
+
+`e2e/talk.sh grammar|model` starts the live shell and drives [Talk to Carry](../crates/desktop/docs/talk.md) with real key events: `input hold ropt|tab SECONDS`. Speech comes from `say -o` through `CARRY_SPEECH_FILE`. With `E2E_SPEECH=transcript`, a text file goes through `CARRY_SPEECH_TRANSCRIPT` and skips the recognizer. `model` sets `CARRY_TALK_MODEL=1`.
+
+| Step | Proves |
+| --- | --- |
+| Do | Hold right ⌥ with P-107 to P-109's Queue cells selected and say "Set these to vendor review": three ghosts appear and nothing is written. Tab verifies all three, and the read-back shows `Vendor review`. |
+| Esc | The same for two rows, then Esc writes nothing |
+| Unclear | A sentence that isn't a request: no offer and nothing written |
+| Correct | The Numbers → Finder workflow suggests `Vendor review` and a file move for P-106. Hold Tab and say "No, purchasing": both ghosts change to `Purchasing`. Tab verifies both, and the read-back shows the cell and the file in Purchasing. |
+
+Screenshots: `do-listening`, `do-ghosts`, `correct-before`, `correct-listening`, `correct-after`. The log reports `talk · release → ghost` latency.
 
 ## Add a scenario
 

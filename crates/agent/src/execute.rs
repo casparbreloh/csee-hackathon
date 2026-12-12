@@ -17,6 +17,17 @@ pub trait Adapter {
     type Error;
     fn current(&mut self, change: &Change) -> Result<bool, Self::Error>;
     fn apply(&mut self, change: &Change) -> Result<bool, Self::Error>;
+    fn apply_if(
+        &mut self,
+        change: &Change,
+        current: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, Self::Error> {
+        if current() {
+            self.apply(change)
+        } else {
+            Ok(false)
+        }
+    }
     fn holds(&mut self, change: &Change) -> Result<bool, Self::Error>;
 }
 
@@ -48,7 +59,7 @@ pub(crate) struct Effect {
 pub(crate) type ExecutionTrace<'a> = Option<(&'a Attempt, &'a str)>;
 
 pub fn execute<E>(steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
-    run(steps, None).0
+    run(steps, &mut || true, None).0
 }
 
 fn report<E>(trace: ExecutionTrace<'_>, index: usize, stage: Stage, value: &Result<bool, E>) {
@@ -85,14 +96,20 @@ fn verify<E>(
     }
 }
 
-fn run<E>(steps: &mut [Step<'_, E>], trace: ExecutionTrace<'_>) -> (Vec<Applied<E>>, Vec<Effect>) {
+fn run<E>(
+    steps: &mut [Step<'_, E>],
+    current: &mut dyn FnMut() -> bool,
+    trace: ExecutionTrace<'_>,
+) -> (Vec<Applied<E>>, Vec<Effect>) {
     let count = steps.len();
     let mut effects = vec![Effect::default(); count];
     let mut applied: Vec<Applied<E>> = (0..count).map(|_| Applied::Skipped).collect();
     for (index, ((change, adapter), effect)) in steps.iter_mut().zip(&mut effects).enumerate() {
-        let current = effect.precheck.measure(|| adapter.current(change));
-        report(trace, index, Stage::Precheck, &current);
-        match current {
+        let checked = effect
+            .precheck
+            .measure(|| adapter.current(change).map(|ok| ok && current()));
+        report(trace, index, Stage::Precheck, &checked);
+        match checked {
             Ok(true) => {}
             Ok(false) => {
                 applied[index] = Applied::Outcome(Outcome::ContextChanged);
@@ -106,7 +123,9 @@ fn run<E>(steps: &mut [Step<'_, E>], trace: ExecutionTrace<'_>) -> (Vec<Applied<
     }
     let mut attempted = 0;
     for (index, ((change, adapter), effect)) in steps.iter_mut().zip(&mut effects).enumerate() {
-        let written = effect.movement.measure(|| adapter.apply(change));
+        let written = effect
+            .movement
+            .measure(|| adapter.apply_if(change, current));
         report(trace, index, Stage::Write, &written);
         let result = match written {
             Err(error) => Applied::Failed(error),
@@ -156,19 +175,20 @@ impl<E> Adapter for Route<'_, E> {
 
 impl Approval<'_> {
     pub fn accept_changes<E>(self, steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
-        self.accept_traced(steps, None)
+        self.accept_changes_if(steps, &mut || true, None)
     }
 
-    pub(crate) fn accept_traced<E>(
+    pub(crate) fn accept_changes_if<E>(
         self,
         steps: &mut [Step<'_, E>],
+        current: &mut dyn FnMut() -> bool,
         trace: ExecutionTrace<'_>,
     ) -> Vec<Applied<E>> {
         let matches = self
             .changes
             .iter()
             .eq(steps.iter().map(|(change, _)| *change));
-        self.resolve(steps, matches, trace)
+        self.resolve(steps, matches, current, trace)
     }
 
     pub fn accept_primary<E>(self, steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
@@ -190,20 +210,21 @@ impl Approval<'_> {
                 .map(|(_, change)| change)
                 .eq(steps.iter().map(|(change, _)| *change))
         });
-        self.resolve(steps, matches, None)
+        self.resolve(steps, matches, &mut || true, None)
     }
 
     fn resolve<E>(
         self,
         steps: &mut [Step<'_, E>],
         matches: bool,
+        current: &mut dyn FnMut() -> bool,
         trace: ExecutionTrace<'_>,
     ) -> Vec<Applied<E>> {
         if !matches {
             self.end(OfferExit::ContextChanged);
             return steps.iter().map(|_| Applied::Skipped).collect();
         }
-        self.feedback.accept_traced(steps, trace)
+        self.feedback.accept_changes(steps, current, trace)
     }
 
     pub fn end(self, exit: OfferExit) {
@@ -212,18 +233,15 @@ impl Approval<'_> {
 }
 
 impl Resolution {
-    fn accept_changes<E>(self, steps: &mut [Step<'_, E>]) -> Vec<Applied<E>> {
-        self.accept_traced(steps, None)
-    }
-
-    fn accept_traced<E>(
+    fn accept_changes<E>(
         self,
         steps: &mut [Step<'_, E>],
+        current: &mut dyn FnMut() -> bool,
         trace: ExecutionTrace<'_>,
     ) -> Vec<Applied<E>> {
         let start = SystemTime::now();
         let timer = Instant::now();
-        let (applied, effects) = run(steps, trace);
+        let (applied, effects) = run(steps, current, trace);
         let outcome = match applied
             .iter()
             .rfind(|step| !matches!(step, Applied::Outcome(Outcome::Verified) | Applied::Skipped))
@@ -296,7 +314,7 @@ impl Offer {
             .iter_mut()
             .map(|route| (&change, route as &mut dyn Adapter<Error = E>))
             .collect();
-        feedback.accept_changes(&mut steps)
+        feedback.accept_changes(&mut steps, &mut || true, None)
     }
 
     pub fn bind(self, changes: &[Change]) -> Option<Approval<'_>> {
