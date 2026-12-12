@@ -51,10 +51,6 @@ pub(crate) fn cursor_colour() -> Colour {
     colour(&Prefs)
 }
 
-pub(crate) fn draws() -> bool {
-    carry_desktop::draw::enabled(Prefs.read(carry_desktop::draw::DRAW_KEY).as_deref())
-}
-
 pub(crate) fn set_cursor_colour(chosen: Colour) {
     choose(&mut Prefs, chosen);
 }

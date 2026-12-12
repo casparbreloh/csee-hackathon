@@ -1,11 +1,8 @@
 mod keys;
 
-pub(crate) use self::keys::{Mode, Pressed, mode, pressed, watch};
+pub(crate) use self::keys::{Pressed, pressed, watch};
 
-use super::{
-    draw::Overlay,
-    ui::{colour, cursor_colour, draws},
-};
+use super::ui::{colour, cursor_colour};
 use carry_agent::Question;
 use carry_desktop::{
     island::{BACKGROUND, Display, Hint, Island, Pane, RADIUS, SECONDARY, Turn, View, place},
@@ -87,7 +84,6 @@ define_class!(
 pub(crate) enum Input {
     Choose(usize),
     Send(String),
-    Draw,
     Escape,
     Open,
     Clear,
@@ -99,7 +95,6 @@ impl Input {
         match self {
             Self::Choose(index) => format!("choice {}", index + 1),
             Self::Send(_) => "send".into(),
-            Self::Draw => "draw".into(),
             Self::Escape => "escape".into(),
             Self::Open => "open".into(),
             Self::Clear => "clear".into(),
@@ -114,7 +109,6 @@ struct Shown {
     chat: bool,
     caption: &'static str,
     accent: u32,
-    draws: bool,
     turns: Vec<Turn>,
     hint: Hint,
 }
@@ -377,7 +371,6 @@ impl Panel {
             chat: island.chatting(),
             caption: island.caption(),
             accent: accent(cursor_colour()),
-            draws: draws(),
             turns: island.history().turns().cloned().collect(),
             hint: island.hint(),
         };
@@ -545,9 +538,8 @@ impl Panel {
     }
 
     fn head(&mut self, content: &NSView, shown: &Shown, mtm: MainThreadMarker) {
-        let ink = colour(shown.accent);
         let muted = colour(SECONDARY);
-        dot(content, (PAD, 12.5), 7., &ink, mtm);
+        dot(content, (PAD, 12.5), 7., &colour(shown.accent), mtm);
         text(
             content,
             shown.caption,
@@ -556,13 +548,7 @@ impl Panel {
             (11.5, 0.3, &muted),
             mtm,
         );
-        let mut edge = WIDE - PAD;
-        if shown.draws {
-            let draw = right(content, "✎ Draw", (edge, 8.), (11.5, 0.3, &ink), mtm);
-            self.rows
-                .push((Retained::from(content), grown(draw, 6.), Input::Draw));
-            edge = draw.origin.x - 16.;
-        }
+        let edge = WIDE - PAD;
         if !shown.turns.is_empty() {
             let clear = right(content, "Clear", (edge, 8.), (11.5, 0.3, &muted), mtm);
             self.rows
@@ -876,7 +862,6 @@ fn word(shown: &Shown) -> String {
 pub(crate) struct Front {
     pub(crate) island: Island,
     pub(crate) panel: Panel,
-    pub(crate) overlay: Option<Overlay>,
 }
 
 pub(crate) type Shared = Rc<RefCell<Front>>;
@@ -886,47 +871,14 @@ impl Front {
         Rc::new(RefCell::new(Self {
             island: Island::new(active),
             panel: Panel::new(mtm),
-            overlay: None,
         }))
     }
 
     pub(crate) fn show(&mut self, mtm: MainThreadMarker) {
         self.panel.render(&self.island, mtm);
-        mode(match self.island.view() {
-            View::Question { .. } if !self.island.chatting() => Mode::Question,
-            View::Compact | View::Missed(_) | View::Replied(_) | View::Done { .. }
-                if self.overlay.is_some() =>
-            {
-                Mode::Draw
-            }
-            _ => Mode::Off,
-        });
-    }
-
-    pub(crate) fn draw(&mut self, on: bool, mtm: MainThreadMarker) {
-        if on && !draws() {
-            println!("Draw: hidden; set the CarryDraw default to turn it on");
-            return;
-        }
-        match (on, self.overlay.take()) {
-            (true, None) => {
-                println!("Draw: on");
-                let mut overlay = Overlay::open(mtm);
-                overlay.prepare();
-                self.overlay = Some(overlay);
-            }
-            (true, Some(overlay)) => self.overlay = Some(overlay),
-            (false, Some(overlay)) => {
-                overlay.close();
-                println!("Draw: off");
-            }
-            (false, None) => {}
-        }
-        self.island.draw(self.overlay.is_some());
-        if on && self.island.chatting() {
-            self.island.escape();
-        }
-        self.show(mtm);
+        keys::listen(
+            matches!(self.island.view(), View::Question { .. }) && !self.island.chatting(),
+        );
     }
 }
 
@@ -939,7 +891,6 @@ pub(crate) fn question(asked: &Question, mtm: MainThreadMarker) -> Option<String
     let mut front = Front {
         island: Island::new(true),
         panel: Panel::new(mtm),
-        overlay: None,
     };
     front.island.ask(&asked.question, asked.options.clone());
     front.show(mtm);
@@ -972,7 +923,7 @@ pub(crate) fn question(asked: &Question, mtm: MainThreadMarker) -> Option<String
             }
         }
     };
-    mode(Mode::Off);
+    keys::listen(false);
     match &chosen {
         Some(option) => println!("Chose: {option}"),
         None => println!("Question dismissed"),

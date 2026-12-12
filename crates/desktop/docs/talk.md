@@ -4,7 +4,7 @@ Hold a key, speak, and let go. Carry answers the way it always does: grey ghosts
 
 | Key | Intent | Example |
 | --- | --- | --- |
-| Hold **right ⌥** anywhere | **Do**: an explicit request about what is selected or drawn | Three Queue cells selected in Numbers: "Set these to Vendor review" |
+| Hold **right ⌥** anywhere | **Do** uses the current selection or focused field | Select three Queue cells in Numbers and say “Set these to Vendor review” |
 | Hold **Tab** while a suggestion shows | **Correct** the visible suggestion | "No, Purchasing" |
 
 ## Keys

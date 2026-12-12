@@ -96,8 +96,6 @@ fn compact_names_the_activation_state() {
     assert_eq!(island.caption(), "Carry · watching");
     island.activate(false);
     assert_eq!(island.caption(), "Carry · paused");
-    island.draw(true);
-    assert_eq!(island.caption(), "Carry · drawing");
 }
 
 #[test]

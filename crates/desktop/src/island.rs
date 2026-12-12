@@ -246,7 +246,6 @@ pub struct Island {
     view: View,
     chat: bool,
     active: bool,
-    drawing: bool,
     since_ms: u64,
     history: History,
     key: &'static str,
@@ -259,7 +258,6 @@ impl Island {
             view: View::Compact,
             chat: false,
             active,
-            drawing: false,
             since_ms: 0,
             history: History::default(),
             key: "right ⌥",
@@ -309,18 +307,12 @@ impl Island {
         self.chat
     }
 
-    pub fn drawing(&self) -> bool {
-        self.drawing
-    }
-
     pub fn expanded(&self) -> bool {
         self.chat || self.view != View::Compact
     }
 
     pub fn caption(&self) -> &'static str {
-        if self.drawing {
-            "Carry · drawing"
-        } else if self.active {
+        if self.active {
             "Carry · watching"
         } else {
             "Carry · paused"
@@ -329,10 +321,6 @@ impl Island {
 
     pub fn activate(&mut self, active: bool) {
         self.active = active;
-    }
-
-    pub fn draw(&mut self, drawing: bool) {
-        self.drawing = drawing;
     }
 
     pub fn tap(&mut self) {

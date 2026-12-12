@@ -1,7 +1,6 @@
 use super::{
     super::{
         Result, Settled, demonstrations,
-        draw::Surface,
         island::Shared,
         keyframes::WindowShots,
         numbers::Numbers,
@@ -337,46 +336,6 @@ impl Live {
 }
 
 impl Live {
-    fn drawn_focus(&mut self, mtm: MainThreadMarker) -> Option<Option<Focus>> {
-        let mut front = self.front.borrow_mut();
-        let overlay = front.overlay.as_ref()?;
-        let drawing = overlay.drawing();
-        if drawing.marks().is_empty() {
-            return None;
-        }
-        let focus = match overlay.surface()? {
-            Surface::Table {
-                app,
-                table,
-                columns,
-            } => drawing.table(app, table, columns),
-            Surface::Form { app, labels } => drawing.form(app, labels),
-            Surface::Files { app } => {
-                println!(
-                    "Draw: {} files marked in {app}; files are not a request focus yet",
-                    drawing.files().len()
-                );
-                None
-            }
-        };
-        println!("Draw: {} marked → focus", drawing.marks().len());
-        front.draw(false, mtm);
-        Some(focus)
-    }
-
-    fn focus(&mut self, mtm: MainThreadMarker) -> Option<Focus> {
-        if let Some(drawn) = self.drawn_focus(mtm) {
-            return drawn;
-        }
-        match wake::timed("talk · focus", talk_focus) {
-            Ok(focus) => focus,
-            Err(error) => {
-                println!("Talk: {error}");
-                None
-            }
-        }
-    }
-
     fn rules(&self) -> Vec<String> {
         self.coordinator
             .memory()
@@ -415,7 +374,7 @@ impl Live {
             self.list(mtm);
             return;
         }
-        let Some(focus) = self.focus(mtm) else {
+        let Some(focus) = talk_focus() else {
             if let Said::Reply { text: reply } = parse(text) {
                 self.talk.quiet_reply(Some(reply), mtm);
                 return;
@@ -562,8 +521,14 @@ impl Live {
     }
 }
 
-fn talk_focus() -> Result<Option<Focus>> {
-    super::super::talk::focus()
+fn talk_focus() -> Option<Focus> {
+    match wake::timed("talk · focus", super::super::talk::focus) {
+        Ok(focus) => focus,
+        Err(error) => {
+            println!("Talk: {error}");
+            None
+        }
+    }
 }
 
 fn drawn(changes: &[Change], placed: &[Vec<Option<Area>>], mtm: MainThreadMarker) -> Offer {

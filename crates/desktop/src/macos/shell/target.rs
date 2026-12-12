@@ -15,7 +15,6 @@ use std::cell::RefCell;
 pub(super) enum Action {
     Active,
     PauseHour,
-    Draw,
     Permissions,
     Quit,
     RunBackground,
@@ -38,7 +37,6 @@ impl Action {
         match self {
             Self::Active => 1,
             Self::PauseHour => 2,
-            Self::Draw => 3,
             Self::Permissions => 4,
             Self::Quit => 5,
             Self::RunBackground => 6,
@@ -57,7 +55,6 @@ impl Action {
         Some(match tag {
             1 => Self::Active,
             2 => Self::PauseHour,
-            3 => Self::Draw,
             4 => Self::Permissions,
             5 => Self::Quit,
             6 => Self::RunBackground,

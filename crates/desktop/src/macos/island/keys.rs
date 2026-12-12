@@ -7,7 +7,7 @@ use std::{
     cell::RefCell,
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -15,19 +15,12 @@ const DIGITS: [i64; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
 const ESCAPE: i64 = 53;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode {
-    Off,
-    Question,
-    Draw,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pressed {
     Digit(char),
     Escape,
 }
 
-static MODE: AtomicU8 = AtomicU8::new(0);
+static LISTENING: AtomicBool = AtomicBool::new(false);
 static QUEUE: Mutex<Vec<Pressed>> = Mutex::new(Vec::new());
 static WAKE: OnceLock<fn()> = OnceLock::new();
 
@@ -35,35 +28,22 @@ thread_local! {
     static TAP: RefCell<Option<(CGEventTap<'static>, CFRunLoopSource)>> = const { RefCell::new(None) };
 }
 
-fn current() -> Mode {
-    match MODE.load(Ordering::SeqCst) {
-        1 => Mode::Question,
-        2 => Mode::Draw,
-        _ => Mode::Off,
-    }
-}
-
 pub(crate) fn watch(wake: fn()) {
     WAKE.get_or_init(|| wake);
 }
 
-pub(crate) fn mode(mode: Mode) {
-    let code = match mode {
-        Mode::Off => 0,
-        Mode::Question => 1,
-        Mode::Draw => 2,
-    };
-    MODE.store(code, Ordering::SeqCst);
+pub(crate) fn listen(active: bool) {
+    LISTENING.store(active, Ordering::SeqCst);
     TAP.with(|held| {
         let mut held = held.borrow_mut();
-        match (mode, held.is_some()) {
-            (Mode::Off, true) => {
+        match (active, held.is_some()) {
+            (false, true) => {
                 if let Some((_, source)) = held.take() {
                     CFRunLoop::get_current()
                         .remove_source(&source, unsafe { kCFRunLoopCommonModes });
                 }
             }
-            (Mode::Question | Mode::Draw, false) => match tap() {
+            (true, false) => match tap() {
                 Ok(installed) => *held = Some(installed),
                 Err(error) => eprintln!("{error}"),
             },
@@ -89,18 +69,16 @@ fn tap() -> Result<(CGEventTap<'static>, CFRunLoopSource), String> {
         CGEventTapOptions::Default,
         vec![CGEventType::KeyDown],
         move |_, _, event| {
-            let mode = current();
-            if mode == Mode::Off || !(event.get_flags() & modifiers).is_empty() {
+            if !LISTENING.load(Ordering::SeqCst) || !(event.get_flags() & modifiers).is_empty() {
                 return CallbackResult::Keep;
             }
             let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
-            let pressed = match (mode, code) {
-                (_, ESCAPE) => Pressed::Escape,
-                (Mode::Question, code) => match DIGITS.iter().position(|digit| *digit == code) {
-                    Some(at) => Pressed::Digit(char::from(b'1' + at as u8)),
-                    None => return CallbackResult::Keep,
-                },
-                _ => return CallbackResult::Keep,
+            let pressed = if code == ESCAPE {
+                Pressed::Escape
+            } else if let Some(at) = DIGITS.iter().position(|digit| *digit == code) {
+                Pressed::Digit(char::from(b'1' + at as u8))
+            } else {
+                return CallbackResult::Keep;
             };
             if let Ok(mut queue) = QUEUE.lock() {
                 queue.push(pressed);

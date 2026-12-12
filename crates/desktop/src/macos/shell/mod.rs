@@ -134,10 +134,6 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
                     source.choose(&option);
                 }
             }
-            Input::Draw => {
-                let on = shown.overlay.is_none();
-                shown.draw(on, mtm);
-            }
             Input::Open => {
                 shown.island.enter(Entry::Click);
                 shown.show(mtm);
@@ -154,16 +150,11 @@ fn handle(source: &mut impl Watch, front: &Shared, inputs: Vec<Input>, mtm: Main
             Input::Escape => {
                 let open =
                     shown.island.chatting() || matches!(shown.island.view(), View::Question { .. });
+                shown.island.escape();
+                shown.show(mtm);
                 if open {
-                    shown.island.escape();
-                    shown.show(mtm);
                     drop(shown);
                     source.cancel();
-                } else if shown.overlay.is_some() {
-                    shown.draw(false, mtm);
-                } else {
-                    shown.island.escape();
-                    shown.show(mtm);
                 }
             }
         }
@@ -193,11 +184,8 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             }
             shown.show(mtm);
         }
-        let (drawing, hint) = {
-            let shown = front.borrow();
-            (shown.overlay.is_some(), shown.island.hint())
-        };
-        if let Some(status) = bar.render(&shell, drawing, &hint, source.remembered(), now, mtm) {
+        let hint = front.borrow().island.hint();
+        if let Some(status) = bar.render(&shell, &hint, source.remembered(), now, mtm) {
             println!("Status: {}", status::word(status));
         }
         if !placed
@@ -213,15 +201,9 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
         }
         let mut inputs = Vec::new();
         let woke = pump(SLICE, mtm, |event| {
-            let mut shown = front.borrow_mut();
+            let shown = front.borrow();
             if let Some(input) = shown.panel.click(event).or_else(|| shown.panel.key(event)) {
                 inputs.push(input);
-            }
-            if let Some(overlay) = shown.overlay.as_mut()
-                && let Some(added) = overlay.event(event)
-            {
-                let marks = overlay.drawing().marks().len();
-                println!("Draw: stroke marked {added} new · {marks} marked");
             }
         });
         if let Some(woke) = woke
@@ -269,11 +251,6 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
                 }
                 target::Action::Forget(index) => source.forget(Some(index)),
                 target::Action::ForgetAll => source.forget(None),
-                target::Action::Draw => {
-                    let mut shown = front.borrow_mut();
-                    let on = shown.overlay.is_none();
-                    shown.draw(on, mtm);
-                }
                 target::Action::Chat => {
                     println!("Chat: from the menu");
                     let mut shown = front.borrow_mut();
@@ -323,9 +300,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
                 }
                 target::Action::Quit => {
                     target.unwatch();
-                    let mut shown = front.borrow_mut();
-                    shown.draw(false, mtm);
-                    shown.panel.close();
+                    front.borrow().panel.close();
                     window.close();
                     bar.remove();
                     println!("Quit");
@@ -359,14 +334,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
         }
         if jobs.due() && shell.may_offer(now) {
             shell.offering(true);
-            bar.render(
-                &shell,
-                drawing,
-                &hint,
-                source.remembered(),
-                Instant::now(),
-                mtm,
-            );
+            bar.render(&shell, &hint, source.remembered(), Instant::now(), mtm);
             let offered = jobs.offer(mtm);
             shell.offering(false);
             match offered {
@@ -410,14 +378,7 @@ async fn run(mut source: impl Watch, front: Shared, mtm: MainThreadMarker) -> Re
             continue;
         };
         shell.offering(true);
-        bar.render(
-            &shell,
-            drawing,
-            &hint,
-            source.remembered(),
-            Instant::now(),
-            mtm,
-        );
+        bar.render(&shell, &hint, source.remembered(), Instant::now(), mtm);
         println!("Status: {}", status::word(Status::Offering));
         let result = source.offer(due, mtm).await;
         shell.offering(false);

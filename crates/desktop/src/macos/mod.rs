@@ -1,6 +1,5 @@
 mod background;
 mod demonstrations;
-mod draw;
 mod finder;
 mod island;
 mod keyframes;
