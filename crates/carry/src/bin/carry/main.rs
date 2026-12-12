@@ -1,10 +1,13 @@
 mod keys;
 mod overlay;
-use carry::adapters::Desktop;
 use carry::{
-    Agent, Change, Decision, Key, Model, Observation, Surface, adapters::Browser, memory::Memory,
+    Agent, Change, Decision, Key, Model, Observation, Surface,
+    adapters::{Browser, Desktop},
+    memory::Memory,
+    trace::{Langfuse, Trace},
 };
-use std::time::Duration;
+use std::{sync::mpsc, time::Duration};
+use tokio::runtime::{Builder, Runtime};
 
 const USAGE: &str = "carry --browser SESSION [--item LABEL --match LABEL...] [--memory FILE] [--infer LABEL] [--trace] [--langfuse]\ncarry --app NAME --item LABEL --match LABEL... [--memory FILE] [--infer LABEL] [--trace] [--langfuse]\ncarry --memory FILE --forget";
 
@@ -54,10 +57,34 @@ fn options() -> Result<Options, &'static str> {
     Ok(opts)
 }
 
+fn runtime() -> Result<Runtime, &'static str> {
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Cannot start Carry")
+}
+
+fn delivery() -> Result<mpsc::SyncSender<Trace>, &'static str> {
+    let client = Langfuse::from_env()?;
+    let runtime = runtime()?;
+    let (sender, queue) = mpsc::sync_channel(32);
+    std::thread::Builder::new()
+        .name("langfuse".into())
+        .spawn(move || {
+            for trace in queue {
+                if let Err(error) = runtime.block_on(client.export(&trace)) {
+                    eprintln!("{error}");
+                }
+            }
+        })
+        .map_err(|_| "Cannot start Langfuse export")?;
+    Ok(sender)
+}
+
 async fn watch<S: Surface>(
     mut agent: Agent,
     surface: &mut S,
-    opts: Options,
+    report: impl Fn(Trace),
     mut idle: impl FnMut(&mut S),
     mut hint: impl FnMut(&mut S, &Observation, &[Change], Duration) -> Key,
 ) {
@@ -77,14 +104,7 @@ async fn watch<S: Surface>(
                 continue;
             }
         };
-        if opts.trace {
-            println!("{}", trace.json())
-        }
-        if opts.export
-            && let Err(error) = trace.export_if_configured().await
-        {
-            eprintln!("{error}")
-        }
+        report(trace)
     }
 }
 
@@ -118,10 +138,18 @@ fn run() -> Result<(), &'static str> {
         }
         Ok::<_, &'static str>(agent)
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| "Cannot start Carry")?;
+    let runtime = runtime()?;
+    let sender = opts.export.then(delivery).transpose()?;
+    let report = move |trace: Trace| {
+        if opts.trace {
+            println!("{}", trace.json())
+        }
+        if let Some(sender) = &sender
+            && sender.try_send(trace).is_err()
+        {
+            eprintln!("Langfuse export unavailable, dropped one trace")
+        }
+    };
     match (&opts.browser, &opts.app) {
         (Some(session), None) => {
             let mut browser =
@@ -129,7 +157,7 @@ fn run() -> Result<(), &'static str> {
             runtime.block_on(watch(
                 agent()?,
                 &mut browser,
-                opts,
+                report,
                 Browser::wait_for_change,
                 |s, o, c, t| s.hint(o, c, t),
             ));
@@ -145,7 +173,7 @@ fn run() -> Result<(), &'static str> {
                 runtime.block_on(watch(
                     agent,
                     &mut desktop,
-                    opts,
+                    report,
                     |_| std::thread::sleep(Duration::from_millis(120)),
                     |s, o, c, t| {
                         if let [single] = c {

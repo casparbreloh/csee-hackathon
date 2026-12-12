@@ -50,6 +50,22 @@ PAGE = b"""<!doctype html><meta charset="utf-8"><title>Print proofs</title>
 
 
 class Fixture(BaseHTTPRequestHandler):
+    holding_score = threading.Event()
+    release_score = threading.Event()
+    resumed = threading.Event()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/public/scores":
+            scores = {score["name"]: score["value"] for score in body}
+            if not self.holding_score.is_set() and scores.get("accepted") == 1:
+                self.holding_score.set()
+                self.release_score.wait(5)
+            if scores.get("accepted") == 0:
+                self.resumed.set()
+        self.send_response(202)
+        self.end_headers()
+
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -163,8 +179,9 @@ def exercise(home, url):
         run("open", url)
         listener = session+"-carry"
         run("connect",run("get","cdp-url")["cdpUrl"],name=listener)
-        live = subprocess.Popen([BINARY.parents[1] / "carry", "--browser", listener, "--trace", "--memory", "examples"],
-                                cwd=home, env=env, stdout=subprocess.PIPE, text=True)
+        live = subprocess.Popen([BINARY.parents[1] / "carry", "--browser", listener, "--trace", "--memory", "examples", "--langfuse"],
+                                cwd=home, env=dict(env, LANGFUSE_BASE_URL=url.removesuffix("/ticket"), LANGFUSE_PUBLIC_KEY="demo",
+                                                   LANGFUSE_SECRET_KEY="fixture"), stdout=subprocess.PIPE, text=True)
         for job in ("L-1", "L-2"):
             evaluate(f'job.textContent="{job}";reply.value="";reply.focus()')
             assert select.select([live.stdout],[],[],10)[0]
@@ -192,9 +209,11 @@ def exercise(home, url):
         result = json.loads(live.stdout.readline())
         assert result["outcome"] == "verified" and result["write"]["calls"] == 1
         print("PASS  real app observed two edits, rendered an inline hint and handled Tab")
+        assert Fixture.holding_score.wait(3)
         for number, action in [(4, "Escape"), (5, "T")]:
             evaluate(f'job.textContent="L-{number}";reply.value="";window.inputs=0;reply.focus()')
             wait_until(hint, True)
+            Fixture.release_score.set()
             run("press", action)
             wait_until(hint, False)
             assert select.select([live.stdout], [], [], 4)[0]
@@ -203,6 +222,8 @@ def exercise(home, url):
             assert result["outcome"] == ("dismissed" if number == 4 else "superseded")
             assert evaluate("reply.value").lower() == ("" if number == 4 else "t")
         print("PASS  Escape and typing clear the inline value without accepting")
+        assert Fixture.resumed.wait(3)
+        print("PASS  the next hint appears while a score is pending and export resumes")
 
         evaluate("""document.body.innerHTML='<table><thead><tr><th>Ticket<th>Kind<th>Queue</thead><tbody>'+
         ['F-1','F-2','F-3','F-4'].map(id=>'<tr><td>'+id+'<td>Loan<td><input id="'+id+'">').join('')+'</tbody></table>'""")
@@ -255,6 +276,7 @@ def exercise(home, url):
         assert evaluate("[zone.value,badge.value,written]") == ["East", "Guest", ["zone", "badge"]]
         print("PASS  consecutive Tabs write both fields once in preview order")
     finally:
+        Fixture.release_score.set()
         if live:
             live.terminate()
             live.wait(timeout=4)

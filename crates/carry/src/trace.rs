@@ -176,19 +176,6 @@ impl Trace {
         })
     }
 
-    pub async fn export_if_configured(&self) -> Result {
-        let settings = ["BASE_URL", "PUBLIC_KEY", "SECRET_KEY", "PROJECT_ID"].map(|key| {
-            env::var_os(format!("LANGFUSE_{key}")).map(|v| v.into_string().unwrap_or_default())
-        });
-        let client = match settings {
-            [None, None, None, None] => return Ok(()),
-            [Some(base), Some(pk), Some(sk), None] => Langfuse::new(&base, &pk, &sk)?,
-            [Some(base), None, Some(sk), Some(id)] => Langfuse::project(&base, &id, &sk)?,
-            _ => return Err(CONFIG),
-        };
-        client.export(self).await
-    }
-
     fn otlp(&self, env: &str) -> Value {
         let id = |i: usize| format!("{:016x}", self.seed ^ i as u64);
         let mut spans = Vec::new();
@@ -262,6 +249,17 @@ pub struct Langfuse {
 }
 
 impl Langfuse {
+    pub fn from_env() -> Result<Self> {
+        let settings = ["BASE_URL", "PUBLIC_KEY", "SECRET_KEY", "PROJECT_ID"].map(|key| {
+            env::var_os(format!("LANGFUSE_{key}")).map(|v| v.into_string().unwrap_or_default())
+        });
+        match settings {
+            [Some(base), Some(pk), Some(sk), None] => Self::new(&base, &pk, &sk),
+            [Some(base), None, Some(sk), Some(id)] => Self::project(&base, &id, &sk),
+            _ => Err(CONFIG),
+        }
+    }
+
     pub fn new(base: &str, public: &str, secret: &str) -> Result<Self> {
         Self::connect(base, public, secret, false)
     }
