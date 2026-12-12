@@ -28,6 +28,7 @@ tempfile = "3"
 agent-desktop-macos = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }
 objc2 = "0.6"
 core-graphics = "0.25"
+core-foundation = "0.10"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage",
     "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem",

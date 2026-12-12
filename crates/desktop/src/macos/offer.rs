@@ -82,6 +82,9 @@ pub(super) fn adapter(change: &Change) -> Result<Box<dyn Kind>> {
 }
 
 pub(super) fn bundle(app: &str) -> Option<String> {
+    if let Some(id) = ui::front_bundle(app) {
+        return Some(id);
+    }
     let running = NSWorkspace::sharedWorkspace().runningApplications();
     (0..running.count())
         .map(|i| running.objectAtIndex(i))

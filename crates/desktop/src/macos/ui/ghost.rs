@@ -20,6 +20,17 @@ pub(crate) struct Area {
     pub(crate) height: f64,
 }
 
+impl From<Rect> for Area {
+    fn from(rect: Rect) -> Self {
+        Self {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        }
+    }
+}
+
 impl Area {
     pub(crate) fn rect(&self) -> Rect {
         Rect {

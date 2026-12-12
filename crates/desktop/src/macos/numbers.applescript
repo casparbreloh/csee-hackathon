@@ -28,58 +28,61 @@ tell application id "com.apple.Numbers"
     end if
 
     try
-        if (count of documents) is 0 then return "error:No Numbers document is open"
         if operation is "focus" then
             if not frontmost then return ""
-            set book to front document
-            if bookID is not "" and id of book is not bookID then return ""
-            set candidates to {active sheet of book}
+            set bookKey to id of front document
+            if bookID is not "" and bookKey is not bookID then return ""
+            set nested to {tables of active sheet of document id bookKey}
         else
             if bookID is "" then
-                set book to front document
+                set bookKey to id of front document
             else
-                set book to first document whose id is bookID
+                set bookKey to bookID
             end if
-            set candidates to sheets of book
+            if tableName is "" then
+                set nested to tables of sheets of document id bookKey
+            else
+                set nested to (tables whose name is tableName) of sheets of document id bookKey
+            end if
         end if
         set found to {}
-        repeat with candidate in candidates
-            repeat with grid in tables of candidate
-                if tableName is "" or name of grid is tableName then set end of found to contents of grid
+        repeat with inner in nested
+            repeat with grid in inner
+                if operation is not "focus" or tableName is "" or name of grid is tableName then set end of found to contents of grid
             end repeat
         end repeat
         if (count of found) is 0 then return "error:No table named " & tableName
         if (count of found) > 1 then return "error:More than one table named " & tableName
+        set frame to ""
+        set measured to operation is "snapshot" or operation is "survey"
+        if measured then
+            try
+                if bookID is "" or id of document of front window is bookKey then set frame to "front"
+            end try
+        end if
         tell item 1 of found
-            if operation is "layout" then
-                set kept to missing value
-                try
-                    set kept to name of selection range
-                end try
-                set {tableLeft, tableTop} to position
-                set columnWidths to width of every column
-                set rowHeights to height of every row
-                set widths to {}
-                repeat with i from 1 to count of columnWidths
-                    set end of widths to (round ((item i of columnWidths) * 100))
-                end repeat
-                set heights to {}
-                repeat with i from 1 to count of rowHeights
-                    set end of heights to (round ((item i of rowHeights) * 100))
-                end repeat
-                set AppleScript's text item delimiters to ","
-                set widths to widths as text
-                set heights to heights as text
-                if kept is not missing value then
-                    try
-                        set selection range to range kept
-                    end try
+            if operation is "grid" or operation is "focus" or measured then
+                set layout to ""
+                if measured then
+                    set origin to ""
+                    if operation is "survey" then
+                        set kept to missing value
+                        try
+                            set kept to name of selection range
+                        end try
+                        if kept is not missing value then
+                            set origin to my joined(position, 100)
+                            try
+                                set selection range to range kept
+                            end try
+                        end if
+                    end if
+                    set columnWidths to width of every column
+                    set layout to origin & (character id 31) & my joined(columnWidths, 100) & (character id 31) & my joined(height of every row, 100) & (character id 31) & frame & (character id 31)
+                    set across to count of columnWidths
+                else
+                    set across to column count
                 end if
-                set AppleScript's text item delimiters to (character id 31)
-                return "layout:" & ({round (tableLeft * 100), round (tableTop * 100), widths, heights} as text)
-            end if
-            if operation is "grid" or operation is "focus" then
-                set across to column count
                 set flat to value of every cell
                 set texts to {}
                 repeat with entry in flat
@@ -88,10 +91,10 @@ tell application id "com.apple.Numbers"
                 if operation is "focus" then
                     set marker to "focus:" & (name of selection range)
                 else
-                    set marker to "grid:" & (id of book)
+                    set marker to operation & ":" & bookKey
                 end if
                 set AppleScript's text item delimiters to (character id 31)
-                return marker & (character id 31) & across & (character id 31) & (texts as text)
+                return marker & (character id 31) & layout & across & (character id 31) & (texts as text)
             end if
             if operation is not "write" then return "error:Unknown operation " & operation
             set {expectedRows, expectedColumns} to tableShape
@@ -123,9 +126,21 @@ tell application id "com.apple.Numbers"
         end tell
     on error message number code
         if operation is "focus" then return ""
+        if (count of documents) is 0 then return "error:No Numbers document is open"
         return "error:" & message
     end try
 end tell
+
+on joined(amounts, scale)
+    set scaled to {}
+    repeat with entry in amounts
+        set end of scaled to (round ((contents of entry) * scale))
+    end repeat
+    set AppleScript's text item delimiters to ","
+    set joinedText to scaled as text
+    set AppleScript's text item delimiters to ""
+    return joinedText
+end joined
 
 on cellText(entry)
     if entry is missing value then return ""

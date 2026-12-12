@@ -1,6 +1,6 @@
 use crate::{
     Routine, Target,
-    live::{Desk, Snapshot, position, revision},
+    live::{Desk, position, revision},
     text::same_label,
 };
 use serde_json::{Map, Value, json};
@@ -382,7 +382,6 @@ type Cells = BTreeMap<String, Delta>;
 type Fields = BTreeMap<String, (String, Delta)>;
 
 struct Built {
-    grid: Option<Vec<Vec<String>>>,
     examples: Vec<Value>,
     values: Map<String, Value>,
     target: Value,
@@ -441,7 +440,7 @@ impl Learned {
     }
 
     pub fn routine<D: Desk>(&self, item: &ItemKey, session: &str, desk: &mut D) -> Option<Routine> {
-        Some(self.build(item.as_str(), session, desk)?.routine)
+        Some(self.build(item.as_str(), session, desk)?.0)
     }
 
     pub(crate) fn build<D: Desk>(
@@ -449,9 +448,8 @@ impl Learned {
         item: &str,
         session: &str,
         desk: &mut D,
-    ) -> Option<Snapshot> {
+    ) -> Option<(Routine, u64)> {
         let Built {
-            grid,
             examples,
             values,
             target,
@@ -470,11 +468,7 @@ impl Learned {
             },
         });
         let revision = revision(&routine);
-        Some(Snapshot {
-            routine: serde_json::from_value(routine).ok()?,
-            revision,
-            grid,
-        })
+        Some((serde_json::from_value(routine).ok()?, revision))
     }
 
     fn change(&self, summary: &str, target: Value) -> Value {
@@ -580,7 +574,6 @@ impl Learned {
             })
             .collect::<Vec<_>>();
         Some(Built {
-            grid: Some(grid),
             complete: !ambiguous && json.len() >= MIN_EXAMPLES,
             examples: json,
             values: now,
@@ -635,7 +628,6 @@ impl Learned {
             .collect::<Vec<_>>();
         let focus = inputs.first()?["label"].clone();
         Some(Built {
-            grid: None,
             examples: json,
             values: Map::new(),
             target: json!({"kind": "text", "focus": focus, "fields": inputs}),
@@ -668,7 +660,6 @@ impl Learned {
             })
             .collect::<Vec<_>>();
         Some(Built {
-            grid: None,
             examples: json,
             values: Map::new(),
             target: json!({"kind": "file", "name": name, "from": from, "available": available}),

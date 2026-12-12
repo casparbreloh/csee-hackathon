@@ -582,11 +582,7 @@ async fn expiry_during_the_last_read_blocks_both_learned_cells() {
     let landing = on_row("R-3", 3_000);
     let deadline = landing.expires_at_ms;
     assert!(coordinator.land(landing));
-    let ready = coordinator.due(&mut bench, 3_100).unwrap();
-    let decision = Coordinator::decide(ready, None).await;
-    let staged = coordinator.settle(decision, &mut bench, |_| 3_100).unwrap();
-    staged.placement_grid(&mut Grid(bench.clone())).unwrap();
-    let offer = coordinator.present(staged, &mut bench, |_| 3_100).unwrap();
+    let offer = offered(&mut coordinator, &mut bench, 3_100).await.unwrap();
     let clock = bench.clone();
     let last_read = clock.reads() + 3;
     let (done, _) = coordinator.accept(
