@@ -75,6 +75,21 @@ impl Trace {
         (result, trace)
     }
 
+    pub fn scenario() -> Self {
+        Self {
+            id: Uuid::new_v4().simple().to_string(),
+            start: SystemTime::now(),
+            decision_time: Duration::ZERO,
+            model: "scenario".to_owned(),
+            usage: None,
+            demonstrations: 0,
+            recent: 0,
+            decision: "offer",
+            destination_index: None,
+            feedback: Feedback::None,
+        }
+    }
+
     pub async fn export_if_configured(&self) -> Result<(), ExportError> {
         if let Some(client) = Langfuse::from_env()? {
             client.export(self, None, &[]).await?;

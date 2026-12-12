@@ -2,12 +2,14 @@ mod draw;
 mod ghost;
 mod keys;
 mod preview;
+mod text;
 
 pub(crate) use self::{
     draw::{linger, show},
-    ghost::{Area, ghost},
-    keys::{accept, hold},
+    ghost::{Area, ghost, ghost_cells, note},
+    keys::{accept, frontmost, hold, hold_keys},
     preview::preview,
+    text::ghost_text,
 };
 use carry_agent::{Applied, Change, Plan, Question, Target, receipt};
 
@@ -31,6 +33,7 @@ pub(crate) struct Card {
 pub(crate) enum Pick {
     Primary,
     Alternative,
+    All,
 }
 
 const WIDTH: f64 = 420.;

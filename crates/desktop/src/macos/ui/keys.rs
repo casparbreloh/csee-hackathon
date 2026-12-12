@@ -37,6 +37,15 @@ pub(crate) fn hold(
     panels: Vec<Retained<NSPanel>>,
     alternative: bool,
 ) -> Result<Option<Pick>, Box<dyn Error>> {
+    hold_keys(app_id, panels, alternative, false)
+}
+
+pub(crate) fn hold_keys(
+    app_id: &str,
+    panels: Vec<Retained<NSPanel>>,
+    alternative: bool,
+    all: bool,
+) -> Result<Option<Pick>, Box<dyn Error>> {
     let accepted: Cell<Option<Option<Pick>>> = Cell::new(None);
     let modifiers = CGEventFlags::CGEventFlagCommand
         | CGEventFlags::CGEventFlagControl
@@ -56,16 +65,22 @@ pub(crate) fn hold(
             if accepted.get().is_some() {
                 return CallbackResult::Keep;
             }
-            let tab = matches!(kind, CGEventType::KeyDown)
-                && event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
-                    == i64::from(KeyCode::TAB)
+            let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+            let fresh = matches!(kind, CGEventType::KeyDown)
                 && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0
                 && frontmost(app_id);
+            let tab = fresh && code == i64::from(KeyCode::TAB);
+            let enter = fresh
+                && (code == i64::from(KeyCode::RETURN)
+                    || code == i64::from(KeyCode::ANSI_KEYPAD_ENTER));
             let held = event.get_flags() & modifiers;
-            let pick = match (tab, held) {
-                (true, held) if held.is_empty() => Some(Pick::Primary),
-                (true, held) if alternative && held == CGEventFlags::CGEventFlagAlternate => {
+            let pick = match (tab, enter, held) {
+                (true, _, held) if held.is_empty() => Some(Pick::Primary),
+                (true, _, held) if alternative && held == CGEventFlags::CGEventFlagAlternate => {
                     Some(Pick::Alternative)
+                }
+                (_, true, held) if all && held == CGEventFlags::CGEventFlagCommand => {
+                    Some(Pick::All)
                 }
                 _ => None,
             };
