@@ -13,11 +13,14 @@ use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
-    Pause,
+    Active,
     PauseHour,
-    Resume,
+    Draw,
     Permissions,
     Quit,
+    RunBackground,
+    ApplyJob,
+    DiscardJob,
     Colour(usize),
     Settings(usize),
 }
@@ -28,11 +31,14 @@ const SETTINGS: isize = 200;
 impl Action {
     pub(super) fn tag(self) -> isize {
         match self {
-            Self::Pause => 1,
+            Self::Active => 1,
             Self::PauseHour => 2,
-            Self::Resume => 3,
+            Self::Draw => 3,
             Self::Permissions => 4,
             Self::Quit => 5,
+            Self::RunBackground => 6,
+            Self::ApplyJob => 7,
+            Self::DiscardJob => 8,
             Self::Colour(index) => COLOUR + index as isize,
             Self::Settings(index) => SETTINGS + index as isize,
         }
@@ -40,11 +46,14 @@ impl Action {
 
     fn from_tag(tag: isize) -> Option<Self> {
         Some(match tag {
-            1 => Self::Pause,
+            1 => Self::Active,
             2 => Self::PauseHour,
-            3 => Self::Resume,
+            3 => Self::Draw,
             4 => Self::Permissions,
             5 => Self::Quit,
+            6 => Self::RunBackground,
+            7 => Self::ApplyJob,
+            8 => Self::DiscardJob,
             COLOUR..SETTINGS => Self::Colour((tag - COLOUR) as usize),
             SETTINGS.. => Self::Settings((tag - SETTINGS) as usize),
             _ => return None,

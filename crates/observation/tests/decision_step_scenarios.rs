@@ -64,6 +64,26 @@ async fn recorded_responses_are_validated_again() {
 }
 
 #[tokio::test]
+async fn both_live_and_recorded_selections_require_named_fields() {
+    let replay = DecisionReplay::at_decision();
+    for reply in [
+        r#"["select","vendor_review",["session:1"]]"#,
+        r#"{"kind":0,"branch":"vendor_review","evidence_ids":["session:1"]}"#,
+    ] {
+        let provider = ScriptedProvider::new(reply);
+        let live = replay.evaluate(Some(&provider)).await;
+        let recorded = replay.replay(&provider.recording());
+        assert_eq!(
+            [live, recorded],
+            [
+                DecisionOutcome::Hold(HoldReason::InvalidResponse),
+                DecisionOutcome::Hold(HoldReason::InvalidResponse)
+            ]
+        );
+    }
+}
+
+#[tokio::test]
 async fn omitted_provider_disables_the_step() {
     DecisionReplay::at_decision()
         .should_hold(None, HoldReason::Disabled)

@@ -8,7 +8,10 @@ use super::{
 use carry_agent::{
     Adapter, Change, OfferExit, Plan, Proposal, Step, Target, Trace, receipt, text::Text,
 };
-use carry_desktop::marker::{Spot, place};
+use carry_desktop::{
+    marker::{Spot, place},
+    preview::Targets,
+};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSWorkspace;
 use std::{
@@ -31,7 +34,13 @@ impl Adapter for Fill {
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool> {
-        self.0.apply(change).map_err(|e| e.to_string().into())
+        self.apply_if(change, &mut || true)
+    }
+
+    fn apply_if(&mut self, change: &Change, current: &mut dyn FnMut() -> bool) -> Result<bool> {
+        self.0
+            .apply_if(change, current)
+            .map_err(|e| e.to_string().into())
     }
 
     fn holds(&mut self, change: &Change) -> Result<bool> {
@@ -184,8 +193,10 @@ pub(super) fn shown(
     (ghosts, stops)
 }
 
-pub(super) fn locate(change: &Change) -> Option<Vec<Option<Area>>> {
-    adapter(change).ok()?.locate(change).ok()
+pub(super) fn retained(
+    mut targets: Targets<Box<dyn Kind>>,
+) -> impl FnMut(&Change) -> Result<Box<dyn Adapter<Error = Box<dyn Error>>>> {
+    move |change| Ok(targets.take(change)?)
 }
 
 pub(super) fn staged(change: &Change, areas: &[Option<Area>], mtm: MainThreadMarker) -> Offer {
@@ -298,7 +309,7 @@ impl Staged {
                 offer.close();
                 approval.end(OfferExit::TimedOut);
             }
-            Pick::Interrupted => {
+            Pick::Interrupted | Pick::Talk => {
                 println!("Interrupted");
                 offer.close();
             }

@@ -6,10 +6,10 @@
 
 <!-- Reviewers read this before the diff. Delete lines that do not apply. -->
 
-- **Scenario:** the test in `tests/` that failed before this change and passes now
+- **Scenario:** the test in the owning crate’s `tests/` directory that failed before this change and passes now
 - **macOS:** recording or screenshot of the demo with fictional data, including dismissal and the read-back after Tab
 - **Model:** replay of held-out cases with future events hidden: accuracy, interruptions and latency before and after
-- **Checks:** fmt, ast-grep, clippy, test, doc and the inspector suite
+- **Checks:** fmt, ast-grep, clippy, test, doc the Inspector and headless browser suites, and one-use approval checks
 
 ## Lessons encoded
 

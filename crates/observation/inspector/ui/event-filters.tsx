@@ -4,7 +4,7 @@ import { sourceLabel } from './observation';
 import { emptyFilters, type Filters } from './use-inspector';
 
 export function EventFilters({ filters, apps, kinds, onChange }: { filters: Filters; apps: string[]; kinds: string[]; onChange(filters: Filters): void }) {
-  const choices = (values: string[], selected: string | null) => [...new Set(selected ? [...values, selected] : values)].sort();
+  const choices = (values: string[], selected: string | null) => [...new Set(selected ? [...values, selected] : values)].sort((a, b) => a.localeCompare(b));
   return <section className="mb-5 flex flex-wrap items-center gap-2.5" aria-label="Event filters">
     <TextInput className="w-full sm:max-w-120 sm:flex-1" aria-label="Search events" placeholder="Search events…" leftSection={<IconSearch size={16}/>} value={filters.search} onChange={event => onChange({ ...filters, search: event.currentTarget.value })}/>
     <Select className="w-36 lg:w-44" aria-label="Filter by app" placeholder="All apps" data={choices(apps, filters.app)} value={filters.app} onChange={app => onChange({ ...filters, app })} clearable/>

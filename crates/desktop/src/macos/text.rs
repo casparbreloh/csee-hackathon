@@ -15,6 +15,7 @@ use carry_agent::{
     Change, Field, Target,
     text::{Form, Slot, fields, same_label},
 };
+use carry_desktop::draw::{Element, Spot};
 use objc2::MainThreadMarker;
 use std::{
     error::Error,
@@ -72,6 +73,38 @@ fn collect(node: &AccessibilityNode, found: &mut Vec<Found>) {
     }
     for child in &node.children {
         collect(child, found);
+    }
+}
+
+fn file_name(node: &AccessibilityNode) -> Option<String> {
+    if node.role == "textfield" || node.role == "statictext" {
+        let name = node
+            .identity
+            .value
+            .as_deref()
+            .or(node.identity.name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        if let Some(name) = name {
+            return Some(name.to_owned());
+        }
+    }
+    node.children.iter().find_map(file_name)
+}
+
+fn rows(node: &AccessibilityNode, spots: &mut Vec<Spot>) {
+    if matches!(node.role.as_str(), "row" | "treeitem")
+        && let Some(rect) = node.presentation.bounds.and_then(area)
+        && let Some(name) = file_name(node)
+    {
+        spots.push(Spot {
+            element: Element::File { name },
+            rect: rect.rect(),
+        });
+        return;
+    }
+    for child in &node.children {
+        rows(child, spots);
     }
 }
 
@@ -133,6 +166,46 @@ impl Accessibility {
         }
         self.found = found;
         Ok(())
+    }
+
+    pub(super) fn spots(&mut self) -> Result<Vec<Spot>> {
+        self.read()?;
+        Ok(self
+            .found
+            .iter()
+            .filter(|entry| !entry.slot.secure)
+            .filter_map(|entry| {
+                Some(Spot {
+                    element: Element::Field {
+                        label: entry.slot.label.clone(),
+                    },
+                    rect: entry.bounds.and_then(area)?.rect(),
+                })
+            })
+            .collect())
+    }
+
+    pub(super) fn files(&mut self) -> Result<Vec<Spot>> {
+        let options = TreeOptions {
+            include_bounds: true,
+            interactive_only: false,
+            max_depth: 40,
+            ..TreeOptions::default()
+        };
+        let target = SnapshotTarget {
+            app_name: self.app.as_deref(),
+            window_id: None,
+        };
+        let result = snapshot::run_with_context(
+            &self.desktop,
+            &options,
+            &target,
+            &self.context,
+            SNAPSHOT_MS,
+        )?;
+        let mut spots = Vec::new();
+        rows(&result.tree, &mut spots);
+        Ok(spots)
     }
 
     pub(super) fn locate(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {

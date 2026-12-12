@@ -1,10 +1,13 @@
 use crate::{
-    Change, Executed, Matcher, OfferExit, Prepared, Routine, RoutineOffer, Trace,
-    learn::{self, Landing, Learned, ObservedEdit},
+    Applied, Change, Executed, Matcher, OfferExit, Outcome, Prepared, Routine, RoutineOffer,
+    Target, Trace,
+    learn::{self, ItemKey, Landing, Learned, ObservedEdit, Place},
+    request::{self, Held, Reads, Request},
     text::Slot,
     text::same_label,
 };
 use carry_observation::{
+    changes::{ChangeEvent, Presence, Spot},
     event_workflow::{SignalValue, Workflow},
     live_source::{Trigger, WatchConfig},
     request_profiles::RequestProfiles,
@@ -16,10 +19,15 @@ use std::{
     hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
+    sync::{Arc, Weak},
 };
 
 const REMEMBERED: usize = 256;
 const LEARNED: &str = "learned";
+const REQUESTED: &str = "request";
+const REQUEST_MS: u64 = 60_000;
+const LANDING_MS: u64 = 30_000;
+const ECHO_MS: u64 = 60_000;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -232,13 +240,48 @@ impl RoutineTemplate {
         self.slots.first().map_or("", SlotTemplate::app)
     }
 
+    pub fn routine<D: Desk>(&self, item: &str, desk: &mut D) -> Option<Routine> {
+        self.build(item, &self.workflow_id, desk)
+            .map(|(routine, _)| routine)
+    }
+
+    pub fn pending<D: Desk>(&self, desk: &mut D) -> Result<Vec<String>, D::Error> {
+        let grid = desk.table(&self.history.app, &self.history.table)?;
+        let Some((header, rows)) = grid.split_first() else {
+            return Ok(Vec::new());
+        };
+        let at = |names: Vec<&str>| -> Option<Vec<usize>> {
+            names
+                .into_iter()
+                .map(|name| position(header, name))
+                .collect()
+        };
+        let (Some(facts), Some(targets)) = (
+            at(self.history.facts.iter().map(String::as_str).collect()),
+            at(self.slots.iter().flat_map(SlotTemplate::columns).collect()),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let filled =
+            |row: &[String], at: usize| row.get(at).is_some_and(|value| !value.trim().is_empty());
+        Ok(rows
+            .iter()
+            .filter(|row| {
+                row.first().is_some_and(|key| !key.trim().is_empty())
+                    && facts.iter().all(|&at| filled(row, at))
+                    && targets.iter().any(|&at| !filled(row, at))
+            })
+            .map(|row| row[0].clone())
+            .collect())
+    }
+
     fn reads_focus(&self) -> bool {
         self.slots
             .iter()
             .any(|slot| matches!(slot, SlotTemplate::Text { .. }))
     }
 
-    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Vec<u8>, u64)> {
+    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Routine, u64)> {
         let History {
             app,
             table,
@@ -275,10 +318,8 @@ impl RoutineTemplate {
         let (Some(row), None) = (current.next(), current.next()) else {
             return None;
         };
-        let lookup = |row: &[String]| {
-            let header = header.to_vec();
-            let row = row.to_vec();
-            move |name: &str| position(&header, name).map_or_else(String::new, |at| text(&row, at))
+        let lookup = |row: &[String], name: &str| {
+            position(header, name).map_or_else(String::new, |at| text(row, at))
         };
         let examples = rows
             .iter()
@@ -295,7 +336,7 @@ impl RoutineTemplate {
                     "item": key,
                     "facts": map(other, &facts),
                     "values": map(other, &values),
-                    "changes": self.slots.iter().map(|slot| slot.example(table, &key, lookup(other))).collect::<Vec<_>>(),
+                    "changes": self.slots.iter().map(|slot| slot.example(table, &key, |name| lookup(other, name))).collect::<Vec<_>>(),
                 })
             })
             .collect::<Vec<_>>();
@@ -308,7 +349,7 @@ impl RoutineTemplate {
                     "item": item,
                     "handle": format!("slot-{index}"),
                     "app": slot.app(),
-                    "target": slot.current(table, item, lookup(row), desk)?,
+                    "target": slot.current(table, item, |name| lookup(row, name), desk)?,
                 }))
             })
             .collect::<Option<Vec<_>>>()?;
@@ -319,9 +360,7 @@ impl RoutineTemplate {
                 "facts": map(row, &facts), "values": map(row, &values), "slots": slots,
             },
         });
-        let bytes = serde_json::to_vec(&routine).ok()?;
-        Routine::from_json(&bytes).ok()?;
-        Some((bytes, revision(row)))
+        Some((serde_json::from_value(routine).ok()?, revision(row)))
     }
 }
 
@@ -329,6 +368,7 @@ impl RoutineTemplate {
 enum Source {
     Workflow(RoutineTemplate),
     Learned(Learned),
+    Request(Box<Request>),
 }
 
 impl Source {
@@ -336,6 +376,7 @@ impl Source {
         match self {
             Self::Workflow(template) => template.anchor(),
             Self::Learned(learned) => learned.app(),
+            Self::Request(request) => request.focus.app().unwrap_or_default(),
         }
     }
 
@@ -343,6 +384,7 @@ impl Source {
         match self {
             Self::Workflow(template) => template.reads_focus(),
             Self::Learned(learned) => learned.reads_focus(),
+            Self::Request(_) => true,
         }
     }
 
@@ -350,18 +392,34 @@ impl Source {
         match self {
             Self::Workflow(template) => template.model,
             Self::Learned(_) => false,
+            Self::Request(_) => true,
         }
     }
 
-    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Vec<u8>, u64)> {
+    fn build<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<(Routine, u64)> {
         match self {
             Self::Workflow(template) => template.build(item, session, desk),
             Self::Learned(learned) => learned.build(item, session, desk),
+            Self::Request(_) => None,
         }
     }
 
     fn fresh<D: Desk>(&self, item: &str, session: &str, desk: &mut D) -> Option<Routine> {
-        Routine::from_json(&self.build(item, session, desk)?.0).ok()
+        Some(self.build(item, session, desk)?.0)
+    }
+}
+
+enum Fresh {
+    Routine(Option<Routine>),
+    Request(bool),
+}
+
+impl Fresh {
+    fn read(&self) -> bool {
+        match self {
+            Self::Routine(current) => current.is_some(),
+            Self::Request(held) => *held,
+        }
     }
 }
 
@@ -373,10 +431,34 @@ pub struct Evidence {
     pub evidence_event_ids: [String; 2],
 }
 
-#[derive(Clone, PartialEq, Eq)]
 struct Identity {
     item: String,
     session: String,
+    at_ms: u64,
+}
+
+impl Identity {
+    fn keeps(&self, incoming: &Self) -> bool {
+        self.at_ms > incoming.at_ms
+            || (self.session == incoming.session && self.item == incoming.item)
+    }
+
+    fn at(presence: &Presence) -> Option<Self> {
+        let item = match &presence.at {
+            Spot::Row { row_key, .. } => row_key.clone(),
+            Spot::Field { .. } => presence
+                .window
+                .as_ref()
+                .filter(|w| !w.trim().is_empty())?
+                .clone(),
+            Spot::File { name, .. } => learn::stem(name)?,
+        };
+        Some(Self {
+            item,
+            session: presence.session_id.clone(),
+            at_ms: presence.at_ms,
+        })
+    }
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -402,34 +484,82 @@ struct Context {
     deadline_ms: u64,
 }
 
+impl Context {
+    fn retirement(&self, generation: u64, now_ms: u64) -> Option<OfferExit> {
+        if self.generation != generation {
+            Some(OfferExit::Superseded)
+        } else if now_ms > self.deadline_ms {
+            Some(OfferExit::TimedOut)
+        } else {
+            None
+        }
+    }
+
+    fn valid(&self, generation: u64, now_ms: u64) -> bool {
+        self.retirement(generation, now_ms).is_none()
+    }
+}
+
 enum Work {
-    Build(Vec<u8>),
-    Prepared(Box<(Prepared, Trace)>),
+    Build(Routine),
+    Hear(Box<(Request, Reads)>),
+    Prepared(Box<(Bound, Trace)>),
+}
+
+enum Bound {
+    Routine(Box<Prepared>),
+    Request(Vec<Change>),
+}
+
+enum Hold {
+    Routine(Box<RoutineOffer>),
+    Request(Held),
 }
 
 pub struct Ready {
-    context: Context,
+    context: Arc<Context>,
     key: Key,
     work: Work,
 }
 
+impl Ready {
+    pub fn explicit(&self) -> bool {
+        matches!(self.context.source, Source::Request(_))
+    }
+}
+
 pub struct Decided {
-    context: Context,
+    context: Arc<Context>,
     key: Key,
-    prepared: Option<Prepared>,
+    prepared: Option<Bound>,
     trace: Option<Trace>,
 }
 
 struct Warm {
-    context: Context,
+    context: Arc<Context>,
     key: Key,
-    prepared: Prepared,
+    prepared: Bound,
     trace: Trace,
 }
 
+pub struct Staged {
+    key: Key,
+    offered: Offered,
+}
+
+impl Staged {
+    pub fn changes(&self) -> &[Change] {
+        self.offered.changes()
+    }
+
+    pub fn explicit(&self) -> bool {
+        self.offered.explicit()
+    }
+}
+
 pub struct Offered {
-    context: Context,
-    offer: RoutineOffer,
+    context: Arc<Context>,
+    offer: Hold,
     trace: Trace,
 }
 
@@ -439,17 +569,36 @@ pub enum Declined {
     Unread,
 }
 
+impl Hold {
+    fn end(self, exit: OfferExit) {
+        match self {
+            Self::Routine(offer) => offer.end(exit),
+            Self::Request(held) => held.end(exit),
+        }
+    }
+}
+
 impl Offered {
     pub fn changes(&self) -> &[Change] {
-        self.offer.changes()
+        match &self.offer {
+            Hold::Routine(offer) => offer.changes(),
+            Hold::Request(held) => held.changes(),
+        }
     }
 
     pub fn runs(&self) -> usize {
-        self.offer.runs()
+        match &self.offer {
+            Hold::Routine(offer) => offer.runs(),
+            Hold::Request(_) => 0,
+        }
     }
 
     pub fn app(&self) -> &str {
         self.context.source.anchor()
+    }
+
+    pub fn explicit(&self) -> bool {
+        matches!(self.context.source, Source::Request(_))
     }
 
     pub fn trace_id(&self) -> &str {
@@ -462,23 +611,156 @@ impl Offered {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Noticed {
+    Recorded,
+    Own,
+    Rejected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Mark {
+    Cell {
+        table: String,
+        row: String,
+        column: String,
+        before: Option<String>,
+        after: String,
+    },
+    Field {
+        label: String,
+        before: Option<String>,
+        after: String,
+    },
+    File {
+        name: String,
+        from: String,
+        to: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct Echo {
+    app: String,
+    mark: Mark,
+    from_ms: u64,
+}
+
+fn same_before(mark: &Option<String>, seen: &Option<String>) -> bool {
+    mark.as_ref()
+        .is_none_or(|before| before.as_str() == seen.as_deref().unwrap_or_default())
+}
+
+impl Echo {
+    fn of(change: &Change, at_ms: u64) -> Vec<Self> {
+        let marks: Vec<Mark> = match &change.target {
+            Target::Cells { table, row, values } => values
+                .iter()
+                .map(|cell| Mark::Cell {
+                    table: table.clone(),
+                    row: row.clone(),
+                    column: cell.column.clone(),
+                    before: cell.before.clone(),
+                    after: cell.value.clone(),
+                })
+                .collect(),
+            Target::Text { fields } => fields
+                .iter()
+                .map(|field| Mark::Field {
+                    label: field.label.clone(),
+                    before: field.before.clone(),
+                    after: field.value.clone(),
+                })
+                .collect(),
+            Target::File { name, from, to } => vec![Mark::File {
+                name: name.clone(),
+                from: from.clone(),
+                to: to.clone(),
+            }],
+        };
+        marks
+            .into_iter()
+            .map(|mark| Self {
+                app: change.app.clone(),
+                mark,
+                from_ms: at_ms,
+            })
+            .collect()
+    }
+
+    fn matches(&self, edit: &ObservedEdit) -> bool {
+        if edit.app != self.app
+            || edit.at_ms < self.from_ms
+            || edit.at_ms > self.from_ms.saturating_add(ECHO_MS)
+        {
+            return false;
+        }
+        match (&self.mark, &edit.target) {
+            (
+                Mark::Cell {
+                    table,
+                    row,
+                    column,
+                    before,
+                    after,
+                },
+                Target::Cells {
+                    table: seen,
+                    row: at,
+                    values,
+                },
+            ) => {
+                table == seen
+                    && row == at
+                    && values.iter().all(|cell| {
+                        cell.column == *column
+                            && cell.value == *after
+                            && same_before(before, &cell.before)
+                    })
+            }
+            (
+                Mark::Field {
+                    label,
+                    before,
+                    after,
+                },
+                Target::Text { fields },
+            ) => fields.iter().all(|field| {
+                same_label(&field.label, label)
+                    && field.value == *after
+                    && same_before(before, &field.before)
+            }),
+            (
+                Mark::File { name, from, to },
+                Target::File {
+                    name: n,
+                    from: f,
+                    to: t,
+                },
+            ) => name == n && from == f && to == t,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Coordinator {
     templates: Vec<RoutineTemplate>,
     pending: Option<Pending>,
     warm: Option<Warm>,
-    in_flight: Option<Identity>,
-    showing: Option<Identity>,
+    in_flight: Weak<Context>,
     generation: u64,
     decided: HashSet<Key>,
     order: VecDeque<Key>,
     links: VecDeque<(String, Evidence)>,
     history: learn::History,
+    session: Option<String>,
+    echoes: Vec<Echo>,
 }
 
-fn revision(row: &[String]) -> u64 {
+pub(crate) fn revision(value: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
-    row.hash(&mut hasher);
+    value.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -513,14 +795,14 @@ impl Coordinator {
         let identity = Identity {
             item: trigger.candidate.request_id.clone(),
             session: trigger.session_id.clone(),
+            at_ms: trigger
+                .facts
+                .iter()
+                .map(|fact| fact.observed_at_ms)
+                .max()
+                .unwrap_or_default(),
         };
-        let matched_ms = trigger
-            .facts
-            .iter()
-            .map(|fact| fact.observed_at_ms)
-            .max()
-            .unwrap_or_default();
-        if self.keeps(&identity, matched_ms) {
+        if self.keeps(&identity) {
             return true;
         }
         self.start(Pending {
@@ -548,6 +830,108 @@ impl Coordinator {
 
     pub fn forget(&mut self) {
         self.history.clear();
+        self.echoes.clear();
+    }
+
+    fn session(&mut self, id: &str) {
+        if self.session.as_deref() != Some(id) {
+            if self.session.is_some() {
+                self.forget();
+            }
+            self.session = Some(id.to_owned());
+        }
+    }
+
+    pub fn notice(&mut self, change: &ChangeEvent) -> Noticed {
+        self.session(&change.session_id);
+        let Some(edit) = ObservedEdit::from_change(change) else {
+            return Noticed::Rejected;
+        };
+        if let Some(at) = self.echoes.iter().position(|echo| echo.matches(&edit)) {
+            self.echoes.remove(at);
+            return Noticed::Own;
+        }
+        if self.record(edit) {
+            Noticed::Recorded
+        } else {
+            Noticed::Rejected
+        }
+    }
+
+    pub fn arrive<D: Desk>(&mut self, presence: &Presence, desk: &mut D) -> bool {
+        self.session(&presence.session_id);
+        let app = presence.app.name.as_str();
+        let Some(identity) = Identity::at(presence) else {
+            return false;
+        };
+        self.leave(app, &identity);
+        let place = match &presence.at {
+            Spot::Row { table, .. } => Place::Table(table.clone()),
+            Spot::File { folder, .. } => Place::Folder(folder.clone()),
+            Spot::Field { .. } => {
+                if !self.history.learns(app, "text") {
+                    return false;
+                }
+                if self.keeps(&identity) {
+                    return true;
+                }
+                let Ok(slots) = desk.fields(app) else {
+                    return false;
+                };
+                Place::Form(
+                    slots
+                        .into_iter()
+                        .filter(|slot| !slot.secure)
+                        .map(|slot| slot.label)
+                        .collect(),
+                )
+            }
+        };
+        self.land(Landing {
+            app: app.to_owned(),
+            place,
+            item: ItemKey::new(identity.item),
+            session_id: presence.session_id.clone(),
+            at_ms: presence.at_ms,
+            expires_at_ms: presence.at_ms.saturating_add(LANDING_MS),
+        })
+    }
+
+    pub fn check_presence(&mut self, presence: &Presence) {
+        if let Some(identity) = Identity::at(presence) {
+            self.leave(&presence.app.name, &identity);
+        }
+    }
+
+    fn leave(&mut self, app: &str, here: &Identity) {
+        let left = |source: &Source, identity: &Identity| {
+            matches!(source, Source::Learned(_)) && source.anchor() == app && !identity.keeps(here)
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| left(&p.source, &p.identity))
+            || self.in_flight.upgrade().is_some_and(|context| {
+                context.generation == self.generation && left(&context.source, &context.identity)
+            })
+        {
+            self.interrupt();
+        }
+    }
+
+    fn written<E>(&mut self, done: &Executed<E>, now_ms: u64) {
+        for (change, applied) in done.changes.iter().zip(&done.applied) {
+            if matches!(
+                applied,
+                Applied::Outcome(Outcome::Verified | Outcome::Unverified)
+            ) {
+                self.echoes.extend(Echo::of(change, now_ms));
+            }
+        }
+        self.echoes
+            .retain(|echo| echo.from_ms.saturating_add(ECHO_MS) >= now_ms);
+        let excess = self.echoes.len().saturating_sub(REMEMBERED);
+        self.echoes.drain(..excess);
     }
 
     pub fn land(&mut self, landing: Landing) -> bool {
@@ -557,8 +941,9 @@ impl Coordinator {
         let identity = Identity {
             item: landing.item.as_str().to_owned(),
             session: landing.session_id.clone(),
+            at_ms: landing.at_ms,
         };
-        if self.keeps(&identity, landing.at_ms) {
+        if self.keeps(&identity) {
             return true;
         }
         let evidence = Evidence {
@@ -577,21 +962,47 @@ impl Coordinator {
         true
     }
 
-    fn keeps(&self, identity: &Identity, at_ms: u64) -> bool {
-        self.in_flight.as_ref() == Some(identity)
-            || self.showing.as_ref() == Some(identity)
-            || self.pending.as_ref().is_some_and(|pending| {
-                pending.identity == *identity && pending.deadline_ms >= at_ms
-            })
-            || self.warm.as_ref().is_some_and(|warm| {
-                warm.context.identity == *identity && warm.context.deadline_ms >= at_ms
-            })
+    pub fn request(&mut self, request: Request) -> bool {
+        if !request.valid() {
+            return false;
+        }
+        let correcting = request.correcting();
+        let pending = Pending {
+            identity: Identity {
+                item: format!("{REQUESTED}-{}-{:x}", request.at_ms, request.revision()),
+                session: request.session_id.clone(),
+                at_ms: request.at_ms,
+            },
+            evidence: Evidence {
+                workflow_id: REQUESTED.to_owned(),
+                session_id: request.session_id.clone(),
+                cursor: request.at_ms,
+                evidence_event_ids: [String::new(), String::new()],
+            },
+            deadline_ms: request.at_ms.saturating_add(REQUEST_MS),
+            source: Source::Request(Box::new(request)),
+            tried: false,
+        };
+        if correcting {
+            self.warm = None;
+            self.pending = Some(pending);
+        } else {
+            self.start(pending);
+        }
+        true
+    }
+
+    fn keeps(&self, identity: &Identity) -> bool {
+        self.pending.as_ref().is_some_and(|pending| {
+            pending.identity.keeps(identity) && pending.deadline_ms >= identity.at_ms
+        }) || self.in_flight.upgrade().is_some_and(|context| {
+            context.identity.keeps(identity) && context.valid(self.generation, identity.at_ms)
+        })
     }
 
     fn start(&mut self, pending: Pending) {
         self.generation += 1;
         self.warm = None;
-        self.showing = None;
         self.pending = Some(pending);
     }
 
@@ -609,8 +1020,6 @@ impl Coordinator {
     pub fn interrupt(&mut self) {
         self.pending = None;
         self.warm = None;
-        self.in_flight = None;
-        self.showing = None;
         self.generation += 1;
     }
 
@@ -623,7 +1032,7 @@ impl Coordinator {
 
     pub fn due<D: Desk>(&mut self, desk: &mut D, now_ms: u64) -> Option<Ready> {
         if let Some(warm) = &self.warm {
-            if now_ms > warm.context.deadline_ms || warm.context.generation != self.generation {
+            if !warm.context.valid(self.generation, now_ms) {
                 self.warm = None;
             } else if !desk.frontmost(warm.context.source.anchor()) {
                 return None;
@@ -634,7 +1043,6 @@ impl Coordinator {
                     prepared,
                     trace,
                 } = self.warm.take()?;
-                self.in_flight = Some(context.identity.clone());
                 return Some(Ready {
                     context,
                     key,
@@ -655,7 +1063,20 @@ impl Coordinator {
             pending.tried = true;
         }
         let Identity { item, session, .. } = &pending.identity;
-        let (routine, revision) = pending.source.build(item, session, desk)?;
+        let (work, revision) = if let Source::Request(request) = source {
+            let Some(reads) = Reads::take(&request.focus, desk) else {
+                self.pending = None;
+                return None;
+            };
+            let revision = request.revision();
+            (
+                Work::Hear(Box::new((request.as_ref().clone(), reads))),
+                revision,
+            )
+        } else {
+            let (routine, revision) = source.build(item, session, desk)?;
+            (Work::Build(routine), revision)
+        };
         let key = Key {
             item: item.clone(),
             session: session.clone(),
@@ -665,61 +1086,46 @@ impl Coordinator {
         if self.decided.contains(&key) {
             return None;
         }
-        self.in_flight = Some(pending.identity.clone());
-        Some(Ready {
-            context: Context {
-                generation: self.generation,
-                source: pending.source,
-                identity: pending.identity,
-                evidence: pending.evidence,
-                deadline_ms: pending.deadline_ms,
-            },
-            key,
-            work: Work::Build(routine),
-        })
+        let context = Arc::new(Context {
+            generation: self.generation,
+            source: pending.source,
+            identity: pending.identity,
+            evidence: pending.evidence,
+            deadline_ms: pending.deadline_ms,
+        });
+        self.in_flight = Arc::downgrade(&context);
+        Some(Ready { context, key, work })
     }
 
     pub async fn decide(ready: Ready, model: Option<Matcher<'_>>) -> Decided {
         let Ready { context, key, work } = ready;
-        let routine = match work {
+        let (result, trace) = match work {
             Work::Prepared(warm) => {
                 let (prepared, trace) = *warm;
-                return Decided {
-                    context,
-                    key,
-                    prepared: Some(prepared),
-                    trace: Some(trace),
-                };
+                (Ok(Some(prepared)), trace)
             }
-            Work::Build(routine) => routine,
+            Work::Hear(heard) => {
+                let (request, reads) = *heard;
+                let (intent, trace) = request::hear(&request, &reads, model).await;
+                let changes = request::changes(&request.focus, &intent);
+                (Ok(changes.map(Bound::Request)), trace)
+            }
+            Work::Build(routine) => {
+                let fallback = model
+                    .filter(|m| context.source.model() && matches!(m, Matcher::Description { .. }));
+                let (result, trace) =
+                    Trace::prepare_with_fallback(Matcher::Identity, fallback, routine).await;
+                (
+                    result.map(|prepared| prepared.map(|p| Bound::Routine(Box::new(p)))),
+                    trace,
+                )
+            }
         };
-        let attempts = [
-            Some(Matcher::Identity),
-            model.filter(|_| context.source.model()),
-        ];
-        let mut outcome = (None, None);
-        for matcher in attempts.into_iter().flatten() {
-            let Ok(parsed) = Routine::from_json(&routine) else {
-                break;
-            };
-            let (result, trace) = Trace::prepare_routine(matcher, parsed).await;
-            match result {
-                Ok(Some(prepared)) => {
-                    outcome = (Some(prepared), Some(trace));
-                    break;
-                }
-                Ok(None) => outcome = (None, Some(trace)),
-                Err(_) => {
-                    outcome = (None, None);
-                    break;
-                }
-            }
-        }
         Decided {
             context,
             key,
-            prepared: outcome.0,
-            trace: outcome.1,
+            trace: result.is_ok().then_some(trace),
+            prepared: result.ok().flatten(),
         }
     }
 
@@ -738,17 +1144,15 @@ impl Coordinator {
         &mut self,
         decided: Decided,
         desk: &mut D,
-        now_ms: u64,
-    ) -> Option<Offered> {
+        mut sync: impl FnMut(&mut Self) -> u64,
+    ) -> Option<Staged> {
         let Decided {
             context,
             key,
             prepared,
             trace,
         } = decided;
-        if self.in_flight.as_ref() == Some(&context.identity) {
-            self.in_flight = None;
-        }
+        let now_ms = sync(self);
         let mut trace = trace?;
         let Some(prepared) = prepared else {
             if context.generation == self.generation {
@@ -756,7 +1160,7 @@ impl Coordinator {
             }
             return None;
         };
-        if context.generation != self.generation || now_ms > context.deadline_ms {
+        if !context.valid(self.generation, now_ms) {
             return None;
         }
         let anchor = context.source.anchor();
@@ -770,11 +1174,16 @@ impl Coordinator {
             return None;
         }
         let Identity { item, session, .. } = &context.identity;
-        let Some(current) = context.source.fresh(item, session, desk) else {
-            self.remember(key);
-            return None;
+        let current = match &prepared {
+            Bound::Routine(_) => Fresh::Routine(context.source.fresh(item, session, desk)),
+            Bound::Request(changes) => Fresh::Request(request::fresh(changes, desk) == Ok(true)),
         };
-        if !desk.frontmost(anchor) {
+        let lost_focus = current.read() && !desk.frontmost(anchor);
+        let now_ms = sync(self);
+        if !context.valid(self.generation, now_ms) {
+            return None;
+        }
+        if lost_focus {
             self.warm = Some(Warm {
                 context,
                 key,
@@ -783,57 +1192,132 @@ impl Coordinator {
             });
             return None;
         }
-        let Some(offer) = trace.confirm(prepared, current) else {
-            self.remember(key);
-            return None;
+        let offer = match (prepared, current) {
+            (Bound::Routine(prepared), Fresh::Routine(current)) => {
+                Hold::Routine(Box::new(trace.confirm(*prepared, current)?))
+            }
+            (Bound::Request(changes), Fresh::Request(true)) => {
+                Hold::Request(Held::new(trace.resolution(), changes))
+            }
+            _ => return None,
         };
-        self.remember(key);
-        self.showing = Some(context.identity.clone());
-        self.links
-            .push_back((trace.id().to_owned(), context.evidence.clone()));
-        if self.links.len() > REMEMBERED {
-            self.links.pop_front();
-        }
-        Some(Offered {
-            context,
-            offer,
-            trace,
+        Some(Staged {
+            key,
+            offered: Offered {
+                context,
+                offer,
+                trace,
+            },
         })
     }
 
-    pub fn end(&mut self, offered: Offered, exit: OfferExit) -> Trace {
-        self.close(&offered);
-        offered.end(exit)
+    fn current(
+        &mut self,
+        context: &Context,
+        desk: &mut impl Desk,
+        sync: impl FnOnce(&mut Self) -> u64,
+    ) -> Option<u64> {
+        let focused = desk.frontmost(context.source.anchor());
+        let now_ms = sync(self);
+        (focused && context.valid(self.generation, now_ms)).then_some(now_ms)
     }
 
-    fn close(&mut self, offered: &Offered) {
-        if self.showing.as_ref() == Some(&offered.context.identity) {
-            self.showing = None;
+    pub fn present(
+        &mut self,
+        staged: Staged,
+        desk: &mut impl Desk,
+        sync: impl FnOnce(&mut Self) -> u64,
+    ) -> Option<Offered> {
+        let Staged { key, offered } = staged;
+        self.current(&offered.context, desk, sync)?;
+        self.remember(key);
+        if offered.explicit() {
+            return Some(offered);
         }
+        self.links.push_back((
+            offered.trace_id().to_owned(),
+            offered.context.evidence.clone(),
+        ));
+        if self.links.len() > REMEMBERED {
+            self.links.pop_front();
+        }
+        Some(offered)
+    }
+
+    pub fn retirement(
+        &mut self,
+        offered: &Offered,
+        sync: impl FnOnce(&mut Self) -> u64,
+    ) -> Option<OfferExit> {
+        let now_ms = sync(self);
+        offered.context.retirement(self.generation, now_ms)
+    }
+
+    pub fn end(&mut self, offered: Offered, exit: OfferExit) -> Trace {
+        if self.in_flight.ptr_eq(&Arc::downgrade(&offered.context)) {
+            self.in_flight = Weak::new();
+        }
+        offered.end(exit)
     }
 
     pub fn accept<'s, D: Desk, E: 's>(
         &mut self,
         offered: Offered,
         desk: &mut D,
+        mut sync: impl FnMut(&mut Self) -> u64,
         adapter: impl FnMut(&Change) -> Result<Box<dyn crate::Adapter<Error = E> + 's>, E>,
     ) -> (Result<Executed<E>, Declined>, Trace) {
-        self.close(&offered);
         let Offered {
             context,
             offer,
             trace,
         } = offered;
-        if context.generation != self.generation {
+        let Some(now_ms) = self.current(&context, desk, &mut sync) else {
+            offer.end(OfferExit::ContextChanged);
+            return (Err(Declined::Changed), trace);
+        };
+        let offer = match offer {
+            Hold::Routine(offer) => offer,
+            Hold::Request(held) => {
+                let fresh = request::fresh(held.changes(), desk);
+                if self.current(&context, desk, &mut sync).is_none() {
+                    held.end(OfferExit::ContextChanged);
+                    return (Err(Declined::Changed), trace);
+                }
+                let result = match fresh {
+                    Err(()) => {
+                        held.end(OfferExit::RefreshError);
+                        Err(Declined::Unread)
+                    }
+                    Ok(false) => {
+                        held.end(OfferExit::ContextChanged);
+                        Err(Declined::Changed)
+                    }
+                    Ok(true) => Ok(held.accept_if(adapter, &mut || {
+                        self.current(&context, desk, &mut sync).is_some()
+                    })),
+                };
+                return (result, trace);
+            }
+        };
+        let Identity { item, session, .. } = &context.identity;
+        let current = context.source.fresh(item, session, desk);
+        if self.current(&context, desk, &mut sync).is_none() {
             offer.end(OfferExit::ContextChanged);
             return (Err(Declined::Changed), trace);
         }
-        let Identity { item, session, .. } = &context.identity;
-        let Some(current) = context.source.fresh(item, session, desk) else {
+        let Some(current) = current else {
             offer.end(OfferExit::RefreshError);
             return (Err(Declined::Unread), trace);
         };
-        let result = offer.accept(&current, adapter).ok_or(Declined::Changed);
+        let result = offer
+            .accept_if(&current, adapter, &mut || {
+                self.current(&context, desk, &mut sync).is_some()
+            })
+            .ok_or(Declined::Changed);
+        if let Ok(done) = &result {
+            self.written(done, now_ms);
+        }
         (result, trace)
     }
 }
@@ -843,7 +1327,10 @@ impl Coordinator {
 struct ConfigFile {
     #[serde(default)]
     profiles: Option<PathBuf>,
+    #[serde(default)]
     workflows: Vec<Pair>,
+    #[serde(default)]
+    learn: bool,
 }
 
 #[derive(Deserialize)]
@@ -857,6 +1344,7 @@ pub struct LiveConfig {
     profiles: RequestProfiles,
     workflows: Vec<(String, Workflow)>,
     templates: Vec<RoutineTemplate>,
+    learn: bool,
 }
 
 fn invalid(message: String) -> io::Error {
@@ -872,8 +1360,10 @@ impl LiveConfig {
             Some(profiles) => RequestProfiles::load(&base.join(profiles))?,
             None => RequestProfiles::default(),
         };
-        if file.workflows.is_empty() {
-            return Err(invalid("a live config needs at least one workflow".into()));
+        if file.workflows.is_empty() && !file.learn {
+            return Err(invalid(
+                "a live config needs at least one workflow or \"learn\": true".into(),
+            ));
         }
         let mut workflows = Vec::new();
         let mut templates = Vec::new();
@@ -909,7 +1399,12 @@ impl LiveConfig {
             profiles,
             workflows,
             templates,
+            learn: file.learn,
         })
+    }
+
+    pub fn learns(&self) -> bool {
+        self.learn
     }
 
     pub fn workflow_ids(&self) -> Vec<&str> {

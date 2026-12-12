@@ -24,6 +24,25 @@ pub struct Recent {
     pub at: Instant,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Background {
+    Running { step: usize, of: usize },
+    Ready { changes: usize, title: String },
+    Failed(String),
+}
+
+impl Background {
+    pub fn line(&self) -> String {
+        match self {
+            Self::Running { step: 0, .. } => "Background · starting".into(),
+            Self::Running { step, of } => format!("Background · step {step}/{of}"),
+            Self::Ready { changes: 1, .. } => "1 change ready · ⇥ tab".into(),
+            Self::Ready { changes, .. } => format!("{changes} changes ready · ⇥ tab"),
+            Self::Failed(reason) => format!("Background job failed: {reason}"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pause {
     Indefinite,
@@ -37,6 +56,7 @@ pub struct Shell {
     pause: Option<Pause>,
     failure: Option<String>,
     note: Option<String>,
+    background: Option<Background>,
     recent: VecDeque<Recent>,
 }
 
@@ -48,6 +68,7 @@ impl Shell {
             pause: None,
             failure: None,
             note: None,
+            background: None,
             recent: VecDeque::with_capacity(RECENT),
         }
     }
@@ -58,6 +79,19 @@ impl Shell {
             Some(Pause::Indefinite) => true,
             Some(Pause::Until(until)) => now < until,
         }
+    }
+
+    pub fn active(&self, now: Instant) -> bool {
+        !self.paused(now)
+    }
+
+    pub fn toggle(&mut self, now: Instant) -> bool {
+        if self.active(now) {
+            self.pause();
+        } else {
+            self.resume();
+        }
+        self.active(now)
     }
 
     pub fn status(&self, now: Instant) -> Status {
@@ -76,10 +110,19 @@ impl Shell {
 
     pub fn headline(&self, now: Instant) -> String {
         match self.status(now) {
-            Status::Watching => match &self.note {
-                Some(note) => format!("Watching · {note}"),
-                None => "Watching for an offer".into(),
-            },
+            Status::Watching => {
+                let parts = self
+                    .note
+                    .iter()
+                    .cloned()
+                    .chain(self.background.as_ref().map(Background::line))
+                    .collect::<Vec<_>>();
+                if parts.is_empty() {
+                    "Watching for an offer".into()
+                } else {
+                    format!("Watching · {}", parts.join(" · "))
+                }
+            }
             Status::Offering => "Offer showing".into(),
             Status::Paused => match self.pause {
                 Some(Pause::Until(until)) => {
@@ -95,6 +138,10 @@ impl Shell {
 
     pub fn may_offer(&self, now: Instant) -> bool {
         self.permitted && !self.offering && !self.paused(now)
+    }
+
+    pub fn may_ask(&self) -> bool {
+        self.permitted && !self.offering
     }
 
     pub fn offering(&mut self, offering: bool) {
@@ -134,6 +181,14 @@ impl Shell {
 
     pub fn note(&mut self, note: Option<String>) {
         self.note = note;
+    }
+
+    pub fn background(&mut self, status: Option<Background>) {
+        self.background = status;
+    }
+
+    pub fn job(&self) -> Option<&Background> {
+        self.background.as_ref()
     }
 
     pub fn record(&mut self, entry: Recent) {
@@ -203,6 +258,8 @@ pub enum Wake {
     Activated,
     Settled,
     Tick,
+    Talk,
+    Island,
 }
 
 #[derive(Debug)]

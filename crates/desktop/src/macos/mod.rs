@@ -1,7 +1,12 @@
+mod background;
+mod draw;
 mod finder;
+mod island;
 mod numbers;
 mod offer;
+mod operator;
 mod shell;
+mod talk;
 mod text;
 mod ui;
 
@@ -88,8 +93,11 @@ enum Mode {
     Preview(Proposal),
     Suggest(String),
     Offer(Proposal),
+    Operator { path: String, real_mouse: bool },
     Shell(Vec<String>),
     Live(String),
+    Background(String),
+    Hear(String),
 }
 
 struct Settled {
@@ -101,10 +109,28 @@ fn proposal(path: &str) -> Result<Proposal> {
     Ok(Proposal::from_json(&fs::read(path)?).map_err(|_| "Invalid proposal JSON")?)
 }
 
+const USAGE: &str = "Usage: carry-desktop [OPTION]
+  --shell --live <config.json>       Watch for workflows and enabled learning
+  --shell <scenario.json | folder>... Watch for scenarios
+  --numbers | --both                 Run a local purchase demo
+  --finder                           Run the Finder demo with a model
+  --probe-d6 | --text-probe          Check marker placement
+  --hear <audio>                     Transcribe a recording with the talk engine
+  --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>
+  --operator <scenario.json> [--real-mouse]  Operate an app without an adapter
+  --background <task.json> [--dry-run] Run a task in the warm VM, then offer the result
+  --background-apply <job dir>       Apply a verified result after a terminal confirmation
+  --background-discard <job dir>     Delete a job and its output
+  --background-job <job dir>         Run a job inside the VM (used by --background)";
+
 pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let mode = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => Mode::Finder,
+        [] | ["--help"] => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        ["--finder"] => Mode::Finder,
         ["--numbers"] => Mode::Numbers,
         ["--both"] => Mode::Both,
         ["--probe-d6"] => Mode::ProbeD6,
@@ -112,15 +138,25 @@ pub(super) async fn run() -> Result<()> {
         ["--preview", path] => Mode::Preview(proposal(path)?),
         ["--suggest", path] => Mode::Suggest(path.into()),
         ["--offer", path] => Mode::Offer(proposal(path)?),
+        ["--operator", path] => Mode::Operator {
+            path: path.into(),
+            real_mouse: false,
+        },
+        ["--operator", path, "--real-mouse"] => Mode::Operator {
+            path: path.into(),
+            real_mouse: true,
+        },
         ["--shell", "--live", config] => Mode::Live(config.into()),
+        ["--background-job", dir] => return background::guest(dir).await,
+        ["--background", task, "--dry-run"] => return background::dry_run(task),
+        ["--background-apply", dir] => return background::confirm_in_terminal(dir),
+        ["--background-discard", dir] => return background::discard(dir),
+        ["--background", task] => Mode::Background(task.into()),
+        ["--hear", path] => Mode::Hear(path.into()),
         ["--shell", ref paths @ ..] if !paths.is_empty() => {
             Mode::Shell(paths.iter().map(|path| (*path).to_owned()).collect())
         }
-        _ => {
-            return Err(
-                "Usage: carry-desktop [--shell --live <config.json> | --shell <scenario.json | folder>... | --numbers | --both | --probe-d6 | --text-probe | --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>]".into(),
-            );
-        }
+        _ => return Err(USAGE.into()),
     };
     objc2::rc::autoreleasepool(|_| agent_desktop_macos::ensure_cocoa_multithreaded())?;
     let mtm = MainThreadMarker::new().unwrap();
@@ -136,8 +172,14 @@ pub(super) async fn run() -> Result<()> {
         Mode::ProbeD6 => probe_d6(mtm),
         Mode::TextProbe => text::probe(mtm),
         Mode::Offer(proposal) => offer::run(proposal, mtm).await,
+        Mode::Operator { path, real_mouse } => {
+            let (client, model) = openai()?;
+            operator::run(&path, real_mouse, client, model, mtm).await
+        }
         Mode::Shell(paths) => shell::scenarios(&paths, mtm).await,
         Mode::Live(config) => shell::live(&config, mtm).await,
+        Mode::Background(task) => background::offer_once(&task, mtm),
+        Mode::Hear(path) => talk::hear(path.as_ref()),
         Mode::Numbers | Mode::Both => {
             let mut more: Vec<Box<dyn Surface>> = vec![];
             if matches!(mode, Mode::Both) {
@@ -197,7 +239,7 @@ async fn run_demo<E: Eq, D: Demo<E>>(
         if start.elapsed() >= Duration::from_secs(90) {
             return Err("Selection timed out. Check Accessibility and the demo selection.".into());
         }
-        thread::sleep(Duration::from_millis(300));
+        tokio::time::sleep(Duration::from_millis(300)).await;
     };
     let Some((decision, trace)) = decide(&context).await else {
         return Ok(());
@@ -236,10 +278,7 @@ fn present<E: Eq, D: Demo<E>>(
         Decision::Wait => return Ok(()),
         Decision::Ask(question) => {
             if refresh()?.is_some() {
-                println!("{}", question.question);
-                for (i, option) in question.options.iter().enumerate() {
-                    println!("  {}. {option}", i + 1);
-                }
+                island::question(&question, mtm);
             }
             return Ok(());
         }
@@ -288,7 +327,7 @@ fn present<E: Eq, D: Demo<E>>(
         },
         Pick::Dismissed => Some((OfferExit::Dismissed, Ok(()))),
         Pick::TimedOut => Some((OfferExit::TimedOut, Ok(()))),
-        Pick::Interrupted | Pick::All => {
+        Pick::Interrupted | Pick::All | Pick::Talk => {
             shown.close();
             return Ok(());
         }

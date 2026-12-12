@@ -8,7 +8,7 @@ use carry_agent::{
     table::{Edit, Sheet, Table},
 };
 use carry_desktop::{
-    locate::{Board, Locator, Snapshot},
+    locate::{Board, LocateError, Locator, Snapshot},
     marker::Rect as Bounds,
     sample::{self, Sample},
 };
@@ -248,6 +248,31 @@ impl Numbers {
         Ok(Self { id, read: None })
     }
 
+    pub(super) fn opened(path: &std::path::Path) -> Result<Self> {
+        let script = format!(
+            "tell application id \"com.apple.Numbers\"\nset book to open (POSIX file {})\nreturn id of book\nend tell",
+            quoted(&path.to_string_lossy())
+        );
+        let id = compile(&script)
+            .and_then(|script| execute(&script))
+            .map_err(|message| format!("Numbers could not open {}: {message}", path.display()))?;
+        if id.is_empty() {
+            return Err(format!("Numbers did not open {}", path.display()).into());
+        }
+        Ok(Self { id, read: None })
+    }
+
+    pub(super) fn save_and_close(&mut self) -> Result<()> {
+        let script = format!(
+            "tell application id \"com.apple.Numbers\"\nsave document id {id}\nclose document id {id} saving no\nend tell\nreturn \"closed\"",
+            id = quoted(&self.id)
+        );
+        compile(&script)
+            .and_then(|script| execute(&script))
+            .map(drop)
+            .map_err(|message| format!("Numbers could not save the copy: {message}").into())
+    }
+
     pub(super) fn front() -> Self {
         Self {
             id: String::new(),
@@ -423,7 +448,12 @@ impl Numbers {
     }
 
     pub(super) fn cells_at(&mut self, change: &Change) -> Result<Vec<Option<Area>>> {
-        let placed = Locator::default().locate(self, change)?;
+        let placed = Locator::default()
+            .locate(self, change)
+            .map_err(|error| match error {
+                LocateError::Read(error) => error,
+                LocateError::Changed => "The Numbers table changed".into(),
+            })?;
         Ok(placed
             .into_iter()
             .map(|rect| rect.map(Area::from))
@@ -532,8 +562,12 @@ impl Adapter for Numbers {
     }
 
     fn apply(&mut self, change: &Change) -> Result<bool> {
+        self.apply_if(change, &mut || true)
+    }
+
+    fn apply_if(&mut self, change: &Change, current: &mut dyn FnMut() -> bool) -> Result<bool> {
         Table::new(self)
-            .apply(change)
+            .apply_if(change, current)
             .map_err(|e| e.to_string().into())
     }
 
@@ -542,4 +576,21 @@ impl Adapter for Numbers {
             .holds(change)
             .map_err(|e| e.to_string().into())
     }
+}
+
+const FRONT_TABLE: &str = r#"tell application id "com.apple.Numbers"
+    if (count of documents) is 0 then return ""
+    tell active sheet of front document
+        if (count of tables) is 0 then return ""
+        return name of table 1
+    end tell
+end tell"#;
+
+pub(super) fn front_table() -> Result<Option<(String, Snapshot)>> {
+    let table = apple_script(FRONT_TABLE).map_err(|reason| format!("Numbers table: {reason}"))?;
+    if table.is_empty() {
+        return Ok(None);
+    }
+    let snapshot = Numbers::front().survey(&table)?;
+    Ok(Some((table, snapshot)))
 }

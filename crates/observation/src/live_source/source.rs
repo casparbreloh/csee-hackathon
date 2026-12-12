@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::{
     capture::{CaptureOptions, CaptureStop, MacosCapture, Observation},
-    changes::{ChangeEvent, Changes},
+    changes::{ChangeEvent, Changes, Presence, Presences},
     event_workflow::SignalFrame,
     purchase_trigger::ReplayContext,
     request_profiles::RequestProfiles,
@@ -37,6 +37,7 @@ pub struct LiveSource {
     control: Arc<Control>,
     triggers: mpsc::Receiver<Trigger>,
     changes: mpsc::Receiver<ChangeEvent>,
+    presences: mpsc::Receiver<Presence>,
     progress: Arc<Mutex<Vec<WorkflowProgress>>>,
     clock: Clock,
     worker: Option<JoinHandle<()>>,
@@ -65,8 +66,9 @@ struct Worker {
     control: Arc<Control>,
     watch: Watch,
     triggers: mpsc::Sender<Trigger>,
-    changes: Option<Changes>,
+    changes: Option<(Changes, Presences)>,
     edits: mpsc::Sender<ChangeEvent>,
+    places: mpsc::Sender<Presence>,
     wake: Option<Wake>,
     progress: Arc<Mutex<Vec<WorkflowProgress>>>,
     runtime: tokio::runtime::Runtime,
@@ -77,6 +79,13 @@ struct RecordingHeader {
     #[serde(flatten)]
     context: ReplayContext,
     profiles: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Recorded {
+    Change(ChangeEvent),
+    Presence(Presence),
 }
 
 enum Replay {
@@ -149,11 +158,15 @@ impl LiveSource {
     ) -> io::Result<Self> {
         let control = Arc::new(Control::new(SourceStatus::Running));
         let wake = config.take_wake();
-        let changes = config.changes().cloned().map(Changes::new);
+        let changes = config
+            .changes()
+            .cloned()
+            .map(|changes| (Changes::new(changes.clone()), Presences::new(changes)));
         let watch = Watch::new(config);
         let progress = Arc::new(Mutex::new(watch.progress()));
         let (sender, triggers) = mpsc::channel();
         let (edits, changed) = mpsc::channel();
+        let (places, presences) = mpsc::channel();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -163,6 +176,7 @@ impl LiveSource {
             triggers: sender,
             changes,
             edits,
+            places,
             wake,
             progress: progress.clone(),
             runtime,
@@ -177,6 +191,7 @@ impl LiveSource {
             control,
             triggers,
             changes: changed,
+            presences,
             progress,
             clock,
             worker: Some(thread),
@@ -186,10 +201,12 @@ impl LiveSource {
     fn failed(reason: String) -> Self {
         let (_, triggers) = mpsc::channel();
         let (_, changes) = mpsc::channel();
+        let (_, presences) = mpsc::channel();
         Self {
             control: Arc::new(Control::new(SourceStatus::Failed(reason))),
             triggers,
             changes,
+            presences,
             progress: Arc::default(),
             clock: Clock::Wall,
             worker: None,
@@ -290,6 +307,10 @@ impl LiveSource {
 
     pub fn recv_change_timeout(&self, timeout: Duration) -> Option<ChangeEvent> {
         self.changes.recv_timeout(timeout).ok()
+    }
+
+    pub fn try_recv_presence(&self) -> Option<Presence> {
+        self.presences.try_recv().ok()
     }
 }
 
@@ -456,11 +477,16 @@ impl Worker {
                         .map_err(|error| error.to_string());
                     self.deliver(triggers)?;
                 }
-                Replay::Changes => {
-                    let change: ChangeEvent = serde_json::from_str(&line).map_err(|_| invalid())?;
-                    cursor.store(change.at_ms, Ordering::Release);
-                    self.deliver_changes(vec![change]);
-                }
+                Replay::Changes => match serde_json::from_str(&line).map_err(|_| invalid())? {
+                    Recorded::Change(change) => {
+                        cursor.store(change.at_ms, Ordering::Release);
+                        self.deliver_changes(vec![change], None);
+                    }
+                    Recorded::Presence(presence) => {
+                        cursor.store(presence.at_ms, Ordering::Release);
+                        self.deliver_changes(Vec::new(), Some(presence));
+                    }
+                },
             }
         }
         Ok(SourceStatus::Finished)
@@ -471,22 +497,28 @@ impl Worker {
             .runtime
             .block_on(self.watch.observe(event))
             .map_err(|error| error.to_string());
-        let changes = self
+        let (changes, presence) = self
             .changes
             .as_mut()
-            .map(|changes| changes.observe(event))
+            .map(|(changes, presences)| (changes.observe(event), presences.observe(event)))
             .unwrap_or_default();
-        self.deliver_changes(changes);
+        self.deliver_changes(changes, presence);
         self.deliver(triggers)
     }
 
-    fn deliver_changes(&mut self, changes: Vec<ChangeEvent>) {
+    fn deliver_changes(&mut self, changes: Vec<ChangeEvent>, presence: Option<Presence>) {
         for change in changes {
             if self.edits.send(change).is_ok()
                 && let Some(wake) = &self.wake
             {
                 wake();
             }
+        }
+        if let Some(presence) = presence
+            && self.places.send(presence).is_ok()
+            && let Some(wake) = &self.wake
+        {
+            wake();
         }
     }
 
@@ -504,8 +536,9 @@ impl Worker {
 
     fn interrupt(&mut self) {
         self.watch.interrupt(|_| {});
-        if let Some(changes) = &mut self.changes {
+        if let Some((changes, presences)) = &mut self.changes {
             changes.interrupt();
+            presences.interrupt();
         }
         *lock(&self.progress) = self.watch.progress();
     }

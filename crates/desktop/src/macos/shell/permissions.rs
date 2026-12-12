@@ -1,5 +1,8 @@
 use super::{
-    super::ui::{label, rgb},
+    super::{
+        talk::{self, Grant as Heard},
+        ui::{label, rgb},
+    },
     target::{Action, Target},
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
@@ -67,6 +70,8 @@ enum Check {
     Accessibility,
     ScreenRecording,
     Automation(&'static str),
+    Microphone,
+    SpeechRecognition,
 }
 
 pub(super) struct Permission {
@@ -75,7 +80,7 @@ pub(super) struct Permission {
     check: Check,
 }
 
-pub(super) const ALL: [Permission; 6] = [
+pub(super) const ALL: [Permission; 8] = [
     Permission {
         name: "Accessibility",
         pane: "Privacy_Accessibility",
@@ -106,7 +111,25 @@ pub(super) const ALL: [Permission; 6] = [
         pane: "Privacy_ScreenCapture",
         check: Check::ScreenRecording,
     },
+    Permission {
+        name: "Microphone · talk to Carry",
+        pane: "Privacy_Microphone",
+        check: Check::Microphone,
+    },
+    Permission {
+        name: "Speech Recognition · talk to Carry",
+        pane: "Privacy_SpeechRecognition",
+        check: Check::SpeechRecognition,
+    },
 ];
+
+fn heard(grant: Heard) -> Grant {
+    match grant {
+        Heard::Granted => Grant::Granted,
+        Heard::Missing => Grant::Missing,
+        Heard::NotAsked => Grant::NotAsked,
+    }
+}
 
 pub(super) fn trusted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
@@ -145,6 +168,8 @@ impl Permission {
             Check::Accessibility => granted(trusted()),
             Check::ScreenRecording => granted(unsafe { CGPreflightScreenCaptureAccess() }),
             Check::Automation(bundle) => automation(bundle),
+            Check::Microphone => heard(talk::microphone()),
+            Check::SpeechRecognition => heard(talk::recognition()),
         }
     }
 }
@@ -171,7 +196,7 @@ pub(super) struct Window {
 
 impl Window {
     pub(super) fn new(target: Retained<Target>, mtm: MainThreadMarker) -> Self {
-        let height = TOP + ROW * ALL.len() as f64 + 16.;
+        let height = TOP + ROW * (ALL.len() + 1) as f64 + 16.;
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
@@ -286,6 +311,19 @@ impl Window {
             ));
             view.addSubview(&button);
         }
+        let engine = talk::engine();
+        println!("Speech engine: {engine}");
+        label(
+            view,
+            &format!("Speech engine · {engine}"),
+            NSRect::new(
+                NSPoint::new(20., height - TOP - ROW * (ALL.len() + 1) as f64 + 10.),
+                NSSize::new(WIDTH - 40., 20.),
+            ),
+            13.,
+            &muted,
+            mtm,
+        );
     }
 
     pub(super) fn close(&self) {

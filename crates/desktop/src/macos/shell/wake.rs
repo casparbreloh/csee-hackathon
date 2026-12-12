@@ -22,6 +22,8 @@ fn code(wake: Wake) -> isize {
         Wake::Activated => 2,
         Wake::Settled => 3,
         Wake::Tick => 4,
+        Wake::Talk => 5,
+        Wake::Island => 6,
     }
 }
 
@@ -83,7 +85,14 @@ pub(super) fn decode(event: &NSEvent) -> Option<Wake> {
     if event.r#type() != NSEventType::ApplicationDefined || event.subtype().0 != SUBTYPE {
         return None;
     }
-    [Wake::Trigger, Wake::Activated, Wake::Settled, Wake::Tick]
-        .into_iter()
-        .find(|wake| code(*wake) == event.data1())
+    [
+        Wake::Trigger,
+        Wake::Activated,
+        Wake::Settled,
+        Wake::Tick,
+        Wake::Talk,
+        Wake::Island,
+    ]
+    .into_iter()
+    .find(|wake| code(*wake) == event.data1())
 }
