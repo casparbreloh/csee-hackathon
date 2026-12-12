@@ -1,3 +1,4 @@
+mod background;
 mod draw;
 mod finder;
 mod island;
@@ -95,6 +96,7 @@ enum Mode {
     Operator { path: String, real_mouse: bool },
     Shell(Vec<String>),
     Live(String),
+    Background(String),
     Hear(String),
 }
 
@@ -115,7 +117,11 @@ const USAGE: &str = "Usage: carry-desktop [OPTION]
   --probe-d6 | --text-probe          Check marker placement
   --hear <audio>                     Transcribe a recording with the talk engine
   --preview <scenario.json> | --suggest <routine.json> | --offer <scenario.json>
-  --operator <scenario.json> [--real-mouse]  Operate an app without an adapter";
+  --operator <scenario.json> [--real-mouse]  Operate an app without an adapter
+  --background <task.json> [--dry-run] Run a task in the warm VM, then offer the result
+  --background-apply <job dir>       Apply a verified result after a terminal confirmation
+  --background-discard <job dir>     Delete a job and its output
+  --background-job <job dir>         Run a job inside the VM (used by --background)";
 
 pub(super) async fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -141,6 +147,11 @@ pub(super) async fn run() -> Result<()> {
             real_mouse: true,
         },
         ["--shell", "--live", config] => Mode::Live(config.into()),
+        ["--background-job", dir] => return background::guest(dir).await,
+        ["--background", task, "--dry-run"] => return background::dry_run(task),
+        ["--background-apply", dir] => return background::confirm_in_terminal(dir),
+        ["--background-discard", dir] => return background::discard(dir),
+        ["--background", task] => Mode::Background(task.into()),
         ["--hear", path] => Mode::Hear(path.into()),
         ["--shell", ref paths @ ..] if !paths.is_empty() => {
             Mode::Shell(paths.iter().map(|path| (*path).to_owned()).collect())
@@ -167,6 +178,7 @@ pub(super) async fn run() -> Result<()> {
         }
         Mode::Shell(paths) => shell::scenarios(&paths, mtm).await,
         Mode::Live(config) => shell::live(&config, mtm).await,
+        Mode::Background(task) => background::offer_once(&task, mtm),
         Mode::Hear(path) => talk::hear(path.as_ref()),
         Mode::Numbers | Mode::Both => {
             let mut more: Vec<Box<dyn Surface>> = vec![];
