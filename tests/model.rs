@@ -478,3 +478,34 @@ async fn repeated_values_that_equal_the_category_remain_local_only_for_that_cate
     ));
     assert!(calls.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn fresh_teachings_make_an_earlier_abstention_eligible_for_local_recall() {
+    let (model, calls) = serve(reply(r#"{"choice":0}"#), None).await;
+    let mut agent = Agent::new(prior()).with_model(model);
+    let query = Page::new();
+    assert!(
+        agent
+            .consider(query.clone(), Cue::Focus)
+            .await
+            .into_trace()
+            .model_called()
+    );
+    for id in ["A", "B"] {
+        let lesson = Page::new();
+        lesson.0.lock().unwrap().item = id.into();
+        let change = Change {
+            field: "Queue".into(),
+            value: "Hidden billing".into(),
+        };
+        let Decision::Offer(review) = agent.consider(lesson, Cue::Fill(vec![change])).await else {
+            panic!()
+        };
+        agent.remember(&review.show().accept()).unwrap();
+    }
+    let Decision::Offer(review) = agent.consider(query, Cue::Focus).await else {
+        panic!("old abstention hid new evidence")
+    };
+    assert!(!review.show().dismiss().model_called());
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}

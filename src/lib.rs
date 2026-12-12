@@ -7,7 +7,10 @@ mod observation;
 pub mod trace;
 use trace::{Decision as Choice, Outcome, Phase, Source, Trace};
 mod text;
-use std::sync::{Arc, Weak};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -33,10 +36,15 @@ pub struct Observation {
     pub fields: BTreeMap<String, String>,
 }
 
+#[derive(Default)]
+struct Turn {
+    dispatched: AtomicBool,
+}
+
 pub struct Approved<'a> {
     before: &'a Observation,
     change: &'a Change,
-    active: &'a Weak<()>,
+    active: &'a Weak<Turn>,
     deadline: Instant,
 }
 
@@ -51,11 +59,12 @@ impl<'a> Approved<'a> {
         self.deadline.saturating_duration_since(Instant::now())
     }
     pub fn authorize(self) -> io::Result<&'a Change> {
-        if self.active.strong_count() == 0 || self.remaining().is_zero() {
-            Err(io::ErrorKind::TimedOut.into())
-        } else {
-            Ok(self.change)
+        let turn = self.active.upgrade().ok_or(io::ErrorKind::TimedOut)?;
+        if self.remaining().is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
         }
+        turn.dispatched.store(true, Ordering::Relaxed);
+        Ok(self.change)
     }
 }
 
@@ -131,7 +140,7 @@ pub struct Agent {
     memory: Memory,
     model: Option<Model>,
     watch: observation::Watch,
-    active: Arc<()>,
+    active: Arc<Turn>,
     recent: VecDeque<u64>,
 }
 
@@ -139,7 +148,7 @@ pub struct Review<S> {
     surface: S,
     before: Observation,
     changes: Vec<Change>,
-    active: Weak<()>,
+    active: Weak<Turn>,
     deadline: Instant,
     trace: Trace,
     runs: usize,
@@ -189,7 +198,9 @@ impl Agent {
             &context.item,
             &context.facts,
             &receipt.changes,
-        )
+        )?;
+        self.recent.clear();
+        Ok(())
     }
 
     pub fn forget(&mut self) -> io::Result<()> {

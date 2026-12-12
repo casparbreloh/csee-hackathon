@@ -585,3 +585,64 @@ async fn fewer_or_extra_confirmations_never_authorize_the_group() {
         assert!(desk.0.borrow().fields.values().all(String::is_empty));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_manual_correction_with_an_unchanged_companion_blocks_the_old_preview() {
+    let mut desk = Desk::new();
+    let mut memory = carry::memory::Memory::default();
+    let first = desk.read().unwrap();
+    let same = Change {
+        field: "Reply".into(),
+        value: "Done".into(),
+    };
+    for item in ["job-71", "job-72"] {
+        memory
+            .remember(&first.scope, item, &first.facts, &[lane(), same.clone()])
+            .unwrap();
+    }
+    let mut agent = Agent::new(memory);
+    settle(&mut agent, &mut desk).await;
+    let Some(Decision::Offer(review)) = agent.observe(&mut desk).await.unwrap() else {
+        panic!()
+    };
+    review.show().dismiss();
+    desk.0
+        .borrow_mut()
+        .fields
+        .insert("Lane".into(), "Rush".into());
+    desk.0.borrow_mut().fields.insert(same.field, same.value);
+    settle(&mut agent, &mut desk).await;
+    assert!(agent.observe(&mut desk).await.unwrap().is_none());
+    *desk.0.borrow_mut() = Observation {
+        item: "job-88".into(),
+        ..first
+    };
+    settle(&mut agent, &mut desk).await;
+    assert!(matches!(
+        agent.observe(&mut desk).await.unwrap(),
+        Some(Decision::Quiet(_))
+    ));
+}
+
+#[tokio::test]
+async fn the_settle_period_starts_after_a_slow_read() {
+    struct Slow(Desk);
+    impl Surface for Slow {
+        fn read(&mut self) -> io::Result<Observation> {
+            std::thread::sleep(std::time::Duration::from_millis(110));
+            self.0.read()
+        }
+        fn write(&mut self, _: carry::Approved<'_>) -> io::Result<()> {
+            panic!()
+        }
+    }
+    let mut agent = Agent::default();
+    assert!(
+        agent
+            .observe(&mut Slow(Desk::new()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!agent.next_read().unwrap().is_zero());
+}

@@ -605,3 +605,32 @@ async fn losing_focus_to_an_untracked_control_blocks_tab_before_dispatch() {
     assert!(receipt.blocked());
     assert_eq!(receipt.trace().json()["outcome"], "context_changed");
 }
+
+#[tokio::test(start_paused = true)]
+async fn landing_on_the_empty_field_after_the_window_opens_wakes_the_learner() {
+    use tokio::time::{Duration, advance};
+
+    let desk = Desk::new();
+    let mut native = desk.observe();
+    let mut memory = carry::memory::Memory::default();
+    let before = native.read().unwrap();
+    for item in ["A", "B"] {
+        memory
+            .remember(&before.scope, item, &before.facts, &[lane()])
+            .unwrap();
+    }
+    let mut agent = Agent::new(memory);
+    assert!(agent.observe(&mut native).await.unwrap().is_none());
+    advance(Duration::from_secs(1)).await;
+    assert!(matches!(
+        agent.observe(&mut native).await.unwrap(),
+        Some(Decision::Quiet(_))
+    ));
+    desk.0.lock().unwrap().fields[2] = field("Lane", "", "focused");
+    assert!(agent.observe(&mut native).await.unwrap().is_none());
+    advance(Duration::from_millis(120)).await;
+    let Some(Decision::Offer(review)) = agent.observe(&mut native).await.unwrap() else {
+        panic!("missed focus")
+    };
+    assert!(review.show().accept().verified());
+}

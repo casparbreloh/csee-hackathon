@@ -2,13 +2,19 @@ use crate::{Agent, Change, Cue, Decision, Observation, Surface};
 use std::io;
 use tokio::time::{Duration, Instant};
 
+struct Sample {
+    view: Observation,
+    focus: Option<String>,
+    started: Instant,
+    sampled: Instant,
+}
+
 #[derive(Default)]
 pub(crate) struct Watch {
-    pending: Option<(Observation, Instant)>,
-    settled: Option<Observation>,
+    pending: Option<Sample>,
+    settled: Option<Sample>,
     baseline: Option<Observation>,
     lesson: Vec<Change>,
-    proposed: Vec<Change>,
 }
 
 impl Observation {
@@ -58,7 +64,7 @@ impl Watch {
         if self
             .baseline
             .as_ref()
-            .is_some_and(|first| first.same_work(current))
+            .is_some_and(|first| first.same_work(current) && first != current)
         {
             Duration::from_millis(300)
         } else {
@@ -69,8 +75,12 @@ impl Watch {
 
 impl Agent {
     pub fn next_read(&self) -> Option<Duration> {
-        let (state, since) = self.watch.pending.as_ref()?;
-        Some(self.watch.settle(state).saturating_sub(since.elapsed()))
+        let sample = self.watch.pending.as_ref()?;
+        Some(
+            self.watch
+                .settle(&sample.view)
+                .saturating_sub(sample.sampled.elapsed()),
+        )
     }
 
     pub async fn observe<'a, S: Surface + ?Sized>(
@@ -86,70 +96,76 @@ impl Agent {
             *watch = Watch::default();
             return Ok(None);
         }
-        if watch.settled.as_ref() == Some(&now) {
+        let focused = surface.focused();
+        let same = |last: &Sample| {
+            last.view == now
+                && (focused == last.focus.as_deref() || watch.baseline.as_ref() != Some(&now))
+        };
+        if watch.settled.as_ref().is_some_and(same) {
             watch.pending = None;
             return Ok(None);
         }
-        let Some((_, since)) = watch.pending.as_ref().filter(|(last, _)| last == &now) else {
-            if watch
-                .baseline
-                .as_ref()
-                .is_some_and(|first| first.same_work(&now))
-            {
-                watch.lesson.clear();
-            }
-            if let Some(first) = watch.baseline.as_ref()
-                && let Some(commit) = surface.committed().filter(|o| first.same_work(o))
-                && (!now.same_work(first) || *commit == now)
-            {
-                let edits = first.edits(commit);
-                if first.permits(&edits) && edits.iter().all(|edit| !watch.proposed.contains(edit))
+        let manual = !self
+            .active
+            .dispatched
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if !watch.pending.as_ref().is_some_and(same) {
+            if let Some(first) = &watch.baseline {
+                if first.same_work(&now) {
+                    watch.lesson.clear();
+                }
+                if manual
+                    && let Some(commit) = surface.committed().filter(|o| first.same_work(o))
+                    && (!now.same_work(first) || *commit == now)
                 {
-                    watch.lesson = edits;
+                    let edits = first.edits(commit);
+                    if first.permits(&edits) {
+                        watch.lesson = edits;
+                    }
                 }
             }
-            watch.pending = Some((now, start));
-            return Ok(None);
-        };
-        if since.elapsed() < watch.settle(&now) {
+            watch.pending = Some(Sample {
+                view: now,
+                focus: focused.map(str::to_owned),
+                started: start,
+                sampled: Instant::now(),
+            });
             return Ok(None);
         }
-        let start = *since;
-        watch.pending = None;
-        let prior = watch.settled.replace(now.clone());
-        if let Some(first) = watch
-            .baseline
-            .as_ref()
-            .filter(|first| first.same_work(&now))
+        let Some(mut pending) = watch.pending.take() else {
+            return Ok(None);
+        };
+        if pending.sampled.elapsed() < watch.settle(&now) {
+            watch.pending = Some(pending);
+            return Ok(None);
+        }
+        let start = pending.started;
+        pending.focus = focused.map(str::to_owned);
+        watch.settled = Some(pending);
+        if let Some(first) = watch.baseline.as_ref()
+            && first.same_work(&now)
+            && first != &now
         {
             let changes = first.edits(&now);
-            if first.permits(&changes)
-                && changes
-                    .iter()
-                    .all(|edit| !watch.proposed.contains(edit) && surface.demonstrated(&edit.field))
+            if manual
+                && first.permits(&changes)
+                && changes.iter().all(|edit| surface.demonstrated(&edit.field))
             {
                 watch.lesson = changes;
             }
             return Ok(None);
         }
-        if prior.as_ref().is_some_and(|last| last.same_work(&now)) {
-            return Ok(None);
-        }
-        if let Some(first) = watch.baseline.take()
+        if let Some(first) = &watch.baseline
             && !watch.lesson.is_empty()
             && first.item != now.item
             && first.scope == now.scope
         {
             self.memory
                 .remember(&first.scope, &first.item, &first.facts, &watch.lesson)?;
+            self.recent.clear();
         }
         watch.lesson.clear();
         watch.baseline = Some(now.clone());
-        let decision = self.decide(surface, Cue::Focus, Ok(now), start).await;
-        self.watch.proposed = match &decision {
-            Decision::Offer(offer) => offer.changes().to_vec(),
-            _ => Vec::new(),
-        };
-        Ok(Some(decision))
+        Ok(Some(self.decide(surface, Cue::Focus, Ok(now), start).await))
     }
 }
